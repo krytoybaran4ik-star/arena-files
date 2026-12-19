@@ -178,11 +178,16 @@ local function placeCharacter(player, uid)
 	local function place(char)
 		task.wait(0.2)
 		if char.Parent and pl then
-			char:PivotTo(CFrame.new(pl.x, 10, pl.z + 30))
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				hrp.Anchored = true -- игрок управляет камерой, персонаж стоит на месте
+			local hrp = (char.WaitForChild and char:WaitForChild("HumanoidRootPart", 5)) or char:FindFirstChild("HumanoidRootPart")
+			if not char.Parent then
+				return
 			end
+			-- Ставим персонажа над ровной площадкой города и фиксируем HumanoidRootPart,
+			-- чтобы он не проваливался и не мешал RTS-камере.
+			if hrp then
+				hrp.Anchored = true
+			end
+			char:PivotTo(CFrame.new(pl.x, 6, pl.z + 18))
 		end
 	end
 	if player.Character then

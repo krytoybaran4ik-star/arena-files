@@ -140,32 +140,94 @@ local function buildTrees(map)
 	end
 end
 
--- Стартовая площадка высоко над картой: игрок появляется здесь, затем переносится в свой город
-local function spawnLobby()
-	local pad = Instance.new("SpawnLocation")
-	pad.Name = "Lobby"
+-- Стартовая площадка высоко над картой: игрок появляется здесь, затем переносится в свой город.
+-- Создаётся ДО генерации ландшафта и переиспользуется, если уже присутствует в Blockdoms.rbxlx.
+function World.ensureLobby()
+	local pad = Workspace:FindFirstChild("Lobby")
+	if not pad or not pad:IsA("SpawnLocation") then
+		if pad then
+			pad:Destroy()
+		end
+		pad = Instance.new("SpawnLocation")
+		pad.Name = "Lobby"
+		pad.Parent = Workspace
+	end
 	pad.Anchored = true
 	pad.Neutral = true
+	pad.Enabled = true
+	pad.CanCollide = true
 	pad.Size = Vector3.new(40, 2, 40)
 	pad.Position = Vector3.new(0, 260, 0)
 	pad.Transparency = 1
-	pad.CanCollide = true
 	pad.Duration = 0
-	pad.Parent = Workspace
+	return pad
+end
+
+-- Резервная твёрдая платформа на уровне земли (создаётся ТОЛЬКО при ошибке генерации Terrain,
+-- чтобы игрок не проваливался в пустоту; не заменяет нормальную карту и не скрывает ошибку).
+function World.createFallbackGround(map)
+	local existing = Workspace:FindFirstChild("FallbackGround")
+	if existing then
+		existing:Destroy()
+	end
+	local span = math.min(2048, (map and map.n and map.tile) and (map.n * map.tile) or 896)
+	local part = Instance.new("Part")
+	part.Name = "FallbackGround"
+	part.Anchored = true
+	part.CanCollide = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(span, 4, span)
+	part.Position = Vector3.new(0, -2, 0)
+	part.Color = Color3.fromRGB(96, 150, 74)
+	part.Material = Enum.Material.Grass
+	part.Parent = Workspace
+	return part
 end
 
 function World.setup(map)
-	setupLighting()
-	spawnLobby()
-	-- потоковая передача мира: клиент грузит только видимую часть карты (важно для слабых устройств)
-	pcall(function()
-		Workspace.StreamingEnabled = true
-		Workspace.StreamingMinRadius = 512
-		Workspace.StreamingTargetRadius = 1024
-	end)
-	local fills = buildTerrain(map)
-	buildTrees(map)
-	print("[Blockdoms] Карта построена: " .. map.n .. "×" .. map.n .. ", заливок ландшафта: " .. fills)
+	print("[BOOT] World setup started")
+	World.ensureLobby()
+	local oldFallback = Workspace:FindFirstChild("FallbackGround")
+	if oldFallback then
+		oldFallback:Destroy()
+	end
+	local okLight, lightErr = xpcall(setupLighting, debug.traceback)
+	if not okLight then
+		warn("[BOOT] ERROR in setupLighting: " .. tostring(lightErr))
+	end
+	-- Не включаем StreamingEnabled из кода: на уровне места оно задано в Blockdoms.rbxlx как false,
+	-- чтобы карта, стартовая площадка и города гарантированно были видны при запуске в Roblox Studio.
+	local terrainOk, fillsOrErr = xpcall(function()
+		return buildTerrain(map)
+	end, debug.traceback)
+	if terrainOk then
+		print("[BOOT] Terrain generation completed (" .. map.n .. "×" .. map.n .. ", fills=" .. tostring(fillsOrErr) .. ")")
+	else
+		warn("[BOOT] ERROR in buildTerrain: " .. tostring(fillsOrErr))
+		local okFb, fbErr = xpcall(function()
+			World.createFallbackGround(map)
+		end, debug.traceback)
+		if okFb then
+			warn("[BOOT] FallbackGround created to prevent players from falling into void")
+		else
+			warn("[BOOT] ERROR in createFallbackGround: " .. tostring(fbErr))
+		end
+	end
+	local okTrees, treesErr = xpcall(function()
+		local oldDecor = Workspace:FindFirstChild("Decor")
+		if oldDecor then
+			oldDecor:Destroy()
+		end
+		buildTrees(map)
+	end, debug.traceback)
+	if not okTrees then
+		warn("[BOOT] ERROR in buildTrees: " .. tostring(treesErr))
+	end
+	if terrainOk then
+		print("[Blockdoms] Карта построена: " .. map.n .. "×" .. map.n .. ", заливок ландшафта: " .. tostring(fillsOrErr))
+	end
+	return terrainOk, (not terrainOk) and fillsOrErr or nil
 end
 
 return World
