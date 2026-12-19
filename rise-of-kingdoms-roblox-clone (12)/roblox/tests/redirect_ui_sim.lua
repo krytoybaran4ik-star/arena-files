@@ -244,6 +244,7 @@ local function loadAll(vpW, vpH, topInset)
 	fakeNodes.Config = node("Config", "Shared/Config.luau")
 	fakeNodes.Util = node("Util", "Shared/Util.luau")
 	fakeNodes.City = node("City", "Shared/City.luau")
+	fakeNodes.Battle = node("Battle", "Shared/Battle.luau")
 	fakeNodes.App = node("App", "Client/App.luau")
 	fakeNodes.Kit = node("Kit", "Client/Ui/Kit.luau")
 	fakeNodes.Hud = node("Hud", "Client/Ui/Hud.luau")
@@ -294,7 +295,7 @@ local function loadAll(vpW, vpH, topInset)
 	local Hud = loadFile("Client/Ui/Hud.luau")
 	local screen = makeInst("ScreenGui")
 	Hud.build(screen)
-	return Hud, App, screen, sent, notices, cam, gs
+	return Hud, App, screen, sent, notices, cam, gs, loadFile
 end
 
 local function makeTestWorld()
@@ -400,16 +401,14 @@ do
 	check("UI #7: «✕» закрывает окно и отменяет действие",
 		#sent == 0 and screen:FindFirstChild("RedirectModal") == nil)
 
-	-- 8, 9, 10, 11. Все 4 настоящих действия из Hud.describeSelection()
+	-- 8, 9, 10, 11. Все 4 настоящих действия из Hud.describeSelection() с ПРОВЕРКОЙ ВСЕХ АРГУМЕНТОВ
 	local cases = {
-		{ label = "attack_march", sel = { kind = "march", id = 201 }, expectAction = "attack_march", expectArg2 = 201 },
-		{ label = "attack_flag", sel = { kind = "flag", id = 501 }, expectAction = "attack_flag", expectArg2 = 501 },
-		{ label = "attack_hq", sel = { kind = "hq", id = 601 }, expectAction = "attack_hq", expectArg2 = 2 },
-		{ label = "reinforce_battle", sel = { kind = "fb", id = 77 }, expectAction = "reinforce_battle", expectArg2 = 77 },
+		{ label = "attack_march", sel = { kind = "march", id = 201 }, expectAction = "attack_march", expectArg2 = 102, expectArg3 = 201, expectArg4 = true },
+		{ label = "attack_flag", sel = { kind = "flag", id = 501 }, expectAction = "attack_flag", expectArg2 = 102, expectArg3 = 501, expectArg4 = true },
+		{ label = "attack_hq", sel = { kind = "hq", id = 601 }, expectAction = "attack_hq", expectArg2 = 102, expectArg3 = 2, expectArg4 = true },
+		{ label = "reinforce_battle", sel = { kind = "fb", id = 77 }, expectAction = "reinforce_battle", expectArg2 = 77, expectArg3 = 102, expectArg4 = true },
 	}
 	for _, cs in ipairs(cases) do
-		sent = {}
-		-- перепривязываем App.cmd к свежему массиву
 		local log = {}
 		App.cmd = function(...) log[#log + 1] = { ... } end
 		local _, _, btn1 = Hud.describeSelection(cs.sel)
@@ -421,33 +420,99 @@ do
 		local noImmediate = (#log == 0)
 		local mEl = screen:FindFirstChild("RedirectModal")
 		if mEl then
-			-- Выбираем вторую армию (102)
+			-- Проверка: закрытие до подтверждения не отправляет команду
+			mEl:FindFirstChild("CloseBtn", true):_click()
+			local closedClean = (#log == 0 and screen:FindFirstChild("RedirectModal") == nil)
+			-- Снова открываем и идём до подтверждения
+			btn1.fn()
+			mEl = screen:FindFirstChild("RedirectModal")
+			local noAfterReopen = (#log == 0)
 			mEl:FindFirstChild("PickBtn_102", true):_click()
 			local stillNone = (#log == 0)
 			mEl:FindFirstChild("ConfirmBtn", true):_click()
 			local cmd = log[1]
-			local okCmd = cmd ~= nil and cmd[1] == cs.expectAction and stillNone and noImmediate and opened
-			local gotMid, gotRedir
-			if cs.expectAction == "reinforce_battle" then
-				gotMid = cmd and cmd[3]
-				gotRedir = cmd and cmd[4]
-			else
-				gotMid = cmd and cmd[2]
-				gotRedir = cmd and cmd[4]
-			end
-			check("UI #8-11 (" .. cs.label .. "): выбор -> подтверждение -> правильный ID + redirect=true",
-				okCmd and gotMid == 102 and gotRedir == true and #log == 1,
-				cmd and string.format("%s(%s,%s,%s)", tostring(cmd[1]), tostring(cmd[2]), tostring(cmd[3]), tostring(cmd[4])) or "nil")
+			local exactArgs = cmd ~= nil
+				and cmd[1] == cs.expectAction
+				and cmd[2] == cs.expectArg2
+				and cmd[3] == cs.expectArg3
+				and cmd[4] == cs.expectArg4
+				and #log == 1
+			check("UI #8-11 (" .. cs.label .. "): все 4 аргумента + 0 до подтверждения + 1 после + отмена 0",
+				opened and noImmediate and closedClean and noAfterReopen and stillNone and exactArgs,
+				cmd and string.format("got=%s(%s,%s,%s) count=%d exp=%s(%s,%s,%s)",
+					tostring(cmd[1]), tostring(cmd[2]), tostring(cmd[3]), tostring(cmd[4]), #log,
+					tostring(cs.expectAction), tostring(cs.expectArg2), tostring(cs.expectArg3), tostring(cs.expectArg4)) or "nil")
 		else
 			check("UI #8-11 (" .. cs.label .. "): окно не открылось", false)
 		end
 	end
 
-	-- Отдельная проверка интеграции перенаправления в Panels.luau (кнопка «Подкрепить»)
-	local panelsSrc = readFile(ROOT .. "Client/Ui/Panels.luau")
-	check("UI Panels.luau: «Подкрепить» использует openRedirect с redirect=true",
-		panelsSrc:find("h.openRedirect(", 1, true) ~= nil
-		and panelsSrc:find('App.cmd("reinforce_battle", fb.id, rm.id, true)', 1, true) ~= nil)
+	-- РЕАЛЬНЫЙ runtime-тест кнопки «Подкрепить» в Panels.luau (не поиск строки!)
+	local function findButtonByText(root, txt)
+		for _, ch in ipairs(root:GetChildren()) do
+			if ch.ClassName == "TextButton" and ch.Text == txt then return ch end
+			local sub = findButtonByText(ch, txt)
+			if sub then return sub end
+		end
+		return nil
+	end
+	local pHud, pApp, pScreen, _, _, _, _, pLoad = loadAll(1280, 720, 0)
+	local pKit = pLoad("Client/Ui/Kit.luau")
+	local Panels = pLoad("Client/Ui/Panels.luau")
+	pApp.me = {
+		uid = 1,
+		ally = { id = 1, name = "Север", tag = "SVR", role = "leader" },
+		allyStrategy = {
+			flags = 0,
+			flagLimit = 5,
+			hq = { hp = 1000, maxHp = 1000, x = 0, z = 0, alive = true },
+			treasury = { food = 0, wood = 0, stone = 0, gold = 0 },
+			altars = { gather = 0, atk = 0, def = 0, prod = 0 },
+			log = {},
+			officers = {},
+			maxMembers = 15,
+		},
+		allies = {}, invites = {}, cmds = {},
+		res = { food = 0, wood = 0, stone = 0, gold = 0 },
+	}
+	pApp.world = makeTestWorld()
+	pKit.init(pScreen)
+	Panels.build(pScreen)
+	Panels.allyDetail = {
+		id = 1, name = "Север", tag = "SVR", members = {}, wars = {}, allies = {}, history = {},
+	}
+	Panels.allyDir = { items = {}, page = 1, hasMore = false }
+	Panels.detailAt = os.clock()
+	Panels.dirAt = os.clock()
+	local pLog = {}
+	pApp.cmd = function(...) pLog[#pLog + 1] = { ... } end
+	pKit.open("ally")
+	Panels.refresh()
+	local reinfBtn = Panels.allyMine and findButtonByText(Panels.allyMine, "Подкрепить") or nil
+	check("UI Panels.luau: реальная кнопка «Подкрепить» создана в панели альянса", reinfBtn ~= nil)
+	if reinfBtn then
+		local beforeClick = #pLog
+		reinfBtn:_click()
+		local pModal = pScreen:FindFirstChild("RedirectModal")
+		local afterOpen = (#pLog == beforeClick)
+		if pModal then
+			pModal:FindFirstChild("PickBtn_102", true):_click()
+			local afterPick = (#pLog == beforeClick)
+			pModal:FindFirstChild("ConfirmBtn", true):_click()
+			local pCmd = pLog[beforeClick + 1]
+			local okPanelCmd = pCmd ~= nil
+				and pCmd[1] == "reinforce_battle"
+				and pCmd[2] == 77
+				and pCmd[3] == 102
+				and pCmd[4] == true
+				and (#pLog - beforeClick) == 1
+			check("UI Panels.luau: «Подкрепить» -> реальное окно -> reinforce_battle(77,102,true)",
+				afterOpen and afterPick and okPanelCmd,
+				pCmd and string.format("%s(%s,%s,%s) count=%d", tostring(pCmd[1]), tostring(pCmd[2]), tostring(pCmd[3]), tostring(pCmd[4]), #pLog - beforeClick) or "nil")
+		else
+			check("UI Panels.luau: модальное окно перенаправления не открылось", false)
+		end
+	end
 end
 
 print("== 6.5.5 Адаптивная геометрия окна перенаправления (5 разрешений + notch)")

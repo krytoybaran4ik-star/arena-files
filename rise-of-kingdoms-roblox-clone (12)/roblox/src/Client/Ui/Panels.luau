@@ -788,7 +788,7 @@ local function refreshAlly()
 			local alB = strat.altars or {}
 			local stCard = Kit.card(Panels.allyMine, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 60, BackgroundColor3 = Color3.fromRGB(22, 48, 88) })
 			Kit.pad(stCard, 8)
-			Kit.vlist(stCard, 5)
+			Kit.new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, stCard)
 			Kit.label(stCard, string.format("Казна текущего сервера: Еда %s · Дерево %s · Камень %s · Золото %s", Util.fmt(tr.food or 0), Util.fmt(tr.wood or 0), Util.fmt(tr.stone or 0), Util.fmt(tr.gold or 0)), 12, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, TextWrapped = true })
 			local dRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
 			local dKeys = { { "food", "+100 Еда" }, { "wood", "+100 Дер." }, { "stone", "+100 Кам." }, { "gold", "+100 Зол." } }

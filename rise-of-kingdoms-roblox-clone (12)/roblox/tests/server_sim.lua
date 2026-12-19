@@ -3348,6 +3348,10 @@ local function run()
 
 		local gA = mkMarch(p1, c1, al.x + 2, al.z, "wait", { inf = 300, arc = 200, cav = 100 }, al.id)
 		local eB1 = mkMarch(p4, c2, al.x + 12, al.z, "out", { inf = 300, arc = 200, cav = 100 }, al.id)
+		-- 6.5.6: вражеский марш без стратегического приказа обнаруживается рядом со сторожем алтаря
+		eB1.kind = nil
+		eB1.tid = nil
+		eB1.altarId = nil
 		local eB2 = mkMarch(p5, c3, al.x + 16, al.z + 4, "out", { inf = 250, arc = 150, cav = 100 }, nil)
 		-- 6.5.5: соседняя армия без стратегического приказа вступает в групповой бой
 		eB2.kind = nil
@@ -3814,6 +3818,229 @@ local function run()
 			and okWR == false and jWrongReinf.reinforceBattleId == fbRule.id + 500 and jWrongReinf.fieldBattleId == nil)
 		check("6.5.5: повторное добавление того же марша отклоняется (sideA=5, sideB=1, без дублей)",
 			okDup == false and #fbRule.sideA == 5 and #fbRule.sideB == 1)
+
+		-- 6.5.6: защита стратегических приказов в FieldBattles.detectPairs() и ПОЛНОМ пути Match.tick() -> FieldBattles.start()
+		header("6.5.6 Защита стратегических приказов в detectPairs и Match.tick")
+		local function countActiveFB()
+			local n = 0
+			for _, fb in pairs(FB.list) do
+				if not fb.done then n = n + 1 end
+			end
+			return n
+		end
+		local function firstActiveFB()
+			for _, fb in pairs(FB.list) do
+				if not fb.done then return fb end
+			end
+			return nil
+		end
+		local function hasMarchIn(list, id)
+			local cnt = 0
+			for _, x in ipairs(list or {}) do
+				if x.id == id then cnt = cnt + 1 end
+			end
+			return cnt
+		end
+		-- Находим точку (sx, sz), гарантированно далёкую от всех городов (> 90 студов)
+		local sx, sz = 0, 0
+		for try = 0, 40 do
+			local cx, cz = try * 25, try * 25
+			local safe = true
+			for _, pl in ipairs(S.plots or {}) do
+				local dx, dz = cx - pl.x, cz - pl.z
+				if dx * dx + dz * dz < 95 * 95 then safe = false; break end
+			end
+			if safe then sx, sz = cx, cz; break end
+		end
+		local canFightPair = function(a, b)
+			return a.uid ~= b.uid and Mt.canAttack(a.uid, b.uid, false)
+		end
+
+		-- А) Разрешённые сценарии: detectPairs + полный Match.tick() -> FieldBattles.start()
+		local allowedCases = {
+			{ name = "свободный out vs свободный out", stA = "out", kindA = nil, tidA = nil, altA = nil, stB = "out", kindB = nil, tidB = nil, altB = nil },
+			{ name = "свободный wait vs свободный out", stA = "wait", kindA = nil, tidA = nil, altA = nil, stB = "out", kindB = nil, tidB = nil, altB = nil },
+			{ name = "охрана алтаря wait+altarId vs свободный out", stA = "wait", kindA = "altar", tidA = "war", altA = "war", stB = "out", kindB = nil, tidB = nil, altB = nil },
+		}
+		for _, cs in ipairs(allowedCases) do
+			Mt.S.marches = {}
+			FB.list = {}
+			local mA = mkM(p1, c1, sx, sz, cs.stA, cs.kindA, cs.tidA, { inf = 220 })
+			mA.altarId = cs.altA
+			mA.path = { { x = sx, z = sz }, { x = sx + 80, z = sz } }
+			mA.pi = 2
+			local mB = mkM(p3, c1, sx + 8, sz, cs.stB, cs.kindB, cs.tidB, { inf = 220 })
+			mB.altarId = cs.altB
+			mB.path = { { x = sx + 8, z = sz }, { x = sx + 88, z = sz } }
+			mB.pi = 2
+
+			local det = FB.detectPairs(Mt.S.marches, S.plots or {}, canFightPair, Mt.S.t)
+			check("6.5.6 detectPairs разрешает: " .. cs.name, #det == 1, string.format("pairs=%d", #det))
+
+			Mt.tick(0.01)
+			local fbCnt = countActiveFB()
+			local fbObj = firstActiveFB()
+			check("6.5.6 Match.tick открывает ровно 1 бой без дублей: " .. cs.name,
+				fbCnt == 1 and fbObj ~= nil
+				and mA.fieldBattleId == fbObj.id and mB.fieldBattleId == fbObj.id
+				and mA.st == "fight" and mB.st == "fight"
+				and #fbObj.sideA == 1 and #fbObj.sideB == 1
+				and ((hasMarchIn(fbObj.sideA, mA.id) == 1 and hasMarchIn(fbObj.sideB, mB.id) == 1)
+					or (hasMarchIn(fbObj.sideA, mB.id) == 1 and hasMarchIn(fbObj.sideB, mA.id) == 1)),
+				string.format("fbCnt=%d stA=%s stB=%s", fbCnt, tostring(mA.st), tostring(mB.st)))
+		end
+
+		-- Б) Запрещённые сценарии: проверка ОБЕИХ сторон (и как m1, и как m2), нулевые мутации через detectPairs И Match.tick
+		local forbiddenCases = {
+			{ name = "out camp", st = "out", kind = "camp", tid = 10 },
+			{ name = "out post", st = "out", kind = "post", tid = 11 },
+			{ name = "out fort", st = "out", kind = "fort", tid = 12 },
+			{ name = "out city", st = "out", kind = "city", tid = 13 },
+			{ name = "out altar", st = "out", kind = "altar", tid = "abundance", altarId = "abundance" },
+			{ name = "out node", st = "out", kind = "node", tid = 2, cargo = { food = 77, wood = 19, stone = 5, gold = 3 } },
+			{ name = "gather", st = "gather", kind = "node", tid = 3, cargo = { food = 111, wood = 22, stone = 0, gold = 7 } },
+			{ name = "back", st = "back", kind = "node", tid = 4, cargo = { food = 40, wood = 10, stone = 0, gold = 0 } },
+			{ name = "fight", st = "fight", kind = nil, tid = nil },
+			{ name = "battle", st = "wait", kind = nil, tid = nil, battle = { id = 999 } },
+			{ name = "fieldBattleId", st = "out", kind = nil, tid = nil, fieldBattleId = 888 },
+			{ name = "siegeFlagId", st = "out", kind = nil, tid = nil, siegeFlagId = 77 },
+			{ name = "siegeHqId", st = "out", kind = nil, tid = nil, siegeHqId = aidA },
+			{ name = "interceptId", st = "out", kind = nil, tid = nil, interceptId = 66 },
+			{ name = "reinforceBattleId (неподключённый)", st = "out", kind = nil, tid = nil, reinforceBattleId = 55 },
+			{ name = "retreatImmuneUntil", st = "out", kind = nil, tid = nil, immune = true },
+		}
+		for _, fc in ipairs(forbiddenCases) do
+			local allDirectionsOk = true
+			for _, swap in ipairs({ false, true }) do
+				Mt.S.marches = {}
+				FB.list = {}
+				local origNodes = Mt.S.nodes
+				local origFlags = AT.flags
+				local origHqs = AT.hqs
+				-- Реалистичные активные цели, чтобы Match.tick не отменил приказ как устаревший,
+				-- а проверил именно отсутствие автоматического столкновения в detectPairs / Match.tick.
+				local expectedFbCount = 0
+				local busyOwner = swap and p1 or p3
+				local busyAlly = swap and aidA or aidB
+				local otherOwner = swap and p3 or p1
+				local otherAlly = swap and aidB or aidA
+				if fc.reinforceBattleId then
+					local farA = mkM(busyOwner, c1, sx + 600, sz + 600, "fight", nil, nil, { inf = 200 })
+					local farB = mkM(otherOwner, c1, sx + 606, sz + 600, "fight", nil, nil, { inf = 200 })
+					farA.fieldBattleId = fc.reinforceBattleId
+					farB.fieldBattleId = fc.reinforceBattleId
+					FB.list[fc.reinforceBattleId] = {
+						id = fc.reinforceBattleId, x = sx + 600, z = sz + 600,
+						sideA = { farA }, sideB = { farB }, allyA = busyAlly, allyB = otherAlly,
+						ownerA = busyOwner.uid, ownerB = otherOwner.uid, startA = 200, startB = 200,
+						age = 0, done = false,
+					}
+					expectedFbCount = 1
+				end
+				if fc.interceptId then
+					local farTgt = mkM(otherOwner, c1, sx + 600, sz + 600, "out", nil, nil, { inf = 150 })
+					farTgt.id = fc.interceptId
+					farTgt.path = { { x = sx + 600, z = sz + 600 }, { x = sx + 700, z = sz + 600 } }
+					farTgt.pi = 2
+				end
+				if fc.st == "gather" and fc.tid then
+					Mt.S.nodes = { { id = fc.tid, t = "food", lv = 1, a = 5000, max = 5000, x = sx + (swap and 0 or 8), z = sz } }
+				end
+				if fc.siegeFlagId then
+					AT.flags = { [fc.siegeFlagId] = { id = fc.siegeFlagId, ally = otherAlly, x = sx + 600, z = sz + 600, hp = 1000, maxHp = 1000, buildLeft = 0, built = true, destroyed = false, active = true } }
+				end
+				if fc.siegeHqId then
+					AT.hqs = { [otherAlly] = { ally = otherAlly, x = sx + 600, z = sz + 600, hp = 2000, maxHp = 2000, buildLeft = 0, built = true, destroyed = false } }
+				end
+				local pathTarget = { { x = sx, z = sz }, { x = sx + 90, z = sz } }
+				local mFree, mBusy
+				if not swap then
+					mFree = mkM(p1, c1, sx, sz, "out", nil, nil, { inf = 200 })
+					mBusy = mkM(p3, c1, sx + 8, sz, fc.st, fc.kind, fc.tid, { inf = 200 })
+				else
+					mBusy = mkM(p1, c1, sx, sz, fc.st, fc.kind, fc.tid, { inf = 200 })
+					mFree = mkM(p3, c1, sx + 8, sz, "out", nil, nil, { inf = 200 })
+				end
+				mBusy.altarId = fc.altarId
+				mBusy.siegeFlagId = fc.siegeFlagId
+				mBusy.siegeHqId = fc.siegeHqId and otherAlly or nil
+				local savedHqId = mBusy.siegeHqId
+				mBusy.interceptId = fc.interceptId
+				mBusy.reinforceBattleId = fc.reinforceBattleId
+				mBusy.battle = fc.battle
+				mBusy.fieldBattleId = fc.fieldBattleId
+				if fc.immune then mBusy.retreatImmuneUntil = (Mt.S.t or 0) + 10 end
+				if fc.cargo then
+					mBusy.cargo = { food = fc.cargo.food, wood = fc.cargo.wood, stone = fc.cargo.stone, gold = fc.cargo.gold }
+				end
+				mBusy.path = pathTarget
+				mBusy.pi = 2
+				mFree.path = { { x = mFree.x, z = mFree.z }, { x = mFree.x + 90, z = mFree.z } }
+				mFree.pi = 2
+				local savedFb = mBusy.fieldBattleId
+				local savedCargoFood = mBusy.cargo.food
+				local savedCargoWood = mBusy.cargo.wood
+				local savedCargoStone = mBusy.cargo.stone
+				local savedCargoGold = mBusy.cargo.gold
+
+				local det = FB.detectPairs(Mt.S.marches, S.plots or {}, canFightPair, Mt.S.t)
+				Mt.tick(0.01)
+				local cargoOk
+				if fc.st == "gather" then
+					cargoOk = mBusy.cargo.food >= savedCargoFood
+						and mBusy.cargo.wood == savedCargoWood
+						and mBusy.cargo.stone == savedCargoStone
+						and mBusy.cargo.gold == savedCargoGold
+				else
+					cargoOk = mBusy.cargo.food == savedCargoFood
+						and mBusy.cargo.wood == savedCargoWood
+						and mBusy.cargo.stone == savedCargoStone
+						and mBusy.cargo.gold == savedCargoGold
+				end
+				local okPreserved = (#det == 0)
+					and countActiveFB() == expectedFbCount
+					and mBusy.st == fc.st
+					and mBusy.kind == fc.kind
+					and mBusy.tid == fc.tid
+					and mBusy.altarId == fc.altarId
+					and mBusy.siegeFlagId == fc.siegeFlagId
+					and mBusy.siegeHqId == savedHqId
+					and mBusy.interceptId == fc.interceptId
+					and mBusy.reinforceBattleId == fc.reinforceBattleId
+					and mBusy.fieldBattleId == savedFb
+					and mBusy.path == pathTarget
+					and cargoOk
+					and mFree.fieldBattleId == nil
+					and mFree.st == "out"
+				Mt.S.nodes = origNodes
+				AT.flags = origFlags
+				AT.hqs = origHqs
+				if not okPreserved then
+					allDirectionsOk = false
+					check("6.5.6 блок " .. fc.name .. (swap and " (первая)" or " (вторая)"), false,
+						string.format("det=%d fb=%d(exp %d) st=%s kind=%s tid=%s alt=%s fbId=%s reinf=%s int=%s fl=%s hq=%s cargo=%.2f",
+							#det, countActiveFB(), expectedFbCount, tostring(mBusy.st), tostring(mBusy.kind), tostring(mBusy.tid),
+							tostring(mBusy.altarId), tostring(mBusy.fieldBattleId), tostring(mBusy.reinforceBattleId), tostring(mBusy.interceptId),
+							tostring(mBusy.siegeFlagId), tostring(mBusy.siegeHqId), mBusy.cargo.food))
+				end
+			end
+			if allDirectionsOk then
+				check("6.5.6 блок (обе стороны, detectPairs + Match.tick, приказ/груз/путь сохранены): " .. fc.name, true)
+			end
+		end
+
+		-- В) Явный приказ игрока attack_march (с redirect=true) продолжает работать для занятой армии
+		Mt.S.marches = {}
+		FB.list = {}
+		local mAtk = mkM(p1, c1, sx, sz, "out", "camp", 10, { inf = 240 })
+		mAtk.cargo = { food = 65, wood = 0, stone = 0, gold = 0 }
+		local mTgt = mkM(p3, c1, sx + 10, sz, "out", "node", 5, { inf = 200 })
+		local errAtk = Mt.interceptMarch(p1, mAtk.id, mTgt.id, true)
+		local fbExplicit = firstActiveFB()
+		check("6.5.6 явный приказ Match.interceptMarch(redirect=true) работает и сохраняет cargo",
+			errAtk == nil and fbExplicit ~= nil and mAtk.fieldBattleId == fbExplicit.id and mTgt.fieldBattleId == fbExplicit.id
+			and mAtk.st == "fight" and mTgt.st == "fight" and mAtk.cargo.food == 65,
+			string.format("err=%s fb=%s cargo=%d", tostring(errAtk), tostring(fbExplicit and fbExplicit.id), mAtk.cargo.food))
 	end
 
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }

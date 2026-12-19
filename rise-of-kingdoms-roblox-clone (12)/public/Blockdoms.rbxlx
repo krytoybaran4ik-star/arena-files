@@ -3534,16 +3534,46 @@ function FieldBattles.sideFor(fb, uid, allyId, isAllied)
 	return nil
 end
 
+-- Единая политика 6.5.5/6.5.6 допустимости автоматического вовлечения марша в полевой бой.
+-- Используется И в detectPairs (allowExplicitReinf = false), И в tryJoinNearby (allowExplicitReinf = true).
+-- НИКОГДА не изменяет поля марша (st, kind, tid, altarId, cargo, path, fieldBattleId).
+-- Явные команды игрока (attack_march, intercept, reinforce) идут через start/reinforce напрямую.
+function FieldBattles.canAutoEngage(m, nowT, allowExplicitReinf)
+	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
+		return false, false, false
+	end
+	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
+		return false, false, false
+	end
+	if m.siegeFlagId or m.siegeHqId or m.interceptId then
+		return false, false, false
+	end
+	local hasExplicitReinf = (m.reinforceBattleId ~= nil)
+	if hasExplicitReinf and not allowExplicitReinf then
+		return false, false, false
+	end
+	local isAltarGuard = (m.st == "wait" and m.altarId ~= nil)
+	if not isAltarGuard and not hasExplicitReinf and (m.kind ~= nil or m.tid ~= nil) then
+		return false, false, false
+	end
+	return true, isAltarGuard, hasExplicitReinf
+end
+
 -- Пространственный поиск пар вражеских маршей для автоматического столкновения.
--- Учитывает как марши в пути (out), так и армии на позиции (wait), например охраняющие алтарь или территорию.
+-- Правила 6.5.6: ОБЕ армии пары проверяются через FieldBattles.canAutoEngage(m, nowT, false).
+-- Защищает стратегические приказы (node/camp/post/fort/city/altar, кроме охраны wait+altarId),
+-- gather, back, fight, осады, intercept, неподключённый reinforceBattleId и иммунитет отступления.
 function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local cell = Config.FieldGridCell or 40
 	local detectR = Config.FieldDetectRadius or 20
 	local safeR = Config.FieldCitySafeRadius or 56
+	local t = nowT or 0
+	local eligible = {}
 	local grid = {}
 	for _, m in ipairs(marches) do
-		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
+		if FieldBattles.canAutoEngage(m, t, false) then
 			if not nearAnyCity(m.x, m.z, plots, safeR) then
+				eligible[m.id] = true
 				local k = keyOf(m.x, m.z, cell)
 				local bucket = grid[k]
 				if not bucket then
@@ -3558,7 +3588,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local pairsOut = {}
 	local paired = {}
 	for _, m in ipairs(marches) do
-		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
+		if eligible[m.id] and not paired[m.id] then
 			local ci, cj = math.floor(m.x / cell), math.floor(m.z / cell)
 			local found = nil
 			for dj = -1, 1 do
@@ -3566,7 +3596,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 					local bucket = grid[(ci + di) .. ":" .. (cj + dj)]
 					if bucket then
 						for _, other in ipairs(bucket) do
-							if other.id ~= m.id and not paired[other.id] and other.uid ~= m.uid then
+							if other.id ~= m.id and eligible[other.id] and not paired[other.id] and other.uid ~= m.uid then
 								if dist(m.x, m.z, other.x, other.z) <= detectR then
 									if canFight(m, other) then
 										found = other
@@ -3591,30 +3621,16 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 end
 
 -- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою.
--- Правила 6.5.5 (защита стратегических приказов):
+-- Правила 6.5.5/6.5.6: общая проверка FieldBattles.canAutoEngage(m, nowT, true).
 --   • АВТОМАТИЧЕСКИ вступают ТОЛЬКО:
 --       1) свободные ожидающие армии (st == "wait", без kind/tid и конфликтующих ID);
 --       2) охрана алтарей (st == "wait" и altarId ~= nil — защищает союзников у алтаря);
 --       3) незакреплённые марши в пути (st == "out", без kind/tid и конфликтующих ID);
 --       4) армии, явно направленные подкреплением ИМЕННО в этот бой (reinforceBattleId == bid).
---   • НЕ вступают автоматически: gather, back, fight, fieldBattleId, battle, иммунитет отступления,
---     любой целевой поход (kind: node / camp / post / fort / city / altar — кроме охраны wait+altarId),
---     осады (siegeFlagId / siegeHqId), ручной перехват (interceptId), подкрепление ДРУГОГО боя.
 --   • Для отклонённых армий kind/tid/altarId/cargo НЕ изменяются.
 function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
-	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
-		return false, nil
-	end
-	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
-		return false, nil
-	end
-	if m.siegeFlagId or m.siegeHqId or m.interceptId then
-		return false, nil
-	end
-	local isAltarGuard = (m.st == "wait" and m.altarId ~= nil)
-	local hasExplicitReinf = (m.reinforceBattleId ~= nil)
-	-- Не срываем целевые приказы (camp/post/fort/city/altar/node), кроме явного подкрепления или охраны алтаря
-	if not isAltarGuard and not hasExplicitReinf and (m.kind ~= nil or m.tid ~= nil) then
+	local okAuto, isAltarGuard, hasExplicitReinf = FieldBattles.canAutoEngage(m, nowT, true)
+	if not okAuto then
 		return false, nil
 	end
 	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
@@ -16881,7 +16897,7 @@ local function refreshAlly()
 			local alB = strat.altars or {}
 			local stCard = Kit.card(Panels.allyMine, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 60, BackgroundColor3 = Color3.fromRGB(22, 48, 88) })
 			Kit.pad(stCard, 8)
-			Kit.vlist(stCard, 5)
+			Kit.new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, stCard)
 			Kit.label(stCard, string.format("Казна текущего сервера: Еда %s · Дерево %s · Камень %s · Золото %s", Util.fmt(tr.food or 0), Util.fmt(tr.wood or 0), Util.fmt(tr.stone or 0), Util.fmt(tr.gold or 0)), 12, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, TextWrapped = true })
 			local dRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
 			local dKeys = { { "food", "+100 Еда" }, { "wood", "+100 Дер." }, { "stone", "+100 Кам." }, { "gold", "+100 Зол." } }
