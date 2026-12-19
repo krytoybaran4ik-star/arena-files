@@ -53,7 +53,7 @@ local function enter(player)
 		local rt = Session.rtOf(player.UserId)
 		if rt and not rt.noSave then
 			Social.drainCredits(player.UserId, function(c)
-				Session.credit(player.UserId, c)
+				return Session.credit(player.UserId, c)
 			end)
 		end
 	end)
@@ -142,6 +142,9 @@ game:BindToClose(function()
 			break
 		end
 		local hasPending = next(Session.pending) ~= nil
+			or next(Social.pendingCredits) ~= nil
+			or next(Social.pendingCreditRem) ~= nil
+			or #Social.pendingPayouts > 0
 		pcall(Social.flushPending)
 		if not hasPending then
 			break

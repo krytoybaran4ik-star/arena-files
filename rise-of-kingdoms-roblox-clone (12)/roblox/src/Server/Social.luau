@@ -52,6 +52,10 @@ local Social = {
 	pendingRelease = {}, -- uid -> allianceId (ожидает снятия m_<uid> после сбоя DataStore)
 	pendingInviteRem = {}, -- uid -> { { id, token }... } (ожидает удаления погашенного приглашения)
 	pendingPayouts = {}, -- { aid, credit, warId } (ожидает повторной выдачи наград после сбоя DataStore)
+	pendingCredits = {}, -- uid -> { [rewardId] = payload } (не сохранённые в pc_<uid> награды из-за сбоя DataStore)
+	pendingCreditRem = {}, -- uid -> { [rewardId] = true } (подтверждённые награды, ожидающие удаления из pc_<uid>)
+	localCredits = {}, -- uid -> { payload... } (очередь наград в офлайн-режиме без DataStore)
+	draining = {}, -- uid -> true (защита от повторного входа в drainCredits)
 	seenMsgs = {}, -- msgKey -> t (дедупликация повторно доставленных сообщений MessagingService)
 	dirCache = nil, -- короткий кэш первой страницы каталога для Snapshot
 	nextId = 1,
@@ -338,6 +342,7 @@ local function applyDoc(doc)
 		partners = doc.partners or {},
 		warDecls = doc.warDecls or {},
 		rewardedWars = doc.rewardedWars or {},
+		warPayouts = doc.warPayouts or {},
 		fresh = now(),
 	}
 	Social.alliances[id] = a
@@ -370,6 +375,7 @@ local function toDoc(a)
 		partners = clone(a.partners or {}),
 		warDecls = clone(a.warDecls or {}),
 		rewardedWars = clone(a.rewardedWars or {}),
+		warPayouts = clone(a.warPayouts or {}),
 	}
 end
 
@@ -483,6 +489,7 @@ local function mutate(id, op)
 			copy.partners = copy.partners or {}
 			copy.warDecls = copy.warDecls or {}
 			copy.rewardedWars = copy.rewardedWars or {}
+			copy.warPayouts = copy.warPayouts or {}
 			local e = op(copy)
 			if e then
 				err = e
@@ -571,6 +578,7 @@ function Social.create(uid, name)
 		partners = {},
 		warDecls = {},
 		rewardedWars = {},
+		warPayouts = {},
 	}
 	local okC, claimed = claimMember(uid, id)
 	if not okC then
@@ -1289,6 +1297,9 @@ function Social.loadFor(uid)
 		if a and not a.roles[uid] then
 			Social.byUid[uid] = nil
 		elseif a then
+			if a.warPayouts and next(a.warPayouts) ~= nil then
+				Social.resumePayouts(a.id)
+			end
 			syncRank(a)
 		end
 		Social.loadInvites(uid)
@@ -1327,6 +1338,10 @@ function Social.loadFor(uid)
 			if otherId then
 				Social.pendingIndexAdd[relKey(a.id, otherId)] = true
 			end
+		end
+		-- доиграем незавершённые выплаты наград (после аварийного завершения предыдущего сервера)
+		if a.warPayouts and next(a.warPayouts) ~= nil then
+			Social.resumePayouts(a.id)
 		end
 	end
 	Social.loadInvites(uid)
@@ -1541,49 +1556,265 @@ local function linkAlliancePartner(aid, otherId, warId, addDeclAt)
 	end)
 end
 
-local function queueCredit(uid, credit, warId)
-	local payload = clone(credit)
-	local wKey = warId and tostring(warId) or (payload.warId and tostring(payload.warId)) or nil
-	if wKey then
-		payload.warId = wKey
+local function finitePos(v)
+	return type(v) == "number" and v == v and v ~= math.huge and v > 0
+end
+
+local function normalizeCreditEntry(raw, fallbackIdx)
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local score = finitePos(raw.score) and raw.score or nil
+	local gold = finitePos(raw.gold) and raw.gold or nil
+	if not score and not gold then
+		return nil
+	end
+	local wKey = raw.warId and tostring(raw.warId) or nil
+	local createdAt = (type(raw.createdAt) == "number" and raw.createdAt == raw.createdAt) and raw.createdAt or 0
+	local id = (type(raw.id) == "string" and raw.id ~= "") and raw.id or nil
+	if not id then
+		if wKey then
+			id = "legacy:" .. wKey .. ":" .. tostring(raw.aid or 0) .. ":" .. tostring(score or 0) .. ":" .. tostring(gold or 0)
+		else
+			id = "legacy:" .. tostring(fallbackIdx or 0) .. ":" .. tostring(createdAt) .. ":" .. tostring(score or 0) .. ":" .. tostring(gold or 0)
+		end
+	end
+	return {
+		id = id,
+		warId = wKey,
+		aid = raw.aid,
+		score = score,
+		gold = gold,
+		createdAt = createdAt,
+	}
+end
+
+local function normalizeCreditList(rawList)
+	local out = {}
+	if type(rawList) ~= "table" then
+		return out
+	end
+	local seen = {}
+	for i, item in ipairs(rawList) do
+		local entry = normalizeCreditEntry(item, i)
+		if entry and not seen[entry.id] then
+			seen[entry.id] = true
+			table.insert(out, entry)
+		end
+	end
+	return out
+end
+
+local function rememberPendingCredit(uid, payload)
+	Social.pendingCredits[uid] = Social.pendingCredits[uid] or {}
+	Social.pendingCredits[uid][payload.id] = clone(payload)
+end
+
+local function clearPendingCredit(uid, rewardId)
+	local bucket = Social.pendingCredits[uid]
+	if not bucket then
+		return
+	end
+	bucket[rewardId] = nil
+	if next(bucket) == nil then
+		Social.pendingCredits[uid] = nil
+	end
+end
+
+local function rememberCreditRemoval(uid, idMap)
+	Social.pendingCreditRem[uid] = Social.pendingCreditRem[uid] or {}
+	for id in pairs(idMap) do
+		Social.pendingCreditRem[uid][id] = true
+	end
+end
+
+local function removeCreditsFromStore(uid, idMap)
+	if not idMap or next(idMap) == nil then
+		return true
+	end
+	if not Social.enabled then
+		local cur = normalizeCreditList(Social.localCredits[uid])
+		local rest = {}
+		for _, entry in ipairs(cur) do
+			if not idMap[entry.id] then
+				table.insert(rest, entry)
+			end
+		end
+		Social.localCredits[uid] = (#rest > 0) and rest or nil
+		return true
 	end
 	for attempt = 1, 3 do
 		local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
-			local list = type(old) == "table" and old or {}
-			if wKey then
-				for _, existing in ipairs(list) do
-					if type(existing) == "table" and tostring(existing.warId or "") == wKey then
-						return nil
-					end
+			local list = normalizeCreditList(old)
+			if #list == 0 then
+				return nil
+			end
+			local rest = {}
+			local changed = false
+			for _, entry in ipairs(list) do
+				if idMap[entry.id] then
+					changed = true
+				else
+					table.insert(rest, entry)
 				end
 			end
-			table.insert(list, payload)
-			while #list > 20 do
-				table.remove(list, 1)
+			if not changed then
+				return nil
 			end
-			return list
+			return rest
 		end)
 		if ok then
+			local pend = Social.pendingCreditRem[uid]
+			if pend then
+				for id in pairs(idMap) do
+					pend[id] = nil
+				end
+				if next(pend) == nil then
+					Social.pendingCreditRem[uid] = nil
+				end
+			end
 			return true
 		end
 		if attempt < 3 then
 			jitterWait(attempt)
 		end
 	end
+	rememberCreditRemoval(uid, idMap)
 	return false
 end
 
--- Выдаёт награды за войну warId участникам альянса РОВНО один раз (идемпотентно через doc.rewardedWars)
+local function queuePendingPayoutJob(aid, credit, warId)
+	local wKey = warId and tostring(warId) or ""
+	for _, job in ipairs(Social.pendingPayouts) do
+		if job.aid == aid and tostring(job.warId or "") == wKey then
+			return
+		end
+	end
+	table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId })
+end
+
+-- Надёжная постоянная очередь наград: уникальный ID, без обрезки старых невыплаченных наград.
+-- Возвращает (ok, rewardId). При ошибке DataStore награда сохраняется в Social.pendingCredits для повтора.
+function Social.queueCredit(uid, credit, warId)
+	if type(uid) ~= "number" or uid <= 0 or math.floor(uid) ~= uid or type(credit) ~= "table" then
+		return false, nil
+	end
+	local score = finitePos(credit.score) and credit.score or nil
+	local gold = finitePos(credit.gold) and credit.gold or nil
+	if not score and not gold then
+		return false, nil
+	end
+	local wKey = warId and tostring(warId) or (credit.warId and tostring(credit.warId)) or nil
+	local rewardId = (type(credit.id) == "string" and credit.id ~= "") and credit.id or nil
+	if not rewardId then
+		if wKey then
+			rewardId = "war:" .. wKey .. ":" .. tostring(credit.aid or 0) .. ":" .. tostring(uid)
+		else
+			rewardId = "r:" .. generateGuid("rew")
+		end
+	end
+	local payload = {
+		id = rewardId,
+		warId = wKey,
+		aid = credit.aid,
+		score = score,
+		gold = gold,
+		createdAt = (type(credit.createdAt) == "number" and credit.createdAt == credit.createdAt) and credit.createdAt or now(),
+	}
+	if not Social.enabled then
+		local list = normalizeCreditList(Social.localCredits[uid])
+		for _, existing in ipairs(list) do
+			if existing.id == rewardId then
+				return true, rewardId
+			end
+		end
+		table.insert(list, payload)
+		Social.localCredits[uid] = list
+		return true, rewardId
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
+			local list = normalizeCreditList(old)
+			for _, existing in ipairs(list) do
+				if existing.id == rewardId then
+					return nil
+				end
+			end
+			table.insert(list, payload)
+			if #list > 500 then
+				warn("[Blockdoms] большая очередь наград у игрока " .. tostring(uid) .. ": " .. tostring(#list) .. " записей (старые не удаляются)")
+			end
+			return list
+		end)
+		if ok then
+			clearPendingCredit(uid, rewardId)
+			return true, rewardId
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	rememberPendingCredit(uid, payload)
+	warn("[Blockdoms] не удалось записать награду " .. tostring(rewardId) .. " в pc_" .. tostring(uid) .. " — поставлена в очередь повтора")
+	return false, rewardId
+end
+
+-- Размер очереди ожидающих наград (для диагностики и тестов)
+function Social.creditQueueSize(uid)
+	if not Social.enabled then
+		return #normalizeCreditList(Social.localCredits[uid])
+	end
+	local ok, raw = dsCall("GetAsync", "pc_" .. uid)
+	if not ok then
+		return nil
+	end
+	return #normalizeCreditList(raw)
+end
+
+-- Двухфазная выдача наград участникам альянса:
+--   1) Сохраняем план выплаты (doc.warPayouts[wKey]) в DataStore альянса (НЕ ставя rewardedWars[wKey]!).
+--   2) Для каждого участника (онлайн и офлайн) гарантированно пишем награду с уникальным ID в pc_<uid>.
+--      Для онлайн-игроков с сохраняемым профилем сразу вызываем drainCredits (применение → save профиля → удаление из pc_<uid>).
+--   3) Помечаем doc.rewardedWars[wKey] = true ТОЛЬКО ПОСЛЕ того, как ВСЕ награды подтверждённо записаны.
+-- При любом сбое или аварии сервера незавершённая выплата остаётся в doc.warPayouts[wKey] и доигрывается автоматически.
 function Social.payMembers(aid, credit, warId)
-	local wKey = warId and tostring(warId) or nil
+	if type(credit) ~= "table" then
+		return false
+	end
+	local score = finitePos(credit.score) and credit.score or nil
+	local gold = finitePos(credit.gold) and credit.gold or nil
+	if not score and not gold then
+		return false
+	end
+	local wKey = warId and tostring(warId) or ("pay:" .. generateGuid("pay"))
 	local alreadyPaid = false
-	if wKey then
+	local payout = nil
+
+	-- Фаза 1: проверяем, не завершена ли уже выплата, и фиксируем снимок участников в doc.warPayouts[wKey]
+	if Social.enabled then
 		local err = mutate(aid, function(doc)
+			doc.rewardedWars = doc.rewardedWars or {}
+			doc.warPayouts = doc.warPayouts or {}
 			if doc.rewardedWars[wKey] then
 				alreadyPaid = true
 				return nil
 			end
-			doc.rewardedWars[wKey] = true
+			local cur = doc.warPayouts[wKey]
+			if type(cur) ~= "table" or type(cur.members) ~= "table" then
+				cur = {
+					warId = wKey,
+					aid = aid,
+					members = clone(doc.members or {}),
+					credit = { score = score, gold = gold },
+					queued = {},
+					createdAt = now(),
+				}
+				doc.warPayouts[wKey] = cur
+			else
+				cur.queued = type(cur.queued) == "table" and cur.queued or {}
+				cur.credit = type(cur.credit) == "table" and cur.credit or { score = score, gold = gold }
+			end
+			payout = clone(cur)
 			return nil
 		end)
 		if alreadyPaid then
@@ -1591,46 +1822,235 @@ function Social.payMembers(aid, credit, warId)
 		end
 		if err then
 			if err ~= "Альянс не найден" then
-				table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId })
+				queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
 			end
 			return false
 		end
+	else
+		local a = Social.getAlliance(aid, false)
+		if not a then
+			return false
+		end
+		a.rewardedWars = a.rewardedWars or {}
+		a.warPayouts = a.warPayouts or {}
+		if a.rewardedWars[wKey] then
+			return false
+		end
+		local cur = a.warPayouts[wKey]
+		if type(cur) ~= "table" or type(cur.members) ~= "table" then
+			cur = {
+				warId = wKey,
+				aid = aid,
+				members = clone(a.members or {}),
+				credit = { score = score, gold = gold },
+				queued = {},
+				createdAt = now(),
+			}
+			a.warPayouts[wKey] = cur
+		end
+		payout = clone(cur)
 	end
-	local a = Social.getAlliance(aid, true)
-	if not a then
+
+	if not payout then
 		return false
 	end
-	for _, uid in ipairs(a.members) do
-		if Session.get(uid) then
-			Session.credit(uid, credit)
-		else
-			queueCredit(uid, credit, warId)
+
+	-- Фаза 2: надёжно ставим награду каждого участника в постоянную очередь pc_<uid>
+	local queuedNow = {}
+	local allOk = true
+	for _, uid in ipairs(payout.members or {}) do
+		local uKey = tostring(uid)
+		if not payout.queued[uKey] then
+			local rewardId = "war:" .. wKey .. ":" .. tostring(aid) .. ":" .. uKey
+			local payload = {
+				id = rewardId,
+				warId = wKey,
+				aid = aid,
+				score = payout.credit.score,
+				gold = payout.credit.gold,
+				createdAt = payout.createdAt or now(),
+			}
+			local okQ = Social.queueCredit(uid, payload, wKey)
+			if okQ then
+				queuedNow[uKey] = true
+				payout.queued[uKey] = true
+				-- если игрок онлайн и его профиль сохраняем — сразу применяем с подтверждённым сохранением
+				local rt = Session.rtOf(uid)
+				if Session.get(uid) and rt and not rt.noSave then
+					Social.drainCredits(uid)
+				end
+			else
+				allOk = false
+			end
 		end
 	end
-	syncRank(a)
-	return true
+
+	-- Фаза 3: сохраняем прогресс; rewardedWars[wKey] = true ставим ТОЛЬКО когда ВСЕ награды гарантированно в очереди!
+	if Social.enabled then
+		local finErr = mutate(aid, function(doc)
+			doc.rewardedWars = doc.rewardedWars or {}
+			doc.warPayouts = doc.warPayouts or {}
+			if doc.rewardedWars[wKey] then
+				return nil
+			end
+			if allOk then
+				doc.rewardedWars[wKey] = true
+				doc.warPayouts[wKey] = nil
+			else
+				local cur = doc.warPayouts[wKey] or clone(payout)
+				cur.queued = type(cur.queued) == "table" and cur.queued or {}
+				for uKey in pairs(queuedNow) do
+					cur.queued[uKey] = true
+				end
+				doc.warPayouts[wKey] = cur
+			end
+			return nil
+		end)
+		if not allOk or finErr then
+			queuePendingPayoutJob(aid, payout.credit, wKey)
+			if not allOk then
+				return false
+			end
+		end
+	else
+		local a = Social.getAlliance(aid, false)
+		if a then
+			if allOk then
+				a.rewardedWars[wKey] = true
+				a.warPayouts[wKey] = nil
+			else
+				a.warPayouts[wKey] = payout
+			end
+		end
+	end
+
+	local aFresh = Social.alliances[aid]
+	if aFresh then
+		syncRank(aFresh)
+	end
+	return allOk
 end
 
-function Social.drainCredits(uid, apply)
-	if not Social.enabled then
+-- Доигрывает все незавершённые выплаты в документе альянса (после сбоя/перезапуска сервера)
+function Social.resumePayouts(aid)
+	local a = Social.getAlliance(aid, true)
+	if not a or type(a.warPayouts) ~= "table" then
 		return 0
 	end
-	local grabbed = nil
-	local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
-		grabbed = nil
-		if type(old) ~= "table" or #old == 0 then
-			return nil
+	local done = 0
+	for wKey, job in pairs(clone(a.warPayouts)) do
+		if type(job) == "table" and type(job.credit) == "table" then
+			if Social.payMembers(aid, job.credit, wKey) then
+				done = done + 1
+			end
 		end
-		grabbed = old
-		return {}
-	end)
-	if not ok or not grabbed then
-		return 0
 	end
-	for _, c in ipairs(grabbed) do
-		apply(c)
+	return done
+end
+
+-- Двухфазное получение наград из очереди pc_<uid>:
+--   1) Читает очередь БЕЗ удаления.
+--   2) Применяет ещё не выданные награды к профилю (с защитой через p.claimedRewards[id]).
+--   3) Сохраняет профиль в DataStore; при сбое сохранения откатывает изменения и НЕ трогает очередь!
+--   4) Удаляет из pc_<uid> ТОЛЬКО те ID, которые подтверждённо сохранены в профиле.
+-- Возвращает (appliedCount, ok).
+function Social.drainCredits(uid, apply)
+	local p = Session.get(uid)
+	local rt = Session.rtOf(uid)
+	if not p or not rt or rt.noSave then
+		return 0, false
 	end
-	return #grabbed
+	if Social.draining[uid] then
+		return 0, false
+	end
+	Social.draining[uid] = true
+
+	-- Сначала дописываем в DataStore локально зависшие награды этого игрока (если раньше упал queueCredit)
+	if Social.enabled and Social.pendingCredits[uid] then
+		for _, job in pairs(clone(Social.pendingCredits[uid])) do
+			Social.queueCredit(uid, job, job.warId)
+		end
+	end
+
+	local raw = nil
+	if Social.enabled then
+		local okRead, res = dsCall("GetAsync", "pc_" .. uid)
+		if not okRead then
+			Social.draining[uid] = nil
+			return 0, false
+		end
+		raw = res
+	else
+		raw = Social.localCredits[uid]
+	end
+
+	local entries = normalizeCreditList(raw)
+	if #entries == 0 then
+		Social.draining[uid] = nil
+		return 0, true
+	end
+
+	p.claimedRewards = type(p.claimedRewards) == "table" and p.claimedRewards or {}
+	local prevScore = p.score
+	local prevBest = p.best
+	local prevGold = p.res and p.res.gold or 0
+	local appliedIds = {}
+	local toRemove = {}
+	local applyFn = apply or function(c)
+		return Session.credit(uid, c)
+	end
+
+	for _, entry in ipairs(entries) do
+		toRemove[entry.id] = true
+		if not p.claimedRewards[entry.id] then
+			local okApply, status = pcall(applyFn, entry)
+			if not okApply or status == false then
+				-- Откатываем все незафиксированные изменения и оставляем очередь нетронутой!
+				p.score = prevScore
+				p.best = prevBest
+				if p.res then
+					p.res.gold = prevGold
+				end
+				for _, rid in ipairs(appliedIds) do
+					p.claimedRewards[rid] = nil
+				end
+				Social.draining[uid] = nil
+				warn("[Blockdoms] ошибка начисления награды игроку " .. tostring(uid) .. ": " .. tostring(status))
+				return 0, false
+			end
+			if status ~= "duplicate" then
+				p.claimedRewards[entry.id] = now()
+				table.insert(appliedIds, entry.id)
+			end
+		end
+	end
+
+	-- Подтверждённое сохранение профиля ДО удаления наград из pc_<uid>!
+	if #appliedIds > 0 and Social.enabled then
+		local okSave, saveStatus = Session.save(uid, false)
+		if not okSave then
+			p.score = prevScore
+			p.best = prevBest
+			if p.res then
+				p.res.gold = prevGold
+			end
+			for _, rid in ipairs(appliedIds) do
+				p.claimedRewards[rid] = nil
+			end
+			Social.draining[uid] = nil
+			warn("[Blockdoms] откат наград игроку " .. tostring(uid) .. ": профиль не сохранён (" .. tostring(saveStatus) .. ")")
+			return 0, false
+		end
+	end
+
+	-- Профиль подтверждённо сохранён (или все записи уже были в p.claimedRewards): удаляем ТОЛЬКО эти ID из очереди
+	local okRem = removeCreditsFromStore(uid, toRemove)
+	if not okRem then
+		warn("[Blockdoms] награды игроку " .. tostring(uid) .. " сохранены в профиле, удаление из pc_ поставлено в очередь повтора")
+	end
+
+	Social.draining[uid] = nil
+	return #appliedIds, true
 end
 
 local function addHistoryOnce(aid, entry, warId)
@@ -2532,7 +2952,7 @@ function Social.init()
 	return ok
 end
 
--- Повтор отложенных операций: снятие членства, удаление погашенных приглашений, невыданные награды, индекс войн
+-- Повтор отложенных операций: снятие членства, удаление приглашений, очереди наград, незавершённые выплаты, индекс войн
 function Social.flushPending()
 	if not Social.enabled then
 		return 0
@@ -2551,6 +2971,21 @@ function Social.flushPending()
 			end
 		end
 	end
+	-- повтор не записанных в pc_<uid> наград (при сбое queueCredit)
+	for uid, bucket in pairs(clone(Social.pendingCredits)) do
+		for _, job in pairs(clone(bucket)) do
+			if Social.queueCredit(uid, job, job.warId) then
+				done = done + 1
+			end
+		end
+	end
+	-- повтор удаления уже подтверждённо сохранённых наград из pc_<uid>
+	for uid, idMap in pairs(clone(Social.pendingCreditRem)) do
+		if removeCreditsFromStore(uid, idMap) then
+			done = done + 1
+		end
+	end
+	-- повтор незавершённых выплат альянсов (включая загруженные из DataStore doc.warPayouts)
 	if #Social.pendingPayouts > 0 then
 		local batch = Social.pendingPayouts
 		Social.pendingPayouts = {}
@@ -2558,6 +2993,11 @@ function Social.flushPending()
 			if Social.payMembers(job.aid, job.credit, job.warId) then
 				done = done + 1
 			end
+		end
+	end
+	for aid, a in pairs(clone(Social.alliances)) do
+		if a.warPayouts and next(a.warPayouts) ~= nil then
+			done = done + Social.resumePayouts(aid)
 		end
 	end
 	for id, val in pairs(clone(Social.pendingRankSync)) do
@@ -2623,6 +3063,10 @@ function Social.revalidate()
 			end
 		end
 		Social.loadInvites(uid)
+		local rt = Session.rtOf(uid)
+		if rt and not rt.noSave then
+			Social.drainCredits(uid)
+		end
 	end
 	Social.relCache = {}
 	Social.dirCache = nil
