@@ -534,6 +534,18 @@ handlers.attack_flag = function(p, _, marchId, flagId)
 	return nil, msg or "Осада флага начата!"
 end
 
+handlers.attack_hq = function(p, _, marchId, targetAllyId)
+	local mid, aid = finiteInt(marchId), finiteInt(targetAllyId)
+	if not mid or not aid then
+		return "Неверные данные атаки на штаб"
+	end
+	local err, msg = Match.siegeHq(p, mid, aid)
+	if err then
+		return err
+	end
+	return nil, msg or "Осада вражеского штаба начата!"
+end
+
 function Commands.init(remotes)
 	remotes.Cmd.OnServerEvent:Connect(function(player, action, a, b, c, d)
 		local uid = player.UserId

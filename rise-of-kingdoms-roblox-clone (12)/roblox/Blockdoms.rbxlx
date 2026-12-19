@@ -3432,6 +3432,18 @@ handlers.attack_flag = function(p, _, marchId, flagId)
 	return nil, msg or "Осада флага начата!"
 end
 
+handlers.attack_hq = function(p, _, marchId, targetAllyId)
+	local mid, aid = finiteInt(marchId), finiteInt(targetAllyId)
+	if not mid or not aid then
+		return "Неверные данные атаки на штаб"
+	end
+	local err, msg = Match.siegeHq(p, mid, aid)
+	if err then
+		return err
+	end
+	return nil, msg or "Осада вражеского штаба начата!"
+end
+
 function Commands.init(remotes)
 	remotes.Cmd.OnServerEvent:Connect(function(player, action, a, b, c, d)
 		local uid = player.UserId
@@ -3522,14 +3534,15 @@ function FieldBattles.sideFor(fb, uid, allyId, isAllied)
 	return nil
 end
 
--- Пространственный поиск пар вражеских маршей для автоматического столкновения
+-- Пространственный поиск пар вражеских маршей для автоматического столкновения.
+-- Учитывает как марши в пути (out), так и армии на позиции (wait), например охраняющие алтарь или территорию.
 function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local cell = Config.FieldGridCell or 40
 	local detectR = Config.FieldDetectRadius or 20
 	local safeR = Config.FieldCitySafeRadius or 56
 	local grid = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
+		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
 			if not nearAnyCity(m.x, m.z, plots, safeR) then
 				local k = keyOf(m.x, m.z, cell)
 				local bucket = grid[k]
@@ -3545,7 +3558,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local pairsOut = {}
 	local paired = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
+		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
 			local ci, cj = math.floor(m.x / cell), math.floor(m.z / cell)
 			local found = nil
 			for dj = -1, 1 do
@@ -3575,6 +3588,32 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 		end
 	end
 	return pairsOut
+end
+
+-- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою
+function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
+	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
+		return false, nil
+	end
+	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
+		return false, nil
+	end
+	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
+		return false, nil
+	end
+	local joinR = Config.FieldReinforceRange or 28
+	for bid, fb in pairs(FieldBattles.list) do
+		if not fb.done and dist(m.x, m.z, fb.x, fb.z) <= joinR then
+			local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
+			if side then
+				local ok, res = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
+				if ok then
+					return true, bid
+				end
+			end
+		end
+	end
+	return false, nil
 end
 
 -- Создаёт новое полевое сражение между маршами m1 (сторона A) и m2 (сторона B)
@@ -3613,6 +3652,8 @@ function FieldBattles.start(m1, m2, ally1, ally2)
 	m2.reinforceBattleId = nil
 	m1.siegeFlagId = nil
 	m2.siegeFlagId = nil
+	m1.siegeHqId = nil
+	m2.siegeHqId = nil
 	m1.st = "fight"
 	m2.st = "fight"
 	FieldBattles.list[id] = fb
@@ -3644,6 +3685,7 @@ function FieldBattles.reinforce(battleId, m, allyId, isAllied)
 	m.reinforceBattleId = nil
 	m.interceptId = nil
 	m.siegeFlagId = nil
+	m.siegeHqId = nil
 	m.st = "fight"
 	if side == "A" then
 		fb.sideA[#fb.sideA + 1] = m
@@ -3671,6 +3713,7 @@ function FieldBattles.retreat(m, nowT)
 	m.interceptId = nil
 	m.reinforceBattleId = nil
 	m.siegeFlagId = nil
+	m.siegeHqId = nil
 	m.st = "back"
 	m.fieldNeedHome = true
 	m.retreatImmuneUntil = (nowT or 0) + (Config.FieldRetreatImmunity or 12)
@@ -3728,14 +3771,14 @@ local function buildCombatSide(list, mulForFn)
 end
 
 -- Один шаг всех полевых боёв (wall = 0, tower = 0 — города не задеваются).
--- opts = { mulFor(list, m) -> atk, taken; onKills(side, kills, deadCount); onOutcome(fb, winner, reason); maxDuration }
+-- opts = { mulFor(list, m) -> atk, taken; onReport(sA, sB, rep, lossA, lossB, dt); onKills(side, kills, rep); onOutcome(fb, winner, reason); maxDuration }
 function FieldBattles.tick(dt, opts)
 	local optsTbl = (type(opts) == "table") and opts or {}
 	local onOutcome = (type(opts) == "function") and opts or optsTbl.onOutcome
+	local onReport = optsTbl.onReport
 	local onKills = optsTbl.onKills
 	local mulForFn = optsTbl.mulFor
 	local maxDur = optsTbl.maxDuration or Config.FieldMaxDuration or 120
-	local xpPer = Config.FieldXpPerKill or 0.5
 	local finished = {}
 
 	for id, fb in pairs(FieldBattles.list) do
@@ -3749,22 +3792,15 @@ function FieldBattles.tick(dt, opts)
 				local beforeA = totalTroops(fb.sideA)
 				local beforeB = totalTroops(fb.sideB)
 				local rep = Battle.step(sA, sB, dt, { wall = 0, tower = 0 })
-				-- фиксируем реальные потери в m.lost (если передано)
 				local lossA = math.max(0, beforeA - totalTroops(fb.sideA))
 				local lossB = math.max(0, beforeB - totalTroops(fb.sideB))
-				if #fb.sideA > 0 and lossB > 0 then
-					local xpShare = (lossB * xpPer) / #fb.sideA
-					for _, m in ipairs(fb.sideA) do
-						m.gainXp = (m.gainXp or 0) + xpShare
-					end
-					if onKills then onKills(fb.sideA, lossB, rep) end
+				-- Единый обратный вызов для пропорционального начисления опыта, убийств, очков и ярости навыков
+				if onReport then
+					onReport(sA, sB, rep, lossA, lossB, dt)
 				end
-				if #fb.sideB > 0 and lossA > 0 then
-					local xpShare = (lossA * xpPer) / #fb.sideB
-					for _, m in ipairs(fb.sideB) do
-						m.gainXp = (m.gainXp or 0) + xpShare
-					end
-					if onKills then onKills(fb.sideB, lossA, rep) end
+				if onKills then
+					if #fb.sideA > 0 and lossB > 0 then onKills(fb.sideA, lossB, rep) end
+					if #fb.sideB > 0 and lossA > 0 then onKills(fb.sideB, lossA, rep) end
 				end
 			end
 
@@ -4972,6 +5008,7 @@ retreat = function(m)
 	m.interceptId = nil
 	m.reinforceBattleId = nil
 	m.siegeFlagId = nil
+	m.siegeHqId = nil
 	m.altarId = nil
 	local pl = homeOf(m.uid)
 	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z)
@@ -5099,24 +5136,31 @@ local function removeDead(b)
 	end
 end
 
-local function rewardKills(A, r, killedB, dt, kind)
+-- Единая функция начисления вклада, убийств, очков, опыта (xpMul) и ярости навыков командира.
+-- Используется и обычными сражениями (xpMul = 1), и открытыми полевыми боями (xpMul = Config.FieldXpPerKill).
+local function alliesByAid(a, b)
+	return a ~= 0 and b ~= 0 and Social.relation(a, b) == "allied"
+end
+
+local function rewardSide(A, dealtArr, killedB, dt, kind, xpMul)
 	local dealtSum = 0
-	for _, v in ipairs(r.dealtA) do
+	for _, v in ipairs(dealtArr or {}) do
 		dealtSum = dealtSum + v
 	end
+	local xm = xpMul or 1
 	for i, a in ipairs(A) do
 		local e = a.ref
-		local dealt = r.dealtA[i] or 0
+		local dealt = (dealtArr and dealtArr[i]) or 0
 		local share = dealtSum > 0 and dealt / dealtSum or 0
 		e.dealt = (e.dealt or 0) + dealt
-		if e.role == "march" then
+		if e.role == "march" or e.cmd then
 			local owner = Session.get(e.uid)
 			local kills = killedB * share
 			e.kills = (e.kills or 0) + kills
 			if owner then
-				owner.stats.kills = owner.stats.kills + kills
+				owner.stats.kills = (owner.stats.kills or 0) + kills
 				owner.score = owner.score + kills * weight(kind)
-				Progress.addCmdXp(owner, e.cmd, kills)
+				Progress.addCmdXp(owner, e.cmd, kills * xm)
 			end
 			if not e.skillId then
 				e.rage = (e.rage or 0) + dt * (4 + 20 * share)
@@ -5126,6 +5170,10 @@ local function rewardKills(A, r, killedB, dt, kind)
 			end
 		end
 	end
+end
+
+local function rewardKills(A, r, killedB, dt, kind)
+	rewardSide(A, r.dealtA, killedB, dt, kind, 1)
 end
 
 -- Шаг боя с укреплениями: лагерь, цитадель, город игрока, налёт
@@ -5653,7 +5701,7 @@ arrive = function(m)
 		return
 	end
 	if m.reinforceBattleId then
-		local okR, resR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), Social.allied)
+		local okR, resR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), alliesByAid)
 		if okR then
 			Session.notify(m.uid, "Подкрепление вступило в полевой бой", "good")
 			return
@@ -5672,12 +5720,24 @@ arrive = function(m)
 	if m.siegeFlagId then
 		local fl = AllianceTerritory.flags[m.siegeFlagId]
 		local aid = Social.allyOf(m.uid)
-		if fl and not fl.destroyed and aid ~= 0 and fl.ally ~= aid and Social.warring(aid, fl.ally) then
+		if fl and not fl.destroyed and aid ~= 0 and fl.ally ~= aid and Social.relation(aid, fl.ally) == "war" then
 			m.st = "wait"
 			m.flagHitAt = S.t - (Config.FlagAttackCooldown or 3.0)
 			return
 		end
 		m.siegeFlagId = nil
+		retreat(m)
+		return
+	end
+	if m.siegeHqId then
+		local hq = AllianceTerritory.hqs[m.siegeHqId]
+		local aid = Social.allyOf(m.uid)
+		if hq and not hq.destroyed and aid ~= 0 and hq.ally ~= aid and Social.relation(aid, hq.ally) == "war" then
+			m.st = "wait"
+			m.hqHitAt = S.t - (Config.FlagAttackCooldown or 3.0)
+			return
+		end
+		m.siegeHqId = nil
 		retreat(m)
 		return
 	end
@@ -6022,7 +6082,7 @@ function Match.tick(dt)
 				m.reinforceBattleId = nil
 				retreat(m)
 			elseif dist(m.x, m.z, fb.x, fb.z) <= (Config.FieldReinforceRange or 28) then
-				local okR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), Social.allied)
+				local okR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), alliesByAid)
 				if not okR then
 					m.reinforceBattleId = nil
 					retreat(m)
@@ -6031,7 +6091,7 @@ function Match.tick(dt)
 		elseif m.siegeFlagId and (m.st == "wait" or m.st == "out") and not m.fieldBattleId and not m.battle then
 			local fl = AllianceTerritory.flags[m.siegeFlagId]
 			local aid = Social.allyOf(m.uid)
-			if not fl or fl.destroyed or aid == 0 or fl.ally == aid or not Social.warring(aid, fl.ally) then
+			if not fl or fl.destroyed or aid == 0 or fl.ally == aid or Social.relation(aid, fl.ally) ~= "war" then
 				m.siegeFlagId = nil
 				if m.st == "wait" then retreat(m) end
 			elseif dist(m.x, m.z, fl.x, fl.z) <= (Config.FlagAttackRange or 42) then
@@ -6040,9 +6100,7 @@ function Match.tick(dt)
 					m.flagHitAt = S.t
 					local total = count(m.troops)
 					local siege = m.troops and (m.troops.siege or 0) or 0
-					local per = Config.FlagSiegeDmgPerTroop or 0.35
-					local sBon = Config.FlagSiegeBonus or 2.4
-					local dmg = math.max(5, total * per + siege * sBon)
+					local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
 					local okD, status = AllianceTerritory.damageFlag(fl.id, dmg, aid, true)
 					if okD and status == "destroyed" then
 						m.siegeFlagId = nil
@@ -6053,10 +6111,34 @@ function Match.tick(dt)
 					end
 				end
 			end
+		elseif m.siegeHqId and (m.st == "wait" or m.st == "out") and not m.fieldBattleId and not m.battle then
+			local hq = AllianceTerritory.hqs[m.siegeHqId]
+			local aid = Social.allyOf(m.uid)
+			if not hq or hq.destroyed or aid == 0 or hq.ally == aid or Social.relation(aid, hq.ally) ~= "war" then
+				m.siegeHqId = nil
+				if m.st == "wait" then retreat(m) end
+			elseif dist(m.x, m.z, hq.x, hq.z) <= (Config.FlagAttackRange or 42) + 8 then
+				local cd = Config.FlagAttackCooldown or 3.0
+				if S.t - (m.hqHitAt or -cd) >= cd then
+					m.hqHitAt = S.t
+					local total = count(m.troops)
+					local siege = m.troops and (m.troops.siege or 0) or 0
+					local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+					local okD, status = AllianceTerritory.damageHq(hq.ally, dmg, aid, true)
+					if okD and status == "destroyed" then
+						m.siegeHqId = nil
+						Session.announce("Штаб вражеского альянса разрушен! Отключены флаги без связи.", "good")
+						fxPush({ k = "boom", x = hq.x, z = hq.z, s = 3 })
+						retreat(m)
+					elseif okD and status == "burning" then
+						fxPush({ k = "boom", x = hq.x, z = hq.z, s = 1.5 })
+					end
+				end
+			end
 		end
 	end
 
-	-- 6.5.1: локальная территория альянсов (флаги/штабы/особые точки), алтари и открытые полевые бои
+	-- 6.5.2: локальная территория альянсов (флаги/штабы/особые точки) и алтари
 	AllianceTerritory.tick(dt)
 	local altarPresence, altarUids = {}, {}
 	for _, m in ipairs(S.marches) do
@@ -6073,43 +6155,49 @@ function Match.tick(dt)
 			end
 		end
 	end
-	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social, nil, altarUids, Social.allied)
+	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social, nil, altarUids, alliesByAid)
 	for _, ev in ipairs(altarEvents) do
 		if ev.kind == "captured" then
 			Session.announce("Алтарь захвачен: " .. ev.name .. "!", "good")
 		end
 	end
 
-	-- Пространственный поиск пар вражеских маршей для полевых сражений (O(N))
+	-- 6.5.2: сначала подключаем свободные марши к уже идущим рядом групповым полевым боям
+	for _, m in ipairs(S.marches) do
+		m.online = Session.get(m.uid) ~= nil
+		if m.online then
+			FieldBattles.tryJoinNearby(m, Social.allyOf(m.uid), alliesByAid, S.t, Session.plots)
+		end
+	end
+
+	-- Пространственный поиск пар вражеских маршей (в пути out и на позиции wait, включая охрану алтарей)
 	local detected = FieldBattles.detectPairs(S.marches, Session.plots, function(m1, m2)
 		if m1.uid == m2.uid then return false end
 		local a1, a2 = Social.allyOf(m1.uid), Social.allyOf(m2.uid)
 		if a1 ~= 0 and a1 == a2 then return false end
+		if a1 ~= 0 and a2 ~= 0 and alliesByAid(a1, a2) then return false end
 		return Match.canAttack(m1.uid, m2.uid, false)
 	end, S.t)
 	for _, pr in ipairs(detected) do
 		local m1, m2 = pr[1], pr[2]
 		FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
 	end
-	for _, m in ipairs(S.marches) do
-		m.online = Session.get(m.uid) ~= nil
-	end
 	FieldBattles.tick(dt, {
 		maxDuration = Config.FieldMaxDuration or 120,
 		mulFor = function(list, m)
 			return mulFor(list, m), takenMulFor(m)
 		end,
-		onKills = function(side, killsTotal)
-			if #side == 0 or killsTotal <= 0 then return end
-			local share = killsTotal / #side
-			for _, m in ipairs(side) do
-				local owner = Session.get(m.uid)
-				m.kills = (m.kills or 0) + share
-				if owner then
-					owner.stats.kills = (owner.stats.kills or 0) + share
-					owner.score = owner.score + share * weight("pvp")
-					Progress.addCmdXp(owner, m.cmd, share)
-				end
+		onReport = function(sA, sB, rep, lossA, lossB, stepDt)
+			local xpMul = Config.FieldXpPerKill or 0.5
+			if #sA > 0 and lossB > 0 then
+				rewardSide(sA, rep.dealtA, lossB, stepDt, "pvp", xpMul)
+			elseif #sA > 0 then
+				rewardSide(sA, rep.dealtA, 0, stepDt, "pvp", xpMul)
+			end
+			if #sB > 0 and lossA > 0 then
+				rewardSide(sB, rep.dealtB, lossA, stepDt, "pvp", xpMul)
+			elseif #sB > 0 then
+				rewardSide(sB, rep.dealtB, 0, stepDt, "pvp", xpMul)
 			end
 		end,
 		onOutcome = function(fb, winner, reason)
@@ -6345,6 +6433,14 @@ function Match.onLeave(uid)
 			removeFrom(m.battle.B, m)
 			m.battle = nil
 		end
+		if m.fieldBattleId then
+			FieldBattles.leave(m)
+		end
+		m.siegeFlagId = nil
+		m.siegeHqId = nil
+		m.interceptId = nil
+		m.reinforceBattleId = nil
+		m.altarId = nil
 		homeMarch(m)
 	end
 	for _, r in ipairs(S.raids) do
@@ -6407,7 +6503,7 @@ function Match.interceptMarch(p, myMarchId, targetMarchId)
 	if not m1 or not m2 then
 		return "Цель не найдена или уже вернулась"
 	end
-	if m1.fieldBattleId or m1.battle or m1.st == "back" then
+	if not Match.isMarchAvailable(m1) then
 		return "Ваша армия занята или возвращается"
 	end
 	if m2.fieldBattleId or m2.st == "back" then
@@ -6455,10 +6551,10 @@ function Match.reinforceFieldBattle(p, battleId, marchId)
 	if not m then
 		return "Армия не найдена"
 	end
-	if m.fieldBattleId or m.battle or m.st == "back" then
+	if not Match.isMarchAvailable(m) then
 		return "Армия занята или возвращается"
 	end
-	local ok, res = FieldBattles.reinforce(battleId, m, Social.allyOf(p.uid), Social.allied)
+	local ok, res = FieldBattles.reinforce(battleId, m, Social.allyOf(p.uid), alliesByAid)
 	if ok then
 		return nil, "Подкрепление вступило в бой"
 	end
@@ -6492,8 +6588,8 @@ function Match.siegeFlag(p, marchId, flagId)
 			break
 		end
 	end
-	if not m or m.fieldBattleId or m.battle or m.st == "back" then
-		return "Свободная армия не найдена"
+	if not Match.isMarchAvailable(m) then
+		return "Свободная армия не найдена или занята"
 	end
 	local fl = AllianceTerritory.flags[flagId]
 	if not fl or fl.destroyed then
@@ -6502,7 +6598,7 @@ function Match.siegeFlag(p, marchId, flagId)
 	if fl.ally == aid then
 		return "Нельзя атаковать флаг своего альянса"
 	end
-	if not Social.warring(aid, fl.ally) then
+	if Social.relation(aid, fl.ally) ~= "war" then
 		return "Между альянсами нет войны"
 	end
 	-- Проверяем наличие живых войск по правильному списку Config.TroopOrder
@@ -6543,6 +6639,7 @@ function Match.siegeFlag(p, marchId, flagId)
 		return "Нет маршрута к вражескому флагу"
 	end
 	m.siegeFlagId = flagId
+	m.siegeHqId = nil
 	m.interceptId = nil
 	m.reinforceBattleId = nil
 	m.altarId = nil
@@ -6550,6 +6647,89 @@ function Match.siegeFlag(p, marchId, flagId)
 	m.path = path
 	m.pi = 2
 	return nil, "Армия движется на осаду флага"
+end
+
+-- Единая серверная проверка доступности марша для нового боевого приказа
+function Match.isMarchAvailable(m)
+	if not m then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId then
+		return false
+	end
+	return count(m.troops) > 0
+end
+
+-- Временная осада вражеского штаба альянса (война, маршрут MapData.path, cooldown, Config.TroopOrder)
+function Match.siegeHq(p, marchId, targetAllyId)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс для атаки на штаб"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not Match.isMarchAvailable(m) then
+		return "Свободная армия не найдена или занята"
+	end
+	local hq = AllianceTerritory.hqs[targetAllyId]
+	if not hq or hq.destroyed then
+		return "Штаб не найден"
+	end
+	if hq.ally == aid then
+		return "Нельзя атаковать собственный штаб"
+	end
+	if Social.relation(aid, hq.ally) ~= "war" then
+		return "Между альянсами нет войны"
+	end
+	local total = 0
+	for _, k in ipairs(Config.TroopOrder) do
+		total = total + (m.troops[k] or 0)
+	end
+	if total <= 0 then
+		return "Армия пуста"
+	end
+	local cd = Config.FlagAttackCooldown or 3.0
+	local reach = (Config.FlagAttackRange or 42) + 8
+	if dist(m.x, m.z, hq.x, hq.z) <= reach then
+		if m.siegeHqId == targetAllyId and S.t - (m.hqHitAt or -cd) < cd then
+			return "Орудия перезаряжаются, следующая атака через несколько секунд"
+		end
+		m.siegeHqId = targetAllyId
+		m.siegeFlagId = nil
+		m.interceptId = nil
+		m.reinforceBattleId = nil
+		m.altarId = nil
+		m.st = "wait"
+		m.hqHitAt = S.t
+		local siege = m.troops.siege or 0
+		local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+		local okD, status = AllianceTerritory.damageHq(targetAllyId, dmg, aid, true)
+		if not okD then return status end
+		if status == "destroyed" then
+			m.siegeHqId = nil
+			Session.announce("Штаб вражеского альянса разрушен! Отключены флаги без связи.", "good")
+			retreat(m)
+			return nil, "Вражеский штаб разрушен!"
+		end
+		return nil, status == "burning" and "Вражеский штаб горит! Осада продолжается" or "Осада вражеского штаба начата!"
+	end
+	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z)
+	if not path then
+		return "Нет маршрута к вражескому штабу"
+	end
+	m.siegeHqId = targetAllyId
+	m.siegeFlagId = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.altarId = nil
+	m.st = "out"
+	m.path = path
+	m.pi = 2
+	return nil, "Армия движется на осаду штаба"
 end
 
 function Match.drainFx()
@@ -7768,6 +7948,13 @@ function Snapshot.world()
 			x = m.x,
 			z = m.z,
 			skill = m.skillId,
+			free = Match.isMarchAvailable(m),
+			fieldBattleId = m.fieldBattleId,
+			siegeFlagId = m.siegeFlagId,
+			siegeHqId = m.siegeHqId,
+			interceptId = m.interceptId,
+			reinforceBattleId = m.reinforceBattleId,
+			altarId = m.altarId,
 		})
 	end
 	for _, r in ipairs(S.raids) do
@@ -12750,13 +12937,13 @@ local st = {
 	tfocus = Vector3.new(0, 0, 0),
 	yaw = 0.7,
 	tyaw = 0.7,
-	dist = 185,
-	tdist = 185,
+	dist = 205,
+	tdist = 205,
 	half = 440,
 	pitch = math.rad(56),
 }
 
-local MIN_DIST, MAX_DIST = 55, 420
+local MIN_DIST, MAX_DIST = 60, 460
 
 function Camera.setBounds(half)
 	st.half = half
@@ -14442,6 +14629,58 @@ local function hpColor(frac)
 end
 
 -- Карточка для выбранного объекта: текст, до двух кнопок и реальный прогресс { frac, col } | nil
+local function isClientMarchFree(m, uid)
+	if not m or m.uid ~= uid then return false end
+	if m.free == false then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId then
+		return false
+	end
+	return (m.n or 0) > 0
+end
+
+local selectedFreeIdx = 1
+
+function Hud.freeMarches()
+	local out = {}
+	local me, w = App.me, App.world
+	if not me or not w then return out end
+	for _, m in ipairs(w.marches or {}) do
+		if isClientMarchFree(m, me.uid) then
+			out[#out + 1] = m
+		end
+	end
+	return out
+end
+
+function Hud.pickFreeMarch()
+	local list = Hud.freeMarches()
+	if #list == 0 then return nil, 0 end
+	local idx = ((selectedFreeIdx - 1) % #list) + 1
+	return list[idx], #list
+end
+
+local function cycleBtnSpec()
+	local m, n = Hud.pickFreeMarch()
+	if n < 2 or not m then return nil end
+	return {
+		text = "Армия: " .. tostring(m.cn or ("#" .. m.id)) .. " (" .. n .. ")",
+		fn = function()
+			selectedFreeIdx = selectedFreeIdx + 1
+			Hud.refresh()
+		end,
+	}
+end
+
+local function runWithFreeMarch(fn)
+	local m = Hud.pickFreeMarch()
+	if not m then
+		App.emit("notify", { text = "Нет свободных армий (все заняты или возвращаются)", kind = "warn" })
+		return
+	end
+	fn(m)
+end
+
 local function describe(sel)
 	local w, me = App.world, App.me
 	if not w or not me then
@@ -14615,13 +14854,8 @@ local function describe(sel)
 			return "Флаг альянса", text, { text = "Починить", fn = function() App.cmd("repair_flag", fl.id) end }, nil, { frac = frac, col = hpColor(frac) }
 		elseif myAlly ~= 0 and fl.ally ~= myAlly then
 			return "Чужой флаг", text, { text = "Атаковать флаг", fn = function()
-				for _, mm in ipairs(w.marches or {}) do
-					if mm.uid == me.uid and mm.st ~= "back" then
-						App.cmd("attack_flag", mm.id, fl.id)
-						return
-					end
-				end
-			end }, nil, { frac = frac, col = hpColor(frac) }
+				runWithFreeMarch(function(m) App.cmd("attack_flag", m.id, fl.id) end)
+			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
 		end
 		return "Флаг альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "hq" then
@@ -14629,10 +14863,17 @@ local function describe(sel)
 		if not hq then
 			return nil
 		end
+		local myAlly = me.ally and me.ally.id or 0
 		local frac = math.clamp((hq.hp or 0) / math.max(1, hq.maxHp or 1), 0, 1)
 		local st = (not hq.built) and ("Строится: " .. tostring(hq.buildLeft or 0) .. " с") or "Активен"
 		if hq.burning then st = st .. " · ГОРИТ!" end
-		return "Штаб альянса", st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1), nil, nil, { frac = frac, col = hpColor(frac) }
+		local text = st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1)
+		if myAlly ~= 0 and hq.ally ~= myAlly then
+			return "Штаб врага", text, { text = "Атаковать штаб", fn = function()
+				runWithFreeMarch(function(m) App.cmd("attack_hq", m.id, hq.ally) end)
+			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
+		end
+		return "Штаб альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "fb" then
 		local fb = findIn(w.fieldBattles or {}, sel.id)
 		if not fb then
@@ -14640,13 +14881,8 @@ local function describe(sel)
 		end
 		local text = string.format("Сторона A: %d (%d арм.)\nСторона B: %d (%d арм.)\nВремя: %d/%d с", fb.nA or 0, fb.armiesA or 0, fb.nB or 0, fb.armiesB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120))
 		return "Полевой бой", text, { text = "Подкрепить", fn = function()
-			for _, mm in ipairs(w.marches or {}) do
-				if mm.uid == me.uid and mm.st ~= "back" then
-					App.cmd("reinforce_battle", fb.id, mm.id)
-					return
-				end
-			end
-		end }, nil, nil
+			runWithFreeMarch(function(m) App.cmd("reinforce_battle", fb.id, m.id) end)
+		end }, cycleBtnSpec(), nil
 	elseif sel.kind == "march" then
 		local m = findIn(w.marches, sel.id)
 		if not m then
@@ -14659,13 +14895,8 @@ local function describe(sel)
 			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil, nil
 		elseif not own and m.st ~= "back" then
 			return m.cn, text, { text = "Атаковать", fn = function()
-				for _, mm in ipairs(w.marches or {}) do
-					if mm.uid == me.uid and mm.st ~= "back" then
-						App.cmd("attack_march", mm.id, m.id)
-						return
-					end
-				end
-			end }, nil, nil
+				runWithFreeMarch(function(fm) App.cmd("attack_march", fm.id, m.id) end)
+			end }, cycleBtnSpec(), nil
 		end
 		return m.cn, text, nil, nil, nil
 	elseif sel.kind == "raid" then
@@ -16204,9 +16435,12 @@ local function refreshAlly()
 				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d/%d с · %d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120), #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
 				local fRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, stCard)
 				Kit.button(fRow, "Подкрепить", function()
-					for _, mm in ipairs((App.world and App.world.marches) or {}) do
-						if mm.uid == me.uid then App.cmd("reinforce_battle", fb.id, mm.id) break end
+					local fm = hudRef().pickFreeMarch()
+					if not fm then
+						App.emit("notify", { text = "Нет свободных армий для подкрепления", kind = "warn" })
+						return
 					end
+					App.cmd("reinforce_battle", fb.id, fm.id)
 				end, { Size = UDim2.new(0.49, -4, 0, 24), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
 				Kit.button(fRow, "Отступить", function()
 					for _, mm in ipairs((App.world and App.world.marches) or {}) do
@@ -17358,6 +17592,27 @@ local function buildSite(m, x, z)
 	end
 end
 
+-- Системное масштабирование Low-Poly модели вокруг (ox, 0, oz) без лишних Part и без смещения игровых координат
+local function scaleModelAround(m, ox, oz, s)
+	if not m or s == 1 then return end
+	local function walk(parent)
+		for _, ch in ipairs(parent:GetChildren()) do
+			if ch:IsA("BasePart") then
+				local sz = ch.Size
+				local cf = ch.CFrame
+				local p = cf.Position
+				ch.Size = Vector3.new(sz.X * s, sz.Y * s, sz.Z * s)
+				local okRot, rot = pcall(function() return cf - p end)
+				local np = CFrame.new(ox + (p.X - ox) * s, p.Y * s, oz + (p.Z - oz) * s)
+				ch.CFrame = (okRot and rot) and (np * rot) or np
+			elseif ch.GetChildren then
+				walk(ch)
+			end
+		end
+	end
+	pcall(walk, m)
+end
+
 local function buildCity(it, c)
 	local m = it.model
 	clearItem(it)
@@ -17407,6 +17662,7 @@ local function buildCity(it, c)
 		part(m, Vector3.new(2.4, 0.8, 2.4), CFrame.new(c.x - 4.8, 0.8, c.z + 4.8), Color3.fromRGB(64, 58, 56), Enum.Material.Slate)
 	end
 	flag(m, c.x + 5.5, 1, c.z - 5.5, rgb(team), 0.5)
+	scaleModelAround(m, c.x, c.z, 1.30)
 	return changed
 end
 
@@ -17433,10 +17689,11 @@ local function buildCamp(it, c)
 	if fire and curPreset().lights ~= false then
 		local light = Instance.new("PointLight")
 		light.Color = Color3.fromRGB(255, 150, 60)
-		light.Range = 12
+		light.Range = 16
 		light.Parent = fire
 		lights[#lights + 1] = { light = light, ph = c.x * 0.01 }
 	end
+	scaleModelAround(m, c.x, c.z, 1.36)
 end
 
 -- Региональная крепость: яркий стилизованный донжон со светлыми стенами и башнями цвета владельца
@@ -17461,6 +17718,7 @@ local function buildPost(it, c, teamCol)
 		end
 	end
 	torch(m, c.x + 3, 0.6, c.z + 3, c.x)
+	scaleModelAround(m, c.x, c.z, 1.38)
 end
 
 -- Маркер региона: полупрозрачная плита цветом владельца и четыре угловых столба
@@ -17520,6 +17778,7 @@ local function buildFort(it, f)
 			part(m, size, CFrame.new(f.x + s[1], h / 2 + 0.2, f.z + s[2]), stone, Enum.Material.SmoothPlastic)
 		end
 	end
+	scaleModelAround(m, f.x, f.z, 1.42)
 end
 
 local NODE_BUILDERS = {
@@ -17574,28 +17833,40 @@ local function buildNode(it, nd)
 	end
 	if nd.a > 0 then
 		local glowCol = nd.tier == "rare" and Color3.fromRGB(255, 112, 244) or (nd.tier == "rich" and Color3.fromRGB(255, 224, 68) or col)
-		local sz = nd.tier == "rare" and 1.45 or (nd.tier == "rich" and 1.25 or 1.0)
-		part(m, Vector3.new(sz, sz, sz), CFrame.new(nd.x, 3.2, nd.z), glowCol, Enum.Material.Neon, Enum.PartType.Ball)
+		local sz = nd.tier == "rare" and 1.85 or (nd.tier == "rich" and 1.55 or 1.2)
+		part(m, Vector3.new(sz, sz, sz), CFrame.new(nd.x, 3.6, nd.z), glowCol, Enum.Material.Neon, Enum.PartType.Ball)
 	end
+	scaleModelAround(m, nd.x, nd.z, 1.34)
 end
 
----------------------------------------------------------------- 6.5.0: ШТАБ, ФЛАГИ, АЛТАРИ, ОСОБЫЕ ТОЧКИ, ПОЛЕВЫЕ БОИ
+---------------------------------------------------------------- 6.5.2: КРУПНЫЕ ШТАБЫ, ФЛАГИ, АЛТАРИ, ОСОБЫЕ ТОЧКИ, ПОЛЕВЫЕ БОИ
 
 local function buildHq(it, hq, teamCol)
 	local m = it.model
 	clearItem(it)
 	local col = hq.active and teamCol or Color3.fromRGB(150, 154, 162)
-	local ringP = part(m, Vector3.new(hq.r * 2, 0.25, hq.r * 2), CFrame.new(hq.x, 0.35, hq.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+	local stone = Color3.fromRGB(248, 242, 230)
+	local goldTrim = Color3.fromRGB(246, 204, 68)
+	-- Граница территории строго соответствует серверному радиусу hq.r
+	local ringP = part(m, Vector3.new(hq.r * 2, 0.28, hq.r * 2), CFrame.new(hq.x, 0.35, hq.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
 	if ringP then
 		ringP.CFrame = CFrame.new(hq.x, 0.35, hq.z) * CFrame.Angles(0, 0, math.pi / 2)
 		ringP.Transparency = 0.85
 	end
-	part(m, Vector3.new(10, 1.4, 10), CFrame.new(hq.x, 0.7, hq.z), Color3.fromRGB(246, 240, 228), Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(7.4, 5.2, 7.4), CFrame.new(hq.x, 3.8, hq.z), Color3.fromRGB(250, 246, 238), Enum.Material.SmoothPlastic)
-	cone(m, 5.8, 3.8, hq.x, 7.8, hq.z, col, Enum.Material.SmoothPlastic)
-	flag(m, hq.x, 10.6, hq.z, col, hq.id)
+	-- Крупный штаб альянса (+40% масштаб, башни по углам, золотой герб, большое знамя)
+	part(m, Vector3.new(15.5, 2.0, 15.5), CFrame.new(hq.x, 1.0, hq.z), Color3.fromRGB(234, 224, 206), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(11.0, 8.2, 11.0), CFrame.new(hq.x, 5.8, hq.z), stone, Enum.Material.SmoothPlastic)
+	cone(m, 8.4, 5.4, hq.x, 12.2, hq.z, col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(3.2, 4.0, 0.6), CFrame.new(hq.x, 4.2, hq.z + 5.6), goldTrim, Enum.Material.Metal)
+	for _, ox in ipairs({ -5.6, 5.6 }) do
+		for _, oz in ipairs({ -5.6, 5.6 }) do
+			cyl(m, 1.7, 9.4, hq.x + ox, 5.2, hq.z + oz, stone, Enum.Material.SmoothPlastic)
+			cone(m, 2.2, 2.6, hq.x + ox, 10.6, hq.z + oz, col, Enum.Material.SmoothPlastic)
+		end
+	end
+	flag(m, hq.x, 15.8, hq.z, col, hq.id)
 	if hq.burning then
-		part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(hq.x, 7.0, hq.z + 2.4), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+		part(m, Vector3.new(3.4, 3.4, 3.4), CFrame.new(hq.x, 10.8, hq.z + 3.8), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
 	end
 end
 
@@ -17603,16 +17874,19 @@ local function buildFlag(it, fl, teamCol)
 	local m = it.model
 	clearItem(it)
 	local col = fl.active and teamCol or Color3.fromRGB(142, 146, 156)
-	local ringP = part(m, Vector3.new(fl.r * 2, 0.2, fl.r * 2), CFrame.new(fl.x, 0.3, fl.z), col, Enum.Material.SmoothPlastic)
+	-- Граница территории строго соответствует серверному радиусу fl.r
+	local ringP = part(m, Vector3.new(fl.r * 2, 0.22, fl.r * 2), CFrame.new(fl.x, 0.3, fl.z), col, Enum.Material.SmoothPlastic)
 	if ringP then
 		ringP.Transparency = 0.88
 	end
-	part(m, Vector3.new(4.2, 1.1, 4.2), CFrame.new(fl.x, 0.55, fl.z), Color3.fromRGB(242, 234, 218), Enum.Material.SmoothPlastic)
-	cyl(m, 0.45, 10.0, fl.x, 5.5, fl.z, WOOD_D, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(4.2, 2.6, 0.3), CFrame.new(fl.x + 2.1, 9.2, fl.z), col, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(1.1, 1.1, 1.1), CFrame.new(fl.x, 10.9, fl.z), Color3.fromRGB(255, 214, 72), Enum.Material.Neon, Enum.PartType.Ball)
+	-- Выразительное знамя альянса (+42% высота, широкий постамент, широкое полотно)
+	part(m, Vector3.new(6.4, 1.6, 6.4), CFrame.new(fl.x, 0.8, fl.z), Color3.fromRGB(242, 234, 218), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(4.4, 1.0, 4.4), CFrame.new(fl.x, 2.0, fl.z), Color3.fromRGB(224, 214, 194), Enum.Material.SmoothPlastic)
+	cyl(m, 0.65, 14.2, fl.x, 8.8, fl.z, WOOD_D, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(6.2, 3.8, 0.38), CFrame.new(fl.x + 3.1, 13.6, fl.z), col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(1.5, 1.5, 1.5), CFrame.new(fl.x, 16.4, fl.z), Color3.fromRGB(255, 214, 72), Enum.Material.Neon, Enum.PartType.Ball)
 	if fl.burning then
-		part(m, Vector3.new(1.8, 1.8, 1.8), CFrame.new(fl.x, 4.2, fl.z), Color3.fromRGB(255, 112, 32), Enum.Material.Neon, Enum.PartType.Ball)
+		part(m, Vector3.new(2.8, 2.8, 2.8), CFrame.new(fl.x, 6.2, fl.z), Color3.fromRGB(255, 112, 32), Enum.Material.Neon, Enum.PartType.Ball)
 	end
 end
 
@@ -17620,46 +17894,56 @@ local function buildAllyNode(it, an)
 	local m = it.model
 	clearItem(it)
 	local col = rgb(Config.ResColor[an.t] or { 255, 210, 68 })
-	part(m, Vector3.new(9.0, 0.9, 9.0), CFrame.new(an.x, 0.45, an.z), Color3.fromRGB(246, 238, 214), Enum.Material.SmoothPlastic)
-	cyl(m, 2.6, 3.6, an.x, 2.2, an.z, col, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(2.0, 2.0, 2.0), CFrame.new(an.x, 5.2, an.z) * CFrame.Angles(0.5, 0.7, 0), Color3.fromRGB(255, 218, 72), Enum.Material.Neon)
+	part(m, Vector3.new(12.2, 1.3, 12.2), CFrame.new(an.x, 0.65, an.z), Color3.fromRGB(246, 238, 214), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(8.2, 0.9, 8.2), CFrame.new(an.x, 1.65, an.z), Color3.fromRGB(230, 220, 198), Enum.Material.SmoothPlastic)
+	cyl(m, 3.4, 5.2, an.x, 4.2, an.z, col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(2.8, 2.8, 2.8), CFrame.new(an.x, 8.2, an.z) * CFrame.Angles(0.5, 0.7, 0), Color3.fromRGB(255, 218, 72), Enum.Material.Neon)
 end
 
 local function buildAltar(it, al)
 	local m = it.model
 	clearItem(it)
-	local col = rgb(al.color or { 250, 198, 62 })
+	local col = rgb(type(al.color) == "table" and al.color or (Config.Palette[al.color] or { 250, 198, 62 }))
 	local ownerCol = al.ownerAlly ~= 0 and Color3.fromRGB(110, 224, 152) or col
-	-- Светящаяся зона контроля
-	local aura = part(m, Vector3.new(28, 0.3, 28), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	local stone = Color3.fromRGB(248, 244, 234)
+	-- Монументальная зона контроля и постамент (+60% масштаб, 4 колонны, крупная символика)
+	local aura = part(m, Vector3.new(44, 0.35, 44), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
 	if aura then
 		aura.Transparency = 0.72
 	end
-	part(m, Vector3.new(18, 1.6, 18), CFrame.new(al.x, 0.8, al.z), Color3.fromRGB(248, 244, 234), Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(12, 1.2, 12), CFrame.new(al.x, 2.1, al.z), Color3.fromRGB(238, 228, 212), Enum.Material.SmoothPlastic)
-	-- Уникальный силуэт каждого из 4 алтарей
+	part(m, Vector3.new(28, 2.4, 28), CFrame.new(al.x, 1.2, al.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(19.5, 1.9, 19.5), CFrame.new(al.x, 3.2, al.z), Color3.fromRGB(236, 226, 210), Enum.Material.SmoothPlastic)
+	for _, ox in ipairs({ -7.5, 7.5 }) do
+		for _, oz in ipairs({ -7.5, 7.5 }) do
+			cyl(m, 1.35, 9.8, al.x + ox, 8.6, al.z + oz, stone, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(2.8, 1.1, 2.8), CFrame.new(al.x + ox, 13.7, al.z + oz), Color3.fromRGB(224, 212, 192), Enum.Material.SmoothPlastic)
+		end
+	end
+	-- Уникальный крупный силуэт каждого из 4 алтарей (виден издалека с обычной камеры)
 	if al.id == "abundance" then
-		cyl(m, 1.6, 8.0, al.x, 6.2, al.z, WOOD, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(8.2, 6.4, 8.2), CFrame.new(al.x, 10.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		cyl(m, 2.4, 12.6, al.x, 10.2, al.z, WOOD, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(13.2, 10.4, 13.2), CFrame.new(al.x, 17.5, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(3.2, 3.2, 3.2), CFrame.new(al.x, 23.6, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "war" then
-		part(m, Vector3.new(4.2, 13.0, 4.2), CFrame.new(al.x, 8.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(al.x, 16.0, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
+		part(m, Vector3.new(6.4, 20.5, 6.4), CFrame.new(al.x, 13.6, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(3.6, 3.6, 3.6), CFrame.new(al.x, 25.4, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "ward" then
-		cyl(m, 4.6, 6.5, al.x, 5.4, al.z, Color3.fromRGB(244, 240, 232), Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(7.4, 5.4, 7.4), CFrame.new(al.x, 9.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		cyl(m, 7.2, 10.4, al.x, 8.8, al.z, stone, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(12.2, 8.8, 12.2), CFrame.new(al.x, 15.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(3.4, 3.4, 3.4), CFrame.new(al.x, 21.8, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
 	else
-		cyl(m, 2.8, 10.5, al.x, 7.2, al.z, Color3.fromRGB(248, 244, 234), Enum.Material.SmoothPlastic)
-		cone(m, 4.4, 5.0, al.x, 13.4, al.z, col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(2.6, 2.6, 2.6), CFrame.new(al.x, 17.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 4.4, 16.4, al.x, 11.4, al.z, stone, Enum.Material.SmoothPlastic)
+		cone(m, 7.0, 8.0, al.x, 21.4, al.z, col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(4.0, 4.0, 4.0), CFrame.new(al.x, 27.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
 	end
 end
 
 local function buildFieldBattle(it, fb)
 	local m = it.model
 	clearItem(it)
-	part(m, Vector3.new(10, 0.35, 10), CFrame.new(fb.x, 0.4, fb.z), Color3.fromRGB(255, 108, 72), Enum.Material.Neon)
-	part(m, Vector3.new(0.9, 5.6, 0.9), CFrame.new(fb.x, 3.8, fb.z) * CFrame.Angles(0, 0, 0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
-	part(m, Vector3.new(0.9, 5.6, 0.9), CFrame.new(fb.x, 3.8, fb.z) * CFrame.Angles(0, 0, -0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
+	part(m, Vector3.new(14.5, 0.45, 14.5), CFrame.new(fb.x, 0.45, fb.z), Color3.fromRGB(255, 108, 72), Enum.Material.Neon)
+	part(m, Vector3.new(1.3, 8.4, 1.3), CFrame.new(fb.x, 5.4, fb.z) * CFrame.Angles(0, 0, 0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
+	part(m, Vector3.new(1.3, 8.4, 1.3), CFrame.new(fb.x, 5.4, fb.z) * CFrame.Angles(0, 0, -0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
 end
 
 ---------------------------------------------------------------- ВОЙСКА И ОСАДНЫЕ МАШИНЫ
@@ -17679,6 +17963,7 @@ local function unitInf(m, x, z, tc, sw)
 	part(g, Vector3.new(0.3, 0.9, 0.3), CFrame.new(x + 0.62, 1.5, z), tc, Enum.Material.Fabric)
 	local sword = part(g, Vector3.new(0.14, 1.5, 0.14), CFrame.new(x + 0.86, 1.9, z), IRON, Enum.Material.Metal)
 	part(g, Vector3.new(0.4, 0.12, 0.12), CFrame.new(x + 0.86, 1.2, z), WOOD_D, Enum.Material.Wood)
+	scaleModelAround(g, x, z, 1.55) -- ~4.8 студа высотой с плюмажем
 	if sw and sword then
 		sw[#sw + 1] = { w = sword, base = sword.CFrame, ph = (x + z) * 0.9, kind = "inf" }
 	end
@@ -17698,6 +17983,7 @@ local function unitArc(m, x, z, tc, sw)
 	local bow = part(g, Vector3.new(0.14, 1.9, 0.14), CFrame.new(x + 0.78, 1.7, z + 0.25) * CFrame.Angles(0, 0, 0.12), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.12, 1.7, 0.12), CFrame.new(x + 0.9, 1.7, z + 0.02), ROPE, Enum.Material.Fabric)
 	part(g, Vector3.new(0.12, 1.7, 0.12), CFrame.new(x + 0.62, 1.72, z + 0.48), ROPE, Enum.Material.Fabric)
+	scaleModelAround(g, x, z, 1.58) -- ~4.6 студа высотой
 	if sw and bow then
 		sw[#sw + 1] = { w = bow, base = bow.CFrame, ph = (x + z) * 0.9, kind = "arc" }
 	end
@@ -17722,6 +18008,7 @@ local function unitCav(m, x, z, tc, sw)
 	part(g, Vector3.new(0.8, 0.32, 0.8), CFrame.new(x, 3.5, z + 0.15), IRON, Enum.Material.Metal)
 	local lance = part(g, Vector3.new(0.12, 0.12, 3.2), CFrame.new(x + 0.8, 2.9, z + 0.9), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.26, 0.26, 0.5), CFrame.new(x + 0.8, 2.9, z + 2.5), IRON, Enum.Material.Metal)
+	scaleModelAround(g, x, z, 1.48) -- ~5.4 студа всадник с пикой
 	if sw and lance then
 		sw[#sw + 1] = { w = lance, base = lance.CFrame, ph = (x + z) * 0.9, kind = "cav" }
 	end
@@ -17741,9 +18028,10 @@ local function unitSiege(m, x, z, tc, sw)
 	local arm = part(g, Vector3.new(0.3, 3.4, 0.3), CFrame.new(x, 2.0, z - 0.6) * CFrame.Angles(-0.85, 0, 0), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.9, 0.9, 0.9), CFrame.new(x, 1.3, z + 1.0), STONE, Enum.Material.Slate)
 	part(g, Vector3.new(0.22, 1.3, 0.22), CFrame.new(x, 1.7, z + 1.1), ROPE, Enum.Material.Fabric)
+	scaleModelAround(g, x, z, 1.38)
 	-- расчёт из двух бойцов
-	unitInf(m, x - 2.3, z + 0.6, tc, sw)
-	unitInf(m, x + 2.3, z - 0.4, tc, sw)
+	unitInf(m, x - 3.0, z + 0.8, tc, sw)
+	unitInf(m, x + 3.0, z - 0.6, tc, sw)
 	if sw and arm then
 		sw[#sw + 1] = { w = arm, base = arm.CFrame, ph = (x + z) * 0.7, kind = "siege" }
 	end
@@ -17764,11 +18052,12 @@ local function siegeRam(m, x, z, tc)
 	end
 	local log = part(g, Vector3.new(0.9, 0.9, 4.2), CFrame.new(x, 1.7, z) * CFrame.Angles(0, 0, math.pi / 2), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(1.0, 1.0, 0.5), CFrame.new(x, 1.7, z + 2.2), IRON, Enum.Material.Metal)
+	scaleModelAround(g, x, z, 1.38)
 	if log then
 		ramHits[#ramHits + 1] = { part = log, base = log.CFrame, ph = x * 0.3 }
 	end
-	unitInf(m, x - 2.4, z + 0.8, tc, nil)
-	unitInf(m, x + 2.4, z - 0.8, tc, nil)
+	unitInf(m, x - 3.2, z + 1.0, tc, nil)
+	unitInf(m, x + 3.2, z - 1.0, tc, nil)
 	return g
 end
 
@@ -17783,8 +18072,9 @@ local function siegeTower(m, x, z, tc)
 	part(g, Vector3.new(3.2, 5.0, 4.2), CFrame.new(x, 3.5, z), WOOD, Enum.Material.WoodPlanks)
 	part(g, Vector3.new(3.6, 0.3, 4.6), CFrame.new(x, 6.1, z), WOOD_D, Enum.Material.Wood)
 	part(g, Vector3.new(3.6, 1.2, 0.3), CFrame.new(x, 6.8, z + 2.2), WOOD_D, Enum.Material.Wood)
-	unitArc(m, x, z + 1.0, tc, nil)
-	unitInf(m, x, z - 1.0, tc, nil)
+	scaleModelAround(g, x, z, 1.35)
+	unitArc(m, x, z + 1.4, tc, nil)
+	unitInf(m, x, z - 1.4, tc, nil)
 	return g
 end
 
@@ -17815,6 +18105,7 @@ local function unitCommander(m, x, z, tc, cmdId, sw)
 		wep = part(g, Vector3.new(0.18, 2.1, 0.18), CFrame.new(x + 1.02, 2.2, z), IRON, Enum.Material.Metal)
 		part(g, Vector3.new(1.05, 1.45, 0.18), CFrame.new(x - 0.88, 1.7, z + 0.12), GOLD_TRIM, Enum.Material.Metal)
 	end
+	scaleModelAround(g, x, z, 1.55) -- ~6.1 студа героический командир с гребнем и плащом
 	if sw and wep then
 		sw[#sw + 1] = { w = wep, base = wep.CFrame, ph = 0.25, kind = "inf" }
 	end
@@ -17853,13 +18144,13 @@ local function buildArmy(it, tr, team, raid, kind, cmdId)
 			siegeUsed = true
 			-- осадная машина в центре: таран для штурма города, катапульта в остальных случаях
 			if kind == "city" then
-				siegeRam(m, 0, 1.6, bodyCol)
+				siegeRam(m, 0, 2.2, bodyCol)
 			else
-				unitSiege(m, 0, 1.6, bodyCol, sw)
+				unitSiege(m, 0, 2.2, bodyCol, sw)
 			end
 		else
-			local px = (col - 1.5) * 2.4
-			local pz = -1.2 - row * 2.4
+			local px = (col - 1.5) * 3.2
+			local pz = -1.8 - row * 3.2
 			builders[kk](m, px, pz, bodyCol, sw)
 			col = col + 1
 			if col > 3 then
@@ -17868,8 +18159,8 @@ local function buildArmy(it, tr, team, raid, kind, cmdId)
 			end
 		end
 	end
-	part(m, Vector3.new(0.16, 5.0, 0.16), CFrame.new(0, 2.5, -3.0), WOOD_D, Enum.Material.Wood)
-	local banner = part(m, Vector3.new(2.2, 1.4, 0.1), CFrame.new(1.1, 4.4, -3.0), team, Enum.Material.Fabric)
+	part(m, Vector3.new(0.24, 7.2, 0.24), CFrame.new(0, 3.6, -4.0), WOOD_D, Enum.Material.Wood)
+	local banner = part(m, Vector3.new(3.2, 2.0, 0.14), CFrame.new(1.6, 6.2, -4.0), team, Enum.Material.Fabric)
 	it.swingers = sw
 	it.banner = banner and { part = banner, base = banner.CFrame } or nil
 	it.mode = it.mode or "out"
@@ -17898,7 +18189,7 @@ local function applyWorldInternal(w)
 	local me = App.me
 	for _, c in ipairs(w.cities) do
 		local key = "city:" .. c.uid
-		local it = getItem(key, "city", c.x, c.z, 16)
+		local it = getItem(key, "city", c.x, c.z, 22)
 		it.tx, it.tz = c.x, c.z
 		local sig = citySig(c)
 		if it.sig ~= sig then
@@ -17921,7 +18212,7 @@ local function applyWorldInternal(w)
 	end
 	for _, c in ipairs(w.camps) do
 		local key = "camp:" .. c.id
-		local it = getItem(key, "camp", c.x, c.z, c.post and 26 or 12)
+		local it = getItem(key, "camp", c.x, c.z, c.post and 34 or 17)
 		local owner = c.post and regionOf[c.region] or nil
 		local ownerCol = (owner and owner.ownerColor ~= 0) and Config.Palette[owner.ownerColor] or nil
 		local sig = c.lv .. ":" .. (c.wall > 0 and "w" or "n") .. (c.post and (":p" .. tostring(owner and owner.owner or 0)) or "")
@@ -17955,7 +18246,7 @@ local function applyWorldInternal(w)
 	if w.fort then
 		local f = w.fort
 		local key = "fort:" .. f.id
-		local it = getItem(key, "fort", f.x, f.z, 30)
+		local it = getItem(key, "fort", f.x, f.z, 42)
 		local sig = f.lv .. ":" .. (f.wall > 0 and "w" or "n")
 		if it.sig ~= sig then
 			it.sig = sig
@@ -17966,7 +18257,7 @@ local function applyWorldInternal(w)
 	end
 	for _, nd in ipairs(w.nodes) do
 		local key = "node:" .. nd.id
-		local it = getItem(key, "node", nd.x, nd.z, 8)
+		local it = getItem(key, "node", nd.x, nd.z, 12)
 		local sig = (nd.a > 0 and "a" or "d") .. ":" .. tostring(nd.tier or "common")
 		if it.sig ~= sig then
 			it.sig = sig
@@ -17977,7 +18268,7 @@ local function applyWorldInternal(w)
 	end
 	for _, hq in ipairs(w.hqs or {}) do
 		local key = "hq:" .. hq.id
-		local it = getItem(key, "hq", hq.x, hq.z, 16)
+		local it = getItem(key, "hq", hq.x, hq.z, 24)
 		local col = rgb(Config.Palette[hq.color] or Config.Palette[1])
 		local sig = tostring(hq.active) .. ":" .. tostring(hq.burning) .. ":" .. tostring(hq.built)
 		if it.sig ~= sig then
@@ -17988,7 +18279,7 @@ local function applyWorldInternal(w)
 	end
 	for _, fl in ipairs(w.flags or {}) do
 		local key = "flag:" .. fl.id
-		local it = getItem(key, "flag", fl.x, fl.z, 14)
+		local it = getItem(key, "flag", fl.x, fl.z, 21)
 		local col = rgb(Config.Palette[fl.color] or Config.Palette[1])
 		local sig = tostring(fl.active) .. ":" .. tostring(fl.burning) .. ":" .. tostring(fl.built)
 		if it.sig ~= sig then
@@ -18000,7 +18291,7 @@ local function applyWorldInternal(w)
 	end
 	for _, an in ipairs(w.allyNodes or {}) do
 		local key = "anode:" .. an.id
-		local it = getItem(key, "anode", an.x, an.z, 10)
+		local it = getItem(key, "anode", an.x, an.z, 14)
 		local sig = tostring(an.ownerAlly)
 		if it.sig ~= sig then
 			it.sig = sig
@@ -18010,7 +18301,7 @@ local function applyWorldInternal(w)
 	end
 	for _, al in ipairs(w.altars or {}) do
 		local key = "altar:" .. al.id
-		local it = getItem(key, "altar", al.x, al.z, 22)
+		local it = getItem(key, "altar", al.x, al.z, 34)
 		local sig = tostring(al.ownerAlly) .. ":" .. tostring(al.contested) .. ":" .. tostring(al.state or "")
 		if it.sig ~= sig then
 			it.sig = sig
@@ -18025,7 +18316,7 @@ local function applyWorldInternal(w)
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do
 		local key = "fb:" .. fb.id
-		local it = getItem(key, "fb", fb.x, fb.z, 10)
+		local it = getItem(key, "fb", fb.x, fb.z, 15)
 		local sig = tostring(fb.armiesA) .. ":" .. tostring(fb.armiesB)
 		if it.sig ~= sig then
 			it.sig = sig
@@ -18035,7 +18326,7 @@ local function applyWorldInternal(w)
 	end
 	for _, m in ipairs(w.marches) do
 		local key = "march:" .. m.id
-		local it = getItem(key, "march", m.x, m.z, 6)
+		local it = getItem(key, "march", m.x, m.z, 9)
 		local team = rgb(Config.Palette[m.color] or Config.Palette[1])
 		local sig = armySig(m.tr, m.color, false, m.kind, m.cmd)
 		if it.sig ~= sig then
@@ -18624,7 +18915,7 @@ function Visuals.beginPlacement(kind)
 	core.CanCollide = false
 	core.CanQuery = false
 	core.Transparency = 0.45
-	core.Size = (kind == "hq") and Vector3.new(16, 12, 16) or Vector3.new(6, 14, 6)
+	core.Size = (kind == "hq") and Vector3.new(20, 15, 20) or Vector3.new(7, 16, 7)
 	core.Material = Enum.Material.Neon
 	core.Parent = mdl
 	local r = (kind == "hq") and (Config.HqRadius or 128) or (Config.FlagRadius or 96)

@@ -767,6 +767,58 @@ local function hpColor(frac)
 end
 
 -- Карточка для выбранного объекта: текст, до двух кнопок и реальный прогресс { frac, col } | nil
+local function isClientMarchFree(m, uid)
+	if not m or m.uid ~= uid then return false end
+	if m.free == false then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId then
+		return false
+	end
+	return (m.n or 0) > 0
+end
+
+local selectedFreeIdx = 1
+
+function Hud.freeMarches()
+	local out = {}
+	local me, w = App.me, App.world
+	if not me or not w then return out end
+	for _, m in ipairs(w.marches or {}) do
+		if isClientMarchFree(m, me.uid) then
+			out[#out + 1] = m
+		end
+	end
+	return out
+end
+
+function Hud.pickFreeMarch()
+	local list = Hud.freeMarches()
+	if #list == 0 then return nil, 0 end
+	local idx = ((selectedFreeIdx - 1) % #list) + 1
+	return list[idx], #list
+end
+
+local function cycleBtnSpec()
+	local m, n = Hud.pickFreeMarch()
+	if n < 2 or not m then return nil end
+	return {
+		text = "Армия: " .. tostring(m.cn or ("#" .. m.id)) .. " (" .. n .. ")",
+		fn = function()
+			selectedFreeIdx = selectedFreeIdx + 1
+			Hud.refresh()
+		end,
+	}
+end
+
+local function runWithFreeMarch(fn)
+	local m = Hud.pickFreeMarch()
+	if not m then
+		App.emit("notify", { text = "Нет свободных армий (все заняты или возвращаются)", kind = "warn" })
+		return
+	end
+	fn(m)
+end
+
 local function describe(sel)
 	local w, me = App.world, App.me
 	if not w or not me then
@@ -940,13 +992,8 @@ local function describe(sel)
 			return "Флаг альянса", text, { text = "Починить", fn = function() App.cmd("repair_flag", fl.id) end }, nil, { frac = frac, col = hpColor(frac) }
 		elseif myAlly ~= 0 and fl.ally ~= myAlly then
 			return "Чужой флаг", text, { text = "Атаковать флаг", fn = function()
-				for _, mm in ipairs(w.marches or {}) do
-					if mm.uid == me.uid and mm.st ~= "back" then
-						App.cmd("attack_flag", mm.id, fl.id)
-						return
-					end
-				end
-			end }, nil, { frac = frac, col = hpColor(frac) }
+				runWithFreeMarch(function(m) App.cmd("attack_flag", m.id, fl.id) end)
+			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
 		end
 		return "Флаг альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "hq" then
@@ -954,10 +1001,17 @@ local function describe(sel)
 		if not hq then
 			return nil
 		end
+		local myAlly = me.ally and me.ally.id or 0
 		local frac = math.clamp((hq.hp or 0) / math.max(1, hq.maxHp or 1), 0, 1)
 		local st = (not hq.built) and ("Строится: " .. tostring(hq.buildLeft or 0) .. " с") or "Активен"
 		if hq.burning then st = st .. " · ГОРИТ!" end
-		return "Штаб альянса", st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1), nil, nil, { frac = frac, col = hpColor(frac) }
+		local text = st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1)
+		if myAlly ~= 0 and hq.ally ~= myAlly then
+			return "Штаб врага", text, { text = "Атаковать штаб", fn = function()
+				runWithFreeMarch(function(m) App.cmd("attack_hq", m.id, hq.ally) end)
+			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
+		end
+		return "Штаб альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "fb" then
 		local fb = findIn(w.fieldBattles or {}, sel.id)
 		if not fb then
@@ -965,13 +1019,8 @@ local function describe(sel)
 		end
 		local text = string.format("Сторона A: %d (%d арм.)\nСторона B: %d (%d арм.)\nВремя: %d/%d с", fb.nA or 0, fb.armiesA or 0, fb.nB or 0, fb.armiesB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120))
 		return "Полевой бой", text, { text = "Подкрепить", fn = function()
-			for _, mm in ipairs(w.marches or {}) do
-				if mm.uid == me.uid and mm.st ~= "back" then
-					App.cmd("reinforce_battle", fb.id, mm.id)
-					return
-				end
-			end
-		end }, nil, nil
+			runWithFreeMarch(function(m) App.cmd("reinforce_battle", fb.id, m.id) end)
+		end }, cycleBtnSpec(), nil
 	elseif sel.kind == "march" then
 		local m = findIn(w.marches, sel.id)
 		if not m then
@@ -984,13 +1033,8 @@ local function describe(sel)
 			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil, nil
 		elseif not own and m.st ~= "back" then
 			return m.cn, text, { text = "Атаковать", fn = function()
-				for _, mm in ipairs(w.marches or {}) do
-					if mm.uid == me.uid and mm.st ~= "back" then
-						App.cmd("attack_march", mm.id, m.id)
-						return
-					end
-				end
-			end }, nil, nil
+				runWithFreeMarch(function(fm) App.cmd("attack_march", fm.id, m.id) end)
+			end }, cycleBtnSpec(), nil
 		end
 		return m.cn, text, nil, nil, nil
 	elseif sel.kind == "raid" then

@@ -11,13 +11,13 @@ local st = {
 	tfocus = Vector3.new(0, 0, 0),
 	yaw = 0.7,
 	tyaw = 0.7,
-	dist = 185,
-	tdist = 185,
+	dist = 205,
+	tdist = 205,
 	half = 440,
 	pitch = math.rad(56),
 }
 
-local MIN_DIST, MAX_DIST = 55, 420
+local MIN_DIST, MAX_DIST = 60, 460
 
 function Camera.setBounds(half)
 	st.half = half

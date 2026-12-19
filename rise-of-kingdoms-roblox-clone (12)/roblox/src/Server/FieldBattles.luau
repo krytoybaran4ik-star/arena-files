@@ -57,14 +57,15 @@ function FieldBattles.sideFor(fb, uid, allyId, isAllied)
 	return nil
 end
 
--- Пространственный поиск пар вражеских маршей для автоматического столкновения
+-- Пространственный поиск пар вражеских маршей для автоматического столкновения.
+-- Учитывает как марши в пути (out), так и армии на позиции (wait), например охраняющие алтарь или территорию.
 function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local cell = Config.FieldGridCell or 40
 	local detectR = Config.FieldDetectRadius or 20
 	local safeR = Config.FieldCitySafeRadius or 56
 	local grid = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
+		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
 			if not nearAnyCity(m.x, m.z, plots, safeR) then
 				local k = keyOf(m.x, m.z, cell)
 				local bucket = grid[k]
@@ -80,7 +81,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local pairsOut = {}
 	local paired = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
+		if (m.st == "out" or m.st == "wait") and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
 			local ci, cj = math.floor(m.x / cell), math.floor(m.z / cell)
 			local found = nil
 			for dj = -1, 1 do
@@ -110,6 +111,32 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 		end
 	end
 	return pairsOut
+end
+
+-- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою
+function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
+	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
+		return false, nil
+	end
+	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
+		return false, nil
+	end
+	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
+		return false, nil
+	end
+	local joinR = Config.FieldReinforceRange or 28
+	for bid, fb in pairs(FieldBattles.list) do
+		if not fb.done and dist(m.x, m.z, fb.x, fb.z) <= joinR then
+			local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
+			if side then
+				local ok, res = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
+				if ok then
+					return true, bid
+				end
+			end
+		end
+	end
+	return false, nil
 end
 
 -- Создаёт новое полевое сражение между маршами m1 (сторона A) и m2 (сторона B)
@@ -148,6 +175,8 @@ function FieldBattles.start(m1, m2, ally1, ally2)
 	m2.reinforceBattleId = nil
 	m1.siegeFlagId = nil
 	m2.siegeFlagId = nil
+	m1.siegeHqId = nil
+	m2.siegeHqId = nil
 	m1.st = "fight"
 	m2.st = "fight"
 	FieldBattles.list[id] = fb
@@ -179,6 +208,7 @@ function FieldBattles.reinforce(battleId, m, allyId, isAllied)
 	m.reinforceBattleId = nil
 	m.interceptId = nil
 	m.siegeFlagId = nil
+	m.siegeHqId = nil
 	m.st = "fight"
 	if side == "A" then
 		fb.sideA[#fb.sideA + 1] = m
@@ -206,6 +236,7 @@ function FieldBattles.retreat(m, nowT)
 	m.interceptId = nil
 	m.reinforceBattleId = nil
 	m.siegeFlagId = nil
+	m.siegeHqId = nil
 	m.st = "back"
 	m.fieldNeedHome = true
 	m.retreatImmuneUntil = (nowT or 0) + (Config.FieldRetreatImmunity or 12)
@@ -263,14 +294,14 @@ local function buildCombatSide(list, mulForFn)
 end
 
 -- Один шаг всех полевых боёв (wall = 0, tower = 0 — города не задеваются).
--- opts = { mulFor(list, m) -> atk, taken; onKills(side, kills, deadCount); onOutcome(fb, winner, reason); maxDuration }
+-- opts = { mulFor(list, m) -> atk, taken; onReport(sA, sB, rep, lossA, lossB, dt); onKills(side, kills, rep); onOutcome(fb, winner, reason); maxDuration }
 function FieldBattles.tick(dt, opts)
 	local optsTbl = (type(opts) == "table") and opts or {}
 	local onOutcome = (type(opts) == "function") and opts or optsTbl.onOutcome
+	local onReport = optsTbl.onReport
 	local onKills = optsTbl.onKills
 	local mulForFn = optsTbl.mulFor
 	local maxDur = optsTbl.maxDuration or Config.FieldMaxDuration or 120
-	local xpPer = Config.FieldXpPerKill or 0.5
 	local finished = {}
 
 	for id, fb in pairs(FieldBattles.list) do
@@ -284,22 +315,15 @@ function FieldBattles.tick(dt, opts)
 				local beforeA = totalTroops(fb.sideA)
 				local beforeB = totalTroops(fb.sideB)
 				local rep = Battle.step(sA, sB, dt, { wall = 0, tower = 0 })
-				-- фиксируем реальные потери в m.lost (если передано)
 				local lossA = math.max(0, beforeA - totalTroops(fb.sideA))
 				local lossB = math.max(0, beforeB - totalTroops(fb.sideB))
-				if #fb.sideA > 0 and lossB > 0 then
-					local xpShare = (lossB * xpPer) / #fb.sideA
-					for _, m in ipairs(fb.sideA) do
-						m.gainXp = (m.gainXp or 0) + xpShare
-					end
-					if onKills then onKills(fb.sideA, lossB, rep) end
+				-- Единый обратный вызов для пропорционального начисления опыта, убийств, очков и ярости навыков
+				if onReport then
+					onReport(sA, sB, rep, lossA, lossB, dt)
 				end
-				if #fb.sideB > 0 and lossA > 0 then
-					local xpShare = (lossA * xpPer) / #fb.sideB
-					for _, m in ipairs(fb.sideB) do
-						m.gainXp = (m.gainXp or 0) + xpShare
-					end
-					if onKills then onKills(fb.sideB, lossA, rep) end
+				if onKills then
+					if #fb.sideA > 0 and lossB > 0 then onKills(fb.sideA, lossB, rep) end
+					if #fb.sideB > 0 and lossA > 0 then onKills(fb.sideB, lossA, rep) end
 				end
 			end
 

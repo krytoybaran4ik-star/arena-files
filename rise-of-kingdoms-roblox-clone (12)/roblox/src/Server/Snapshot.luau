@@ -165,6 +165,13 @@ function Snapshot.world()
 			x = m.x,
 			z = m.z,
 			skill = m.skillId,
+			free = Match.isMarchAvailable(m),
+			fieldBattleId = m.fieldBattleId,
+			siegeFlagId = m.siegeFlagId,
+			siegeHqId = m.siegeHqId,
+			interceptId = m.interceptId,
+			reinforceBattleId = m.reinforceBattleId,
+			altarId = m.altarId,
 		})
 	end
 	for _, r in ipairs(S.raids) do

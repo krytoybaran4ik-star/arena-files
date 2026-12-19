@@ -848,9 +848,12 @@ local function refreshAlly()
 				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d/%d с · %d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120), #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
 				local fRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, stCard)
 				Kit.button(fRow, "Подкрепить", function()
-					for _, mm in ipairs((App.world and App.world.marches) or {}) do
-						if mm.uid == me.uid then App.cmd("reinforce_battle", fb.id, mm.id) break end
+					local fm = hudRef().pickFreeMarch()
+					if not fm then
+						App.emit("notify", { text = "Нет свободных армий для подкрепления", kind = "warn" })
+						return
 					end
+					App.cmd("reinforce_battle", fb.id, fm.id)
 				end, { Size = UDim2.new(0.49, -4, 0, 24), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
 				Kit.button(fRow, "Отступить", function()
 					for _, mm in ipairs((App.world and App.world.marches) or {}) do
