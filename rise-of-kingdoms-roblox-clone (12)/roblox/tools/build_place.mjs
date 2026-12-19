@@ -20,12 +20,18 @@ const cdata = (s) => '<![CDATA[' + s.split(']]>').join(']]]]><![CDATA[>') + ']]>
 const baseName = (file) => file.replace(/\.server\.luau$|\.client\.luau$|\.luau$/, '');
 const scriptClass = (file) => (file.endsWith('.server.luau') ? 'Script' : file.endsWith('.client.luau') ? 'LocalScript' : 'ModuleScript');
 
-function item(indent, cls, name, children = [], source = null) {
+function item(indent, cls, name, children = [], source = null, extraProps = []) {
 	const pad = '  '.repeat(indent);
 	const lines = [];
 	lines.push(`${pad}<Item class="${cls}" referent="${ref()}">`);
 	lines.push(`${pad}  <Properties>`);
 	lines.push(`${pad}    <string name="Name">${escXml(name)}</string>`);
+	if (cls === 'Script' || cls === 'LocalScript') {
+		lines.push(`${pad}    <bool name="Disabled">false</bool>`);
+	}
+	for (const p of extraProps) {
+		lines.push(`${pad}    ${p}`);
+	}
 	if (source !== null) {
 		lines.push(`${pad}    <ProtectedString name="Source">${cdata(source)}</ProtectedString>`);
 	}
@@ -61,9 +67,25 @@ const shared = renderDir(path.join(src, 'Shared'), 3);
 const server = renderDir(path.join(src, 'Server'), 3);
 const client = renderDir(path.join(src, 'Client'), 4);
 
+const lobbySpawn = item(1, 'SpawnLocation', 'Lobby', [], null, [
+	'<bool name="Anchored">true</bool>',
+	'<bool name="CanCollide">true</bool>',
+	'<bool name="Enabled">true</bool>',
+	'<bool name="Neutral">true</bool>',
+	'<int name="Duration">0</int>',
+	'<float name="Transparency">1</float>',
+	'<Vector3 name="size"><X>40</X><Y>2</Y><Z>40</Z></Vector3>',
+	'<CoordinateFrame name="CFrame"><X>0</X><Y>260</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>',
+]);
+const terrainItem = item(1, 'Terrain', 'Terrain');
+const workspaceItem = item(0, 'Workspace', 'Workspace', [terrainItem, lobbySpawn], null, [
+	'<bool name="StreamingEnabled">false</bool>',
+]);
+
 const parts = [];
 parts.push('<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">');
 parts.push('<Meta name="ExplicitAutoJoints">true</Meta>');
+parts.push(workspaceItem);
 parts.push(service(0, 'ReplicatedStorage', 'ReplicatedStorage', [item(1, 'Folder', 'Shared', shared)]));
 parts.push(service(0, 'ServerScriptService', 'ServerScriptService', [item(1, 'Folder', 'Server', server)]));
 parts.push(service(0, 'StarterPlayer', 'StarterPlayer', [item(1, 'StarterPlayerScripts', 'StarterPlayerScripts', [item(2, 'Folder', 'Client', client)])]));

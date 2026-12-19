@@ -1,10 +1,34 @@
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
 <Meta name="ExplicitAutoJoints">true</Meta>
-<Item class="ReplicatedStorage" referent="RBX0000000000000000000000000000001B">
+<Item class="Workspace" referent="RBX0000000000000000000000000000001C">
+  <Properties>
+    <string name="Name">Workspace</string>
+    <bool name="StreamingEnabled">false</bool>
+  </Properties>
+  <Item class="Terrain" referent="RBX0000000000000000000000000000001B">
+    <Properties>
+      <string name="Name">Terrain</string>
+    </Properties>
+  </Item>
+  <Item class="SpawnLocation" referent="RBX0000000000000000000000000000001A">
+    <Properties>
+      <string name="Name">Lobby</string>
+      <bool name="Anchored">true</bool>
+      <bool name="CanCollide">true</bool>
+      <bool name="Enabled">true</bool>
+      <bool name="Neutral">true</bool>
+      <int name="Duration">0</int>
+      <float name="Transparency">1</float>
+      <Vector3 name="size"><X>40</X><Y>2</Y><Z>40</Z></Vector3>
+      <CoordinateFrame name="CFrame"><X>0</X><Y>260</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+    </Properties>
+  </Item>
+</Item>
+<Item class="ReplicatedStorage" referent="RBX0000000000000000000000000000001E">
   <Properties>
     <string name="Name">ReplicatedStorage</string>
   </Properties>
-  <Item class="Folder" referent="RBX0000000000000000000000000000001A">
+  <Item class="Folder" referent="RBX0000000000000000000000000000001D">
     <Properties>
       <string name="Name">Shared</string>
     </Properties>
@@ -1739,11 +1763,11 @@ return Util
       </Item>
   </Item>
 </Item>
-<Item class="ServerScriptService" referent="RBX0000000000000000000000000000001D">
+<Item class="ServerScriptService" referent="RBX00000000000000000000000000000020">
   <Properties>
     <string name="Name">ServerScriptService</string>
   </Properties>
-  <Item class="Folder" referent="RBX0000000000000000000000000000001C">
+  <Item class="Folder" referent="RBX0000000000000000000000000000001F">
     <Properties>
       <string name="Name">Server</string>
     </Properties>
@@ -2179,10 +2203,17 @@ return Commands
       <Item class="Script" referent="RBX00000000000000000000000000000007">
         <Properties>
           <string name="Name">Main</string>
+          <bool name="Disabled">false</bool>
           <ProtectedString name="Source"><![CDATA[--[[
 	Blockdoms — точка входа сервера (ServerScriptService/Server/Main).
 	Порядок запуска: удалённые события → карта → мир → симуляция → команды → донаты → игроки → циклы.
 ]]
+local function bootError(stage, err)
+	warn("[BOOT] ERROR at " .. stage .. ": " .. tostring(err))
+end
+
+print("[BOOT] Server Main started")
+
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
@@ -2197,31 +2228,111 @@ local Snapshot = require(Modules:WaitForChild("Snapshot"))
 local Commands = require(Modules:WaitForChild("Commands"))
 local Monetization = require(Modules:WaitForChild("Monetization"))
 local Social = require(Modules:WaitForChild("Social"))
+print("[BOOT] Modules loaded")
 
--- Удалённые события: клиент ждёт их в ReplicatedStorage/Remotes
-local folder = Instance.new("Folder")
-folder.Name = "Remotes"
-folder.Parent = RS
-local R = {}
-for _, name in ipairs(Config.Remotes) do
-	local ev = Instance.new("RemoteEvent")
-	ev.Name = name
-	ev.Parent = folder
-	R[name] = ev
+-- Безопасная стартовая площадка создаётся ДО генерации карты и инициализации сервисов,
+-- чтобы игрок никогда не оказывался над пустотой при раннем входе или сбое генерации.
+local okLobby, lobbyErr = xpcall(World.ensureLobby, debug.traceback)
+if not okLobby then
+	bootError("ensureLobby", lobbyErr)
 end
 
+-- Удалённые события: клиент ждёт их в ReplicatedStorage/Remotes
+local folder = RS:FindFirstChild("Remotes")
+if not folder then
+	folder = Instance.new("Folder")
+	folder.Name = "Remotes"
+	folder.Parent = RS
+end
+local R = {}
+for _, name in ipairs(Config.Remotes) do
+	local ev = folder:FindFirstChild(name)
+	if not ev then
+		ev = Instance.new("RemoteEvent")
+		ev.Name = name
+		ev.Parent = folder
+	end
+	R[name] = ev
+end
+print("[BOOT] Remotes created")
+
 local seed = (os.time() % 1000000) + math.random(1, 999999)
-local map = MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
-Session.init(map, R)
-Session.vipCheck = Monetization.checkVip
-Social.init()
-World.setup(map)
-Match.init(map, Random.new(seed))
-Commands.init(R)
-Monetization.init(function(uid, text, kind)
-	Session.notify(uid, text, kind)
-end)
+local okMap, mapOrErr = xpcall(function()
+	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
+end, debug.traceback)
+if not okMap or not mapOrErr then
+	bootError("MapData.generate", mapOrErr)
+	error("[BOOT] Map generation failed: " .. tostring(mapOrErr))
+end
+local map = mapOrErr
+print("[BOOT] Map generated")
+
+local okSess, sessErr = xpcall(function()
+	Session.init(map, R)
+	Session.vipCheck = Monetization.checkVip
+end, debug.traceback)
+if not okSess then
+	bootError("Session.init", sessErr)
+	error("[BOOT] Session initialization failed: " .. tostring(sessErr))
+end
+print("[BOOT] Session initialized")
+
+local okSocial, socialErr = xpcall(Social.init, debug.traceback)
+if not okSocial then
+	bootError("Social.init", socialErr)
+end
+
+local okWorld, worldErr = World.setup(map)
+if not okWorld then
+	bootError("World.setup", worldErr)
+end
+
+local okMatch, matchErr = xpcall(function()
+	Match.init(map, Random.new(seed))
+end, debug.traceback)
+if not okMatch then
+	bootError("Match.init", matchErr)
+	error("[BOOT] Match initialization failed: " .. tostring(matchErr))
+end
+print("[BOOT] Match initialized")
+
+local okCmd, cmdErr = xpcall(function()
+	Commands.init(R)
+end, debug.traceback)
+if not okCmd then
+	bootError("Commands.init", cmdErr)
+end
+
+local okMon, monErr = xpcall(function()
+	Monetization.init(function(uid, text, kind)
+		Session.notify(uid, text, kind)
+	end)
+end, debug.traceback)
+if not okMon then
+	bootError("Monetization.init", monErr)
+end
+
 Session.ready = true
+
+local function sendInitialSnapshot(player)
+	local okW, world = xpcall(Snapshot.world, debug.traceback)
+	if okW then
+		R.World:FireClient(player, world)
+	else
+		warn("[Blockdoms] ошибка Snapshot.world (вход): " .. tostring(world))
+	end
+	local p = Session.get(player.UserId)
+	if p then
+		local okM, me = xpcall(function()
+			return Snapshot.me(p)
+		end, debug.traceback)
+		if okM then
+			R.Me:FireClient(player, me)
+		else
+			warn("[Blockdoms] ошибка Snapshot.me (вход): " .. tostring(me))
+		end
+	end
+end
 
 local function enter(player)
 	task.spawn(function()
@@ -2237,6 +2348,7 @@ local function enter(player)
 				return Session.credit(player.UserId, c)
 			end)
 		end
+		sendInitialSnapshot(player)
 	end)
 end
 
@@ -2267,16 +2379,22 @@ end)
 task.spawn(function()
 	while true do
 		task.wait(1)
-		local okW, world = pcall(Snapshot.world)
+		local okW, world = xpcall(Snapshot.world, debug.traceback)
 		if okW then
 			R.World:FireAllClients(world)
+		else
+			warn("[Blockdoms] ошибка Snapshot.world: " .. tostring(world))
 		end
 		for _, p in ipairs(Session.online()) do
 			local pl = Session.playerOf(p.uid)
 			if pl then
-				local okM, me = pcall(Snapshot.me, p)
+				local okM, me = xpcall(function()
+					return Snapshot.me(p)
+				end, debug.traceback)
 				if okM then
 					R.Me:FireClient(pl, me)
+				else
+					warn("[Blockdoms] ошибка Snapshot.me: " .. tostring(me))
 				end
 			end
 		end
@@ -2287,9 +2405,11 @@ end)
 task.spawn(function()
 	while true do
 		task.wait(Config.MoveRate)
-		local ok, moves = pcall(Snapshot.moves)
+		local ok, moves = xpcall(Snapshot.moves, debug.traceback)
 		if ok and #moves > 0 then
 			R.Moves:FireAllClients(moves)
+		elseif not ok then
+			warn("[Blockdoms] ошибка Snapshot.moves: " .. tostring(moves))
 		end
 	end
 end)
@@ -2337,6 +2457,7 @@ game:BindToClose(function()
 	end
 end)
 
+print("[BOOT] Server ready")
 print("[Blockdoms] Сервер запущен. Карта " .. Config.MapSize .. "×" .. Config.MapSize .. ", игроков до " .. Config.MaxPlayers)
 ]]></ProtectedString>
         </Properties>
@@ -4848,11 +4969,16 @@ local function placeCharacter(player, uid)
 	local function place(char)
 		task.wait(0.2)
 		if char.Parent and pl then
-			char:PivotTo(CFrame.new(pl.x, 10, pl.z + 30))
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				hrp.Anchored = true -- игрок управляет камерой, персонаж стоит на месте
+			local hrp = (char.WaitForChild and char:WaitForChild("HumanoidRootPart", 5)) or char:FindFirstChild("HumanoidRootPart")
+			if not char.Parent then
+				return
 			end
+			-- Ставим персонажа над ровной площадкой города и фиксируем HumanoidRootPart,
+			-- чтобы он не проваливался и не мешал RTS-камере.
+			if hrp then
+				hrp.Anchored = true
+			end
+			char:PivotTo(CFrame.new(pl.x, 6, pl.z + 18))
 		end
 	end
 	if player.Character then
@@ -9727,32 +9853,94 @@ local function buildTrees(map)
 	end
 end
 
--- Стартовая площадка высоко над картой: игрок появляется здесь, затем переносится в свой город
-local function spawnLobby()
-	local pad = Instance.new("SpawnLocation")
-	pad.Name = "Lobby"
+-- Стартовая площадка высоко над картой: игрок появляется здесь, затем переносится в свой город.
+-- Создаётся ДО генерации ландшафта и переиспользуется, если уже присутствует в Blockdoms.rbxlx.
+function World.ensureLobby()
+	local pad = Workspace:FindFirstChild("Lobby")
+	if not pad or not pad:IsA("SpawnLocation") then
+		if pad then
+			pad:Destroy()
+		end
+		pad = Instance.new("SpawnLocation")
+		pad.Name = "Lobby"
+		pad.Parent = Workspace
+	end
 	pad.Anchored = true
 	pad.Neutral = true
+	pad.Enabled = true
+	pad.CanCollide = true
 	pad.Size = Vector3.new(40, 2, 40)
 	pad.Position = Vector3.new(0, 260, 0)
 	pad.Transparency = 1
-	pad.CanCollide = true
 	pad.Duration = 0
-	pad.Parent = Workspace
+	return pad
+end
+
+-- Резервная твёрдая платформа на уровне земли (создаётся ТОЛЬКО при ошибке генерации Terrain,
+-- чтобы игрок не проваливался в пустоту; не заменяет нормальную карту и не скрывает ошибку).
+function World.createFallbackGround(map)
+	local existing = Workspace:FindFirstChild("FallbackGround")
+	if existing then
+		existing:Destroy()
+	end
+	local span = math.min(2048, (map and map.n and map.tile) and (map.n * map.tile) or 896)
+	local part = Instance.new("Part")
+	part.Name = "FallbackGround"
+	part.Anchored = true
+	part.CanCollide = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(span, 4, span)
+	part.Position = Vector3.new(0, -2, 0)
+	part.Color = Color3.fromRGB(96, 150, 74)
+	part.Material = Enum.Material.Grass
+	part.Parent = Workspace
+	return part
 end
 
 function World.setup(map)
-	setupLighting()
-	spawnLobby()
-	-- потоковая передача мира: клиент грузит только видимую часть карты (важно для слабых устройств)
-	pcall(function()
-		Workspace.StreamingEnabled = true
-		Workspace.StreamingMinRadius = 512
-		Workspace.StreamingTargetRadius = 1024
-	end)
-	local fills = buildTerrain(map)
-	buildTrees(map)
-	print("[Blockdoms] Карта построена: " .. map.n .. "×" .. map.n .. ", заливок ландшафта: " .. fills)
+	print("[BOOT] World setup started")
+	World.ensureLobby()
+	local oldFallback = Workspace:FindFirstChild("FallbackGround")
+	if oldFallback then
+		oldFallback:Destroy()
+	end
+	local okLight, lightErr = xpcall(setupLighting, debug.traceback)
+	if not okLight then
+		warn("[BOOT] ERROR in setupLighting: " .. tostring(lightErr))
+	end
+	-- Не включаем StreamingEnabled из кода: на уровне места оно задано в Blockdoms.rbxlx как false,
+	-- чтобы карта, стартовая площадка и города гарантированно были видны при запуске в Roblox Studio.
+	local terrainOk, fillsOrErr = xpcall(function()
+		return buildTerrain(map)
+	end, debug.traceback)
+	if terrainOk then
+		print("[BOOT] Terrain generation completed (" .. map.n .. "×" .. map.n .. ", fills=" .. tostring(fillsOrErr) .. ")")
+	else
+		warn("[BOOT] ERROR in buildTerrain: " .. tostring(fillsOrErr))
+		local okFb, fbErr = xpcall(function()
+			World.createFallbackGround(map)
+		end, debug.traceback)
+		if okFb then
+			warn("[BOOT] FallbackGround created to prevent players from falling into void")
+		else
+			warn("[BOOT] ERROR in createFallbackGround: " .. tostring(fbErr))
+		end
+	end
+	local okTrees, treesErr = xpcall(function()
+		local oldDecor = Workspace:FindFirstChild("Decor")
+		if oldDecor then
+			oldDecor:Destroy()
+		end
+		buildTrees(map)
+	end, debug.traceback)
+	if not okTrees then
+		warn("[BOOT] ERROR in buildTrees: " .. tostring(treesErr))
+	end
+	if terrainOk then
+		print("[Blockdoms] Карта построена: " .. map.n .. "×" .. map.n .. ", заливок ландшафта: " .. tostring(fillsOrErr))
+	end
+	return terrainOk, (not terrainOk) and fillsOrErr or nil
 end
 
 return World
@@ -9761,15 +9949,15 @@ return World
       </Item>
   </Item>
 </Item>
-<Item class="StarterPlayer" referent="RBX00000000000000000000000000000020">
+<Item class="StarterPlayer" referent="RBX00000000000000000000000000000023">
   <Properties>
     <string name="Name">StarterPlayer</string>
   </Properties>
-  <Item class="StarterPlayerScripts" referent="RBX0000000000000000000000000000001F">
+  <Item class="StarterPlayerScripts" referent="RBX00000000000000000000000000000022">
     <Properties>
       <string name="Name">StarterPlayerScripts</string>
     </Properties>
-    <Item class="Folder" referent="RBX0000000000000000000000000000001E">
+    <Item class="Folder" referent="RBX00000000000000000000000000000021">
       <Properties>
         <string name="Name">Client</string>
       </Properties>
@@ -9896,6 +10084,12 @@ function Camera.groundAt(screenPos)
 end
 
 function Camera.step(dt)
+	if not cam then
+		cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+	end
 	local a = 1 - math.exp(-dt * 9)
 	st.focus = st.focus:Lerp(st.tfocus, a)
 	st.dist = st.dist + (st.tdist - st.dist) * a
@@ -9907,7 +10101,11 @@ function Camera.step(dt)
 end
 
 function Camera.init()
-	cam = workspace.CurrentCamera
+	cam = workspace.CurrentCamera or workspace:WaitForChild("Camera", 5)
+	if not cam then
+		warn("[BOOT] ERROR: workspace.CurrentCamera unavailable")
+		return
+	end
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.FieldOfView = 55
 end
@@ -9919,11 +10117,13 @@ return Camera
         <Item class="LocalScript" referent="RBX00000000000000000000000000000013">
           <Properties>
             <string name="Name">Main</string>
+            <bool name="Disabled">false</bool>
             <ProtectedString name="Source"><![CDATA[--[[
 	Blockdoms — точка входа клиента (StarterPlayerScripts/Client/Main).
 	Собирает интерфейс, принимает данные сервера, управляет камерой и выбором объектов.
 	Ввод: клавиатура и мышь (ПК), касания и жесты (телефон и планшет).
 ]]
+print("[BOOT] Client Main started")
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
@@ -9941,6 +10141,7 @@ local Panels = require(Ui:WaitForChild("Panels"))
 local Config = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
 local Sfx = require(Client:WaitForChild("Sfx"))
 local Remotes = RS:WaitForChild("Remotes")
+print("[BOOT] Client Remotes ready")
 
 -- Управление персонажем отключаем: игрок управляет камерой и интерфейсом
 pcall(function()
@@ -9989,9 +10190,14 @@ local function focusOwnCity()
 	end
 end
 
+local firstWorldLogged = false
 Remotes.World.OnClientEvent:Connect(function(w)
+	if not firstWorldLogged then
+		firstWorldLogged = true
+		print("[BOOT] Client received first World snapshot")
+	end
 	App.world = w
-	local ok, err = pcall(Visuals.applyWorld, w)
+	local ok, err = xpcall(Visuals.applyWorld, debug.traceback, w)
 	if not ok then
 		warn("[Blockdoms] мир: " .. tostring(err))
 	end
@@ -10001,6 +10207,12 @@ Remotes.World.OnClientEvent:Connect(function(w)
 		Camera.snap()
 	end
 	App.emit("world", w)
+end)
+
+task.delay(6, function()
+	if not firstWorldLogged then
+		warn("[BOOT] Client has not received Remotes.World after 6s — check Server Output for [BOOT] errors")
+	end
 end)
 
 Remotes.Me.OnClientEvent:Connect(function(me)
@@ -10287,6 +10499,7 @@ end
 applyQuality()
 App.on("quality", applyQuality)
 
+print("[BOOT] Client ready")
 print("[Blockdoms] Клиент готов")
 ]]></ProtectedString>
           </Properties>

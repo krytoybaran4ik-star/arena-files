@@ -531,6 +531,58 @@ do
 	local rng = { NextNumber = function() return math.random() end }
 	local x, z = MapData.randomSpot(map, rng, 60, 200, nil)
 	check("случайная точка на суше", x ~= nil and MapData.passable(map, MapData.worldToCell(map, x, z)))
+
+	-- 6.3.4: полное покрытие карты прямоугольниками planRects, типы клеток и высоты
+	local rects = MapData.planRects(map)
+	local seen = {}
+	local dup, oob, mismatch, badH = 0, 0, 0, 0
+	for _, r in ipairs(rects) do
+		if r.w <= 0 or r.h <= 0 or r.w * map.tile > 2048 or r.h * map.tile > 2048 then
+			oob = oob + 1
+		end
+		if r.t < MapData.WATER or r.t > MapData.ROAD then
+			mismatch = mismatch + 1
+		end
+		if r.t == MapData.ROCK and (type(r.hh) ~= "number" or r.hh < 6 or r.hh > 17) then
+			badH = badH + 1
+		elseif r.t ~= MapData.ROCK and r.hh ~= 0 then
+			badH = badH + 1
+		end
+		for y = r.j, r.j + r.h - 1 do
+			for x2 = r.i, r.i + r.w - 1 do
+				if x2 < 1 or y < 1 or x2 > map.n or y > map.n then
+					oob = oob + 1
+				else
+					local k = (y - 1) * map.n + x2
+					if seen[k] then
+						dup = dup + 1
+					end
+					if map.tiles[k] ~= r.t or map.h[k] ~= r.hh then
+						mismatch = mismatch + 1
+					end
+					seen[k] = true
+				end
+			end
+		end
+	end
+	local missing = 0
+	for k = 1, map.n * map.n do
+		if not seen[k] then
+			missing = missing + 1
+		end
+	end
+	check("planRects полностью покрывает карту без пропусков и дублей",
+		missing == 0 and dup == 0 and oob == 0 and mismatch == 0,
+		string.format("rects=%d missing=%d dup=%d oob=%d mismatch=%d", #rects, missing, dup, oob, mismatch))
+	check("высоты и типы всех клеток корректны", badH == 0, tostring(badH))
+	check("центр и все города стоят на проходимой ровной земле",
+		MapData.passable(map, map.center.i, map.center.j)
+			and (function()
+				for _, c in ipairs(map.cities) do
+					if not MapData.passable(map, c.i, c.j) then return false end
+				end
+				return true
+			end)())
 end
 
 print(string.format("\nИтого: %d ок, %d ошибок", passed, failed))
