@@ -52,6 +52,8 @@ local Social = {
 	pendingRelease = {}, -- uid -> allianceId (ожидает снятия m_<uid> после сбоя DataStore)
 	pendingInviteRem = {}, -- uid -> { { id, token }... } (ожидает удаления погашенного приглашения)
 	pendingPayouts = {}, -- { aid, credit, warId } (ожидает повторной выдачи наград после сбоя DataStore)
+	pendingPayoutJournal = {}, -- intentId -> intent (кэш повтора записи в постоянный журнал war_payouts_index)
+	localPayoutJournal = {}, -- intentId -> intent (журнал выплат в офлайн-режиме без DataStore)
 	pendingCredits = {}, -- uid -> { [rewardId] = payload } (не сохранённые в pc_<uid> награды из-за сбоя DataStore)
 	pendingCreditRem = {}, -- uid -> { [rewardId] = true } (подтверждённые награды, ожидающие удаления из pc_<uid>)
 	localCredits = {}, -- uid -> { payload... } (очередь наград в офлайн-режиме без DataStore)
@@ -71,6 +73,7 @@ Social.ALLY_TTL = 10
 Social.DIR_TTL = 10
 Social.HISTORY_MAX = 20
 Social.INDEX_KEY = "wars_index"
+Social.PAYOUT_INDEX_KEY = "war_payouts_index"
 Social.REVALIDATE_EVERY = 30
 Social.origin = tostring(game.JobId) .. ":" .. generateGuid("srv")
 Social.stats = {
@@ -1302,6 +1305,7 @@ function Social.loadFor(uid)
 			end
 			syncRank(a)
 		end
+		Social.recoverPayoutJournal()
 		Social.loadInvites(uid)
 		return
 	end
@@ -1339,11 +1343,12 @@ function Social.loadFor(uid)
 				Social.pendingIndexAdd[relKey(a.id, otherId)] = true
 			end
 		end
-		-- доиграем незавершённые выплаты наград (после аварийного завершения предыдущего сервера)
+		-- доиграем незавершённые выплаты из постоянного журнала war_payouts_index и doc.warPayouts
 		if a.warPayouts and next(a.warPayouts) ~= nil then
 			Social.resumePayouts(a.id)
 		end
 	end
+	Social.recoverPayoutJournal()
 	Social.loadInvites(uid)
 end
 
@@ -1771,22 +1776,241 @@ function Social.creditQueueSize(uid)
 	return #normalizeCreditList(raw)
 end
 
+local function buildEntryMembersSnapshot(aid)
+	local a = Social.alliances[aid]
+	if a and type(a.members) == "table" and #a.members > 0 then
+		return clone(a.members)
+	end
+	return nil
+end
+
+-- Формирует долговечную запись намерения выплаты за войну (уникальный ID, победитель/проигравший, участники, награды).
+local function buildWarPayoutIntent(rec, key)
+	if type(rec) ~= "table" or rec.reason == "peace" then
+		return nil
+	end
+	local wKey = rec.id and tostring(rec.id) or nil
+	if not wKey or wKey == "" then
+		return nil
+	end
+	local entries = {}
+	if rec.winner then
+		local loser = (rec.winner == rec.aid) and rec.bid or rec.aid
+		if finitePos(Config.AllyWarWinScore) or finitePos(Config.AllyWarWinGold) then
+			table.insert(entries, {
+				payoutId = "wp:" .. wKey .. ":" .. tostring(rec.winner),
+				aid = rec.winner,
+				role = "winner",
+				credit = {
+					score = finitePos(Config.AllyWarWinScore) and Config.AllyWarWinScore or nil,
+					gold = finitePos(Config.AllyWarWinGold) and Config.AllyWarWinGold or nil,
+				},
+				members = buildEntryMembersSnapshot(rec.winner),
+			})
+		end
+		if finitePos(Config.AllyWarLoseScore) then
+			table.insert(entries, {
+				payoutId = "wp:" .. wKey .. ":" .. tostring(loser),
+				aid = loser,
+				role = "loser",
+				credit = { score = Config.AllyWarLoseScore },
+				members = buildEntryMembersSnapshot(loser),
+			})
+		end
+		if #entries == 0 then
+			return nil
+		end
+		return {
+			id = "wp:" .. wKey,
+			warId = wKey,
+			key = key,
+			aid = rec.aid,
+			bid = rec.bid,
+			winner = rec.winner,
+			loser = loser,
+			reason = rec.reason or "time",
+			pa = rec.pa,
+			pb = rec.pb,
+			endedAt = rec.endedAt or now(),
+			createdAt = rec.endedAt or now(),
+			entries = entries,
+		}
+	elseif finitePos(Config.AllyWarLoseScore) then
+		table.insert(entries, {
+			payoutId = "wp:" .. wKey .. ":" .. tostring(rec.aid),
+			aid = rec.aid,
+			role = "draw",
+			credit = { score = Config.AllyWarLoseScore },
+			members = buildEntryMembersSnapshot(rec.aid),
+		})
+		table.insert(entries, {
+			payoutId = "wp:" .. wKey .. ":" .. tostring(rec.bid),
+			aid = rec.bid,
+			role = "draw",
+			credit = { score = Config.AllyWarLoseScore },
+			members = buildEntryMembersSnapshot(rec.bid),
+		})
+		return {
+			id = "wp:" .. wKey,
+			warId = wKey,
+			key = key,
+			aid = rec.aid,
+			bid = rec.bid,
+			winner = nil,
+			loser = nil,
+			reason = rec.reason or "time",
+			pa = rec.pa,
+			pb = rec.pb,
+			endedAt = rec.endedAt or now(),
+			createdAt = rec.endedAt or now(),
+			entries = entries,
+		}
+	end
+	return nil
+end
+
+local function savePayoutJournal(intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" or intent.id == "" then
+		return false
+	end
+	if not Social.enabled then
+		Social.localPayoutJournal[intent.id] = clone(intent)
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", Social.PAYOUT_INDEX_KEY, function(old)
+			local map = type(old) == "table" and old or {}
+			local existing = map[intent.id]
+			if type(existing) == "table" then
+				-- Сохраняем уже накопленный прогресс/снимки участников, не перезаписывая более полную запись
+				if type(existing.entries) == "table" and #existing.entries > 0 then
+					for i, exE in ipairs(existing.entries) do
+						local newE = intent.entries and intent.entries[i]
+						if newE and type(exE.members) ~= "table" and type(newE.members) == "table" then
+							exE.members = clone(newE.members)
+						end
+					end
+					map[intent.id] = existing
+					return map
+				end
+			end
+			map[intent.id] = clone(intent)
+			return map
+		end)
+		if ok then
+			Social.pendingPayoutJournal[intent.id] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	Social.pendingPayoutJournal[intent.id] = clone(intent)
+	warn("[Blockdoms] не удалось записать журнал выплат " .. tostring(intent.id) .. " — поставлено в очередь повтора")
+	return false
+end
+
+local function removePayoutJournal(intentId)
+	if type(intentId) ~= "string" or intentId == "" then
+		return true
+	end
+	if not Social.enabled then
+		Social.localPayoutJournal[intentId] = nil
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", Social.PAYOUT_INDEX_KEY, function(old)
+			if type(old) ~= "table" or old[intentId] == nil then
+				return nil
+			end
+			old[intentId] = nil
+			return old
+		end)
+		if ok then
+			Social.pendingPayoutJournal[intentId] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false
+end
+
+local function clearRelPendingPayout(key, intentId)
+	if type(key) ~= "string" or key == "" then
+		return true
+	end
+	if not Social.enabled then
+		local c = Social.relCache[key]
+		if c and c.doc and c.doc.pendingPayout and (not intentId or c.doc.pendingPayout.id == intentId) then
+			c.doc.pendingPayout = nil
+		end
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "r_" .. key, function(old)
+			if type(old) ~= "table" or type(old.pendingPayout) ~= "table" then
+				return nil
+			end
+			if intentId and old.pendingPayout.id ~= intentId then
+				return nil
+			end
+			old.pendingPayout = nil
+			return old
+		end)
+		if ok then
+			Social.relCache[key] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false
+end
+
+local function buildSinglePayoutIntent(aid, credit, wKey, membersSnap)
+	local pid = "wp:" .. tostring(wKey) .. ":" .. tostring(aid)
+	return {
+		id = pid,
+		warId = tostring(wKey),
+		key = nil,
+		aid = aid,
+		reason = "payout",
+		createdAt = now(),
+		entries = {
+			{
+				payoutId = pid,
+				aid = aid,
+				role = "member",
+				credit = clone(credit),
+				members = membersSnap and clone(membersSnap) or buildEntryMembersSnapshot(aid),
+			},
+		},
+	}
+end
+
 -- Двухфазная выдача наград участникам альянса:
 --   1) Сохраняем план выплаты (doc.warPayouts[wKey]) в DataStore альянса (НЕ ставя rewardedWars[wKey]!).
+--      Если даже ПЕРВАЯ запись в a_<aid> не удалась, намерение выплаты сохраняется в постоянном журнале war_payouts_index
+--      (и для завершённых войн — также атомарно в r_<key>.pendingPayout).
 --   2) Для каждого участника (онлайн и офлайн) гарантированно пишем награду с уникальным ID в pc_<uid>.
 --      Для онлайн-игроков с сохраняемым профилем сразу вызываем drainCredits (применение → save профиля → удаление из pc_<uid>).
 --   3) Помечаем doc.rewardedWars[wKey] = true ТОЛЬКО ПОСЛЕ того, как ВСЕ награды подтверждённо записаны.
--- При любом сбое или аварии сервера незавершённая выплата остаётся в doc.warPayouts[wKey] и доигрывается автоматически.
-function Social.payMembers(aid, credit, warId)
+-- Возвращает (ok, status): "paid" | "already_paid" | "not_found" | "invalid" | "error".
+function Social.payMembers(aid, credit, warId, opts)
 	if type(credit) ~= "table" then
-		return false
+		return false, "invalid"
 	end
 	local score = finitePos(credit.score) and credit.score or nil
 	local gold = finitePos(credit.gold) and credit.gold or nil
 	if not score and not gold then
-		return false
+		return false, "invalid"
 	end
 	local wKey = warId and tostring(warId) or ("pay:" .. generateGuid("pay"))
+	local fromJournal = type(opts) == "table" and opts.fromJournal == true
+	local fallbackMembers = (type(opts) == "table" and type(opts.members) == "table" and #opts.members > 0) and clone(opts.members) or nil
 	local alreadyPaid = false
 	local payout = nil
 
@@ -1801,10 +2025,11 @@ function Social.payMembers(aid, credit, warId)
 			end
 			local cur = doc.warPayouts[wKey]
 			if type(cur) ~= "table" or type(cur.members) ~= "table" then
+				local snap = (type(doc.members) == "table" and #doc.members > 0) and clone(doc.members) or (fallbackMembers and clone(fallbackMembers) or {})
 				cur = {
 					warId = wKey,
 					aid = aid,
-					members = clone(doc.members or {}),
+					members = snap,
 					credit = { score = score, gold = gold },
 					queued = {},
 					createdAt = now(),
@@ -1818,30 +2043,37 @@ function Social.payMembers(aid, credit, warId)
 			return nil
 		end)
 		if alreadyPaid then
-			return false
+			return false, "already_paid"
 		end
 		if err then
-			if err ~= "Альянс не найден" then
-				queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
+			if err == "Альянс не найден" then
+				return false, "not_found"
 			end
-			return false
+			-- Не полагаемся только на память: сохраняем одиночное намерение выплаты в постоянный журнал war_payouts_index
+			if not fromJournal then
+				local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+				savePayoutJournal(singleIntent)
+			end
+			queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
+			return false, "error"
 		end
 	else
 		local a = Social.getAlliance(aid, false)
 		if not a then
-			return false
+			return false, "not_found"
 		end
 		a.rewardedWars = a.rewardedWars or {}
 		a.warPayouts = a.warPayouts or {}
 		if a.rewardedWars[wKey] then
-			return false
+			return false, "already_paid"
 		end
 		local cur = a.warPayouts[wKey]
 		if type(cur) ~= "table" or type(cur.members) ~= "table" then
+			local snap = (type(a.members) == "table" and #a.members > 0) and clone(a.members) or (fallbackMembers and clone(fallbackMembers) or {})
 			cur = {
 				warId = wKey,
 				aid = aid,
-				members = clone(a.members or {}),
+				members = snap,
 				credit = { score = score, gold = gold },
 				queued = {},
 				createdAt = now(),
@@ -1852,7 +2084,7 @@ function Social.payMembers(aid, credit, warId)
 	end
 
 	if not payout then
-		return false
+		return false, "error"
 	end
 
 	-- Фаза 2: надёжно ставим награду каждого участника в постоянную очередь pc_<uid>
@@ -1907,10 +2139,12 @@ function Social.payMembers(aid, credit, warId)
 			return nil
 		end)
 		if not allOk or finErr then
-			queuePendingPayoutJob(aid, payout.credit, wKey)
-			if not allOk then
-				return false
+			if not fromJournal then
+				local singleIntent = buildSinglePayoutIntent(aid, payout.credit, wKey, payout.members)
+				savePayoutJournal(singleIntent)
 			end
+			queuePendingPayoutJob(aid, payout.credit, wKey)
+			return false, "error"
 		end
 	else
 		local a = Social.getAlliance(aid, false)
@@ -1928,7 +2162,81 @@ function Social.payMembers(aid, credit, warId)
 	if aFresh then
 		syncRank(aFresh)
 	end
-	return allOk
+	return true, "paid"
+end
+
+-- Выполняет одну долговечную запись журнала выплат (всех участников победителя/проигравшего или ничьей).
+-- Очищает r_<key>.pendingPayout, war_payouts_index и wars_index ТОЛЬКО ПОСЛЕ подтверждённого завершения всех частей.
+function Social.processPayoutIntent(intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" or type(intent.entries) ~= "table" then
+		return false
+	end
+	local allDone = true
+	for _, entry in ipairs(intent.entries) do
+		if type(entry) == "table" and entry.aid and type(entry.credit) == "table" then
+			local okPay, status = Social.payMembers(entry.aid, entry.credit, intent.warId, {
+				members = entry.members,
+				fromJournal = true,
+			})
+			if not (okPay or status == "already_paid" or status == "not_found") then
+				allDone = false
+			end
+		end
+	end
+	if not allDone then
+		-- Гарантируем, что намерение зафиксировано в постоянном журнале для восстановления после рестарта
+		savePayoutJournal(intent)
+		return false
+	end
+	local clearedRel = true
+	if intent.key then
+		clearedRel = clearRelPendingPayout(intent.key, intent.id)
+	end
+	local removedJournal = removePayoutJournal(intent.id)
+	if intent.key and clearedRel and removedJournal then
+		Social.knownWars[intent.key] = nil
+		Social.pendingIndexAdd[intent.key] = nil
+		indexUpdate(intent.key, false)
+	end
+	return clearedRel and removedJournal
+end
+
+-- Восстанавливает незавершённую выплату из r_<key>.pendingPayout (записывает в журнал и пытается завершить).
+function Social.recoverPayoutJournalEntry(key, intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" then
+		return false
+	end
+	if not intent.key and key then
+		intent.key = key
+	end
+	savePayoutJournal(intent)
+	return Social.processPayoutIntent(intent)
+end
+
+-- Читает постоянный журнал war_payouts_index и доигрывает все незавершённые выплаты (после рестарта / сбоя).
+function Social.recoverPayoutJournal()
+	local done = 0
+	-- Сначала дописываем в DataStore намерения, которые не успели сохраниться в журнал из-за сбоя
+	if Social.enabled then
+		for _, intent in pairs(clone(Social.pendingPayoutJournal)) do
+			savePayoutJournal(intent)
+		end
+		local ok, map = dsCall("GetAsync", Social.PAYOUT_INDEX_KEY)
+		if ok and type(map) == "table" then
+			for _, intent in pairs(clone(map)) do
+				if Social.processPayoutIntent(intent) then
+					done = done + 1
+				end
+			end
+		end
+	else
+		for _, intent in pairs(clone(Social.localPayoutJournal)) do
+			if Social.processPayoutIntent(intent) then
+				done = done + 1
+			end
+		end
+	end
+	return done
 end
 
 -- Доигрывает все незавершённые выплаты в документе альянса (после сбоя/перезапуска сервера)
@@ -2071,7 +2379,7 @@ local function addHistoryOnce(aid, entry, warId)
 	end)
 end
 
-local function recordWar(rec, key)
+local function recordWar(rec, key, prebuiltIntent)
 	linkAlliancePartner(rec.aid, rec.bid, nil, nil)
 	linkAlliancePartner(rec.bid, rec.aid, nil, nil)
 	local A = Social.getAlliance(rec.aid, true)
@@ -2093,13 +2401,22 @@ local function recordWar(rec, key)
 	end
 	addHistoryOnce(rec.aid, { t = rec.endedAt, text = text, winner = winTag or "", warId = rec.id }, rec.id)
 	addHistoryOnce(rec.bid, { t = rec.endedAt, text = text, winner = winTag or "", warId = rec.id }, rec.id)
-	if rec.winner then
-		local loser = rec.winner == rec.aid and rec.bid or rec.aid
-		Social.payMembers(rec.winner, { score = Config.AllyWarWinScore, gold = Config.AllyWarWinGold }, rec.id)
-		Social.payMembers(loser, { score = Config.AllyWarLoseScore }, rec.id)
-	elseif rec.reason ~= "peace" then
-		Social.payMembers(rec.aid, { score = Config.AllyWarLoseScore }, rec.id)
-		Social.payMembers(rec.bid, { score = Config.AllyWarLoseScore }, rec.id)
+	local intent = prebuiltIntent or buildWarPayoutIntent(rec, key)
+	if intent then
+		-- Сохраняем намерение в постоянный журнал ДО попытки записи в a_<aid> и НЕ удаляем key из wars_index,
+		-- пока все награды (победитель и проигравший / ничья) не подтверждены.
+		local journalSaved = savePayoutJournal(intent)
+		local payoutDone = Social.processPayoutIntent(intent)
+		if not payoutDone and key then
+			-- если ни журнал, ни сама выплата не подтверждены — оставляем key в wars_index для восстановления по r_<key>.pendingPayout
+			if not journalSaved then
+				Social.pendingIndexAdd[key] = true
+			end
+		end
+	elseif key then
+		Social.knownWars[key] = nil
+		Social.pendingIndexAdd[key] = nil
+		indexUpdate(key, false)
 	end
 	Session.announce(text, winTag and "good" or "info")
 	Social.publish("war_end", { key = key, text = text })
@@ -2218,15 +2535,18 @@ function Social.diplomacy(uid, otherId, action)
 		end
 	end
 	local cooldown = Config.AllyWarCooldown or 120
-	local err, started, ended, expiredRec = nil, nil, nil, nil
+	local err, started, ended, expiredRec, expiredIntent = nil, nil, nil, nil, nil
 	local function applyTx(old)
-		err, started, ended, expiredRec = nil, nil, nil, nil
+		err, started, ended, expiredRec, expiredIntent = nil, nil, nil, nil, nil
 		local cur = type(old) == "table" and old or { state = "neutral" }
 		local state = cur.state or "neutral"
-		-- если прежняя война уже истекла по времени, фиксируем её завершение перед новой операцией
+		local carryPayout = cur.pendingPayout
+		-- если прежняя война уже истекла по времени, фиксируем её завершение И намерение выплаты атомарно
 		if state == "war" and cur.status == "active" and cur.endsAt and t >= cur.endsAt then
 			expiredRec = summary(cur, "time", t)
-			cur = { state = "neutral", since = cur.endsAt, last = expiredRec }
+			expiredIntent = buildWarPayoutIntent(expiredRec, key)
+			carryPayout = expiredIntent or carryPayout
+			cur = { state = "neutral", since = cur.endsAt, last = expiredRec, pendingPayout = carryPayout }
 			state = "neutral"
 		end
 		if action == "war" then
@@ -2254,6 +2574,7 @@ function Social.diplomacy(uid, otherId, action)
 				declaredBy = uid,
 				status = "active",
 				last = cur.last,
+				pendingPayout = carryPayout,
 			}
 			started = doc
 			return doc
@@ -2266,7 +2587,7 @@ function Social.diplomacy(uid, otherId, action)
 				err = "Союз уже заключён"
 				return nil
 			end
-			return { state = "allied", since = t, aid = myId, bid = otherId, last = cur.last }
+			return { state = "allied", since = t, aid = myId, bid = otherId, last = cur.last, pendingPayout = carryPayout }
 		else
 			if state == "neutral" then
 				err = "Отношения уже нейтральные"
@@ -2274,9 +2595,9 @@ function Social.diplomacy(uid, otherId, action)
 			end
 			if state == "war" then
 				ended = summary(cur, "peace", t)
-				return { state = "neutral", since = t, last = ended }
+				return { state = "neutral", since = t, last = ended, pendingPayout = carryPayout }
 			end
-			return { state = "neutral", since = t, last = cur.last }
+			return { state = "neutral", since = t, last = cur.last, pendingPayout = carryPayout }
 		end
 	end
 
@@ -2295,7 +2616,7 @@ function Social.diplomacy(uid, otherId, action)
 		return err
 	end
 	if expiredRec then
-		recordWar(expiredRec, key)
+		recordWar(expiredRec, key, expiredIntent)
 	end
 	Social.relCache[key] = { doc = finalDoc, t = t }
 	if started then
@@ -2355,18 +2676,23 @@ function Social.addPoints(winnerAid, otherAid, n)
 	return done
 end
 
--- Атомарное и идемпотентное завершение войны по сроку (несколько серверов не выдадут награду дважды)
+-- Атомарное и идемпотентное завершение войны по сроку:
+-- намерение выплаты (pendingPayout) сохраняется В ТОЙ ЖЕ транзакции UpdateAsync("r_" .. key), что и итог войны.
+-- Запись из wars_index НЕ удаляется, пока все награды не будут подтверждённо поставлены в постоянные очереди.
 function Social.finishWar(key, warId)
 	local t = now()
 	local rec = nil
+	local intent = nil
 	if Social.enabled then
 		local ok = dsCall("UpdateAsync", "r_" .. key, function(old)
 			rec = nil
+			intent = nil
 			if type(old) ~= "table" or old.state ~= "war" or old.id ~= warId or old.status ~= "active" then
 				return nil
 			end
 			rec = summary(old, "time", t)
-			return { state = "neutral", since = t, last = rec }
+			intent = buildWarPayoutIntent(rec, key)
+			return { state = "neutral", since = t, last = rec, pendingPayout = intent }
 		end)
 		if not ok or not rec then
 			return false
@@ -2378,13 +2704,16 @@ function Social.finishWar(key, warId)
 			return false
 		end
 		rec = summary(old, "time", t)
-		Social.relCache[key] = { doc = { state = "neutral", since = t, last = rec }, t = t }
+		intent = buildWarPayoutIntent(rec, key)
+		Social.relCache[key] = { doc = { state = "neutral", since = t, last = rec, pendingPayout = intent }, t = t }
 	end
 	Social.relCache[key] = nil
-	Social.knownWars[key] = nil
-	Social.pendingIndexAdd[key] = nil
-	indexUpdate(key, false)
-	recordWar(rec, key)
+	if not intent then
+		Social.knownWars[key] = nil
+		Social.pendingIndexAdd[key] = nil
+		indexUpdate(key, false)
+	end
+	recordWar(rec, key, intent)
 	Social.publish("diplo", { key = key, state = "neutral", a = "", b = "" })
 	return true
 end
@@ -2442,6 +2771,11 @@ function Social.recoverWarIndex()
 						Social.knownWars[key] = doc
 						recovered = recovered + 1
 					end
+				elseif type(doc) == "table" and type(doc.pendingPayout) == "table" then
+					if Social.recoverPayoutJournalEntry(key, doc.pendingPayout) then
+						Social.pendingIndexAdd[key] = nil
+						recovered = recovered + 1
+					end
 				else
 					Social.pendingIndexAdd[key] = nil
 					local aStr, bStr = string.match(key, "^(%d+)_(%d+)$")
@@ -2471,10 +2805,12 @@ function Social.checkWars()
 				finished = finished + 1
 			end
 		end
+		Social.recoverPayoutJournal()
 		return finished
 	end
 	local _, recFinished = Social.recoverWarIndex()
 	local finished = recFinished or 0
+	Social.recoverPayoutJournal()
 	local ok, list = dsCall("GetAsync", Social.INDEX_KEY)
 	if not ok or type(list) ~= "table" then
 		return finished
@@ -2491,6 +2827,9 @@ function Social.checkWars()
 			else
 				Social.knownWars[key] = doc
 			end
+		elseif ok2 and type(doc) == "table" and type(doc.pendingPayout) == "table" then
+			-- Не удаляем key из wars_index, пока все выплаты не завершены!
+			Social.recoverPayoutJournalEntry(key, doc.pendingPayout)
 		elseif ok2 then
 			Social.knownWars[key] = nil
 			indexUpdate(key, false)
@@ -2985,6 +3324,8 @@ function Social.flushPending()
 			done = done + 1
 		end
 	end
+	-- повтор незавершённых выплат из постоянного журнала war_payouts_index (переживает сбой первой записи в a_<aid> и рестарт!)
+	done = done + Social.recoverPayoutJournal()
 	-- повтор незавершённых выплат альянсов (включая загруженные из DataStore doc.warPayouts)
 	if #Social.pendingPayouts > 0 then
 		local batch = Social.pendingPayouts
