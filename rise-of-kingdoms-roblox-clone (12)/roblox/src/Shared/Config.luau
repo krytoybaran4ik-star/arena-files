@@ -105,11 +105,11 @@ Config.Troops = {
 	siege = { name = "Осадные", short = "О", hp = 145, atk = 17, cost = { wood = 6, stone = 5, gold = 2 }, time = 0.9, color = { 70, 70, 80 } },
 }
 
--- Множители урона: строка — атакующий тип, столбец — защитник
+-- Множители урона (симметричный треугольник: Пехота > Кавалерия > Лучники > Пехота; Кавалерия > Осада)
 Config.Counter = {
-	inf = { inf = 1, arc = 0.9, cav = 1.5, siege = 0.8 },
-	arc = { inf = 1.5, arc = 1, cav = 0.8, siege = 0.7 },
-	cav = { inf = 1.2, arc = 1.5, cav = 1, siege = 1.4 },
+	inf = { inf = 1, arc = 0.85, cav = 1.5, siege = 0.85 },
+	arc = { inf = 1.5, arc = 1, cav = 0.85, siege = 0.75 },
+	cav = { inf = 0.85, arc = 1.5, cav = 1, siege = 1.45 },
 	siege = { inf = 0.6, arc = 0.6, cav = 0.6, siege = 1 },
 }
 
