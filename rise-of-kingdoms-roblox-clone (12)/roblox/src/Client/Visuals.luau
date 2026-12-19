@@ -853,8 +853,93 @@ local function buildNode(it, nd)
 		fn(m, nd.x, nd.z, col)
 	end
 	if nd.a > 0 then
-		part(m, Vector3.new(1.0, 1.0, 1.0), CFrame.new(nd.x, 3.0, nd.z), col, Enum.Material.Neon, Enum.PartType.Ball)
+		local glowCol = nd.tier == "rare" and Color3.fromRGB(255, 112, 244) or (nd.tier == "rich" and Color3.fromRGB(255, 224, 68) or col)
+		local sz = nd.tier == "rare" and 1.45 or (nd.tier == "rich" and 1.25 or 1.0)
+		part(m, Vector3.new(sz, sz, sz), CFrame.new(nd.x, 3.2, nd.z), glowCol, Enum.Material.Neon, Enum.PartType.Ball)
 	end
+end
+
+---------------------------------------------------------------- 6.5.0: ШТАБ, ФЛАГИ, АЛТАРИ, ОСОБЫЕ ТОЧКИ, ПОЛЕВЫЕ БОИ
+
+local function buildHq(it, hq, teamCol)
+	local m = it.model
+	clearItem(it)
+	local col = hq.active and teamCol or Color3.fromRGB(150, 154, 162)
+	local ringP = part(m, Vector3.new(hq.r * 2, 0.25, hq.r * 2), CFrame.new(hq.x, 0.35, hq.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+	if ringP then
+		ringP.CFrame = CFrame.new(hq.x, 0.35, hq.z) * CFrame.Angles(0, 0, math.pi / 2)
+		ringP.Transparency = 0.85
+	end
+	part(m, Vector3.new(10, 1.4, 10), CFrame.new(hq.x, 0.7, hq.z), Color3.fromRGB(246, 240, 228), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(7.4, 5.2, 7.4), CFrame.new(hq.x, 3.8, hq.z), Color3.fromRGB(250, 246, 238), Enum.Material.SmoothPlastic)
+	cone(m, 5.8, 3.8, hq.x, 7.8, hq.z, col, Enum.Material.SmoothPlastic)
+	flag(m, hq.x, 10.6, hq.z, col, hq.id)
+	if hq.burning then
+		part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(hq.x, 7.0, hq.z + 2.4), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+local function buildFlag(it, fl, teamCol)
+	local m = it.model
+	clearItem(it)
+	local col = fl.active and teamCol or Color3.fromRGB(142, 146, 156)
+	local ringP = part(m, Vector3.new(fl.r * 2, 0.2, fl.r * 2), CFrame.new(fl.x, 0.3, fl.z), col, Enum.Material.SmoothPlastic)
+	if ringP then
+		ringP.Transparency = 0.88
+	end
+	part(m, Vector3.new(4.2, 1.1, 4.2), CFrame.new(fl.x, 0.55, fl.z), Color3.fromRGB(242, 234, 218), Enum.Material.SmoothPlastic)
+	cyl(m, 0.45, 10.0, fl.x, 5.5, fl.z, WOOD_D, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(4.2, 2.6, 0.3), CFrame.new(fl.x + 2.1, 9.2, fl.z), col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(1.1, 1.1, 1.1), CFrame.new(fl.x, 10.9, fl.z), Color3.fromRGB(255, 214, 72), Enum.Material.Neon, Enum.PartType.Ball)
+	if fl.burning then
+		part(m, Vector3.new(1.8, 1.8, 1.8), CFrame.new(fl.x, 4.2, fl.z), Color3.fromRGB(255, 112, 32), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+local function buildAllyNode(it, an)
+	local m = it.model
+	clearItem(it)
+	local col = rgb(Config.ResColor[an.t] or { 255, 210, 68 })
+	part(m, Vector3.new(9.0, 0.9, 9.0), CFrame.new(an.x, 0.45, an.z), Color3.fromRGB(246, 238, 214), Enum.Material.SmoothPlastic)
+	cyl(m, 2.6, 3.6, an.x, 2.2, an.z, col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(2.0, 2.0, 2.0), CFrame.new(an.x, 5.2, an.z) * CFrame.Angles(0.5, 0.7, 0), Color3.fromRGB(255, 218, 72), Enum.Material.Neon)
+end
+
+local function buildAltar(it, al)
+	local m = it.model
+	clearItem(it)
+	local col = rgb(al.color or { 250, 198, 62 })
+	local ownerCol = al.ownerAlly ~= 0 and Color3.fromRGB(110, 224, 152) or col
+	-- Светящаяся зона контроля
+	local aura = part(m, Vector3.new(28, 0.3, 28), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	if aura then
+		aura.Transparency = 0.72
+	end
+	part(m, Vector3.new(18, 1.6, 18), CFrame.new(al.x, 0.8, al.z), Color3.fromRGB(248, 244, 234), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(12, 1.2, 12), CFrame.new(al.x, 2.1, al.z), Color3.fromRGB(238, 228, 212), Enum.Material.SmoothPlastic)
+	-- Уникальный силуэт каждого из 4 алтарей
+	if al.id == "abundance" then
+		cyl(m, 1.6, 8.0, al.x, 6.2, al.z, WOOD, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(8.2, 6.4, 8.2), CFrame.new(al.x, 10.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	elseif al.id == "war" then
+		part(m, Vector3.new(4.2, 13.0, 4.2), CFrame.new(al.x, 8.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(al.x, 16.0, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
+	elseif al.id == "ward" then
+		cyl(m, 4.6, 6.5, al.x, 5.4, al.z, Color3.fromRGB(244, 240, 232), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(7.4, 5.4, 7.4), CFrame.new(al.x, 9.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	else
+		cyl(m, 2.8, 10.5, al.x, 7.2, al.z, Color3.fromRGB(248, 244, 234), Enum.Material.SmoothPlastic)
+		cone(m, 4.4, 5.0, al.x, 13.4, al.z, col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.6, 2.6, 2.6), CFrame.new(al.x, 17.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+local function buildFieldBattle(it, fb)
+	local m = it.model
+	clearItem(it)
+	part(m, Vector3.new(10, 0.35, 10), CFrame.new(fb.x, 0.4, fb.z), Color3.fromRGB(255, 108, 72), Enum.Material.Neon)
+	part(m, Vector3.new(0.9, 5.6, 0.9), CFrame.new(fb.x, 3.8, fb.z) * CFrame.Angles(0, 0, 0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
+	part(m, Vector3.new(0.9, 5.6, 0.9), CFrame.new(fb.x, 3.8, fb.z) * CFrame.Angles(0, 0, -0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
 end
 
 ---------------------------------------------------------------- ВОЙСКА И ОСАДНЫЕ МАШИНЫ
@@ -1088,7 +1173,8 @@ local function applyWorldInternal(w)
 	lastWorld = w
 	seen = {}
 	-- сколько объектов будет в мире: под их минимальные силуэты держится резерв бюджета
-	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}))
+	local extra650 = #(w.hqs or {}) + #(w.flags or {}) + #(w.allyNodes or {}) + #(w.altars or {}) + #(w.fieldBattles or {})
+	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}) + extra650)
 	local me = App.me
 	for _, c in ipairs(w.cities) do
 		local key = "city:" .. c.uid
@@ -1161,12 +1247,69 @@ local function applyWorldInternal(w)
 	for _, nd in ipairs(w.nodes) do
 		local key = "node:" .. nd.id
 		local it = getItem(key, "node", nd.x, nd.z, 8)
-		local sig = nd.a > 0 and "a" or "d"
+		local sig = (nd.a > 0 and "a" or "d") .. ":" .. tostring(nd.tier or "common")
 		if it.sig ~= sig then
 			it.sig = sig
 			buildNode(it, nd)
 		end
-		setLabel(it, string.format("%s %d", Config.ResName[nd.t] or Config.ResLetter[nd.t], nd.a))
+		local tierTag = nd.tier == "rare" and " ★Редкий" or (nd.tier == "rich" and " ◆Богатый" or "")
+		setLabel(it, string.format("%s%s %d", Config.ResName[nd.t] or Config.ResLetter[nd.t], tierTag, nd.a))
+	end
+	for _, hq in ipairs(w.hqs or {}) do
+		local key = "hq:" .. hq.id
+		local it = getItem(key, "hq", hq.x, hq.z, 16)
+		local col = rgb(Config.Palette[hq.color] or Config.Palette[1])
+		local sig = tostring(hq.active) .. ":" .. tostring(hq.burning) .. ":" .. tostring(hq.built)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildHq(it, hq, col)
+		end
+		setLabel(it, string.format("<b>Штаб альянса</b> · %d/%d HP%s", hq.hp, hq.maxHp, hq.burning and " 🔥" or ""))
+	end
+	for _, fl in ipairs(w.flags or {}) do
+		local key = "flag:" .. fl.id
+		local it = getItem(key, "flag", fl.x, fl.z, 14)
+		local col = rgb(Config.Palette[fl.color] or Config.Palette[1])
+		local sig = tostring(fl.active) .. ":" .. tostring(fl.burning) .. ":" .. tostring(fl.built)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildFlag(it, fl, col)
+		end
+		local st = not fl.built and ("Строится " .. fl.buildLeft .. "с") or (fl.active and "Активен" or "Отключён")
+		setLabel(it, string.format("<b>Флаг</b> · %s · %d/%d%s", st, fl.hp, fl.maxHp, fl.burning and " 🔥" or ""))
+	end
+	for _, an in ipairs(w.allyNodes or {}) do
+		local key = "anode:" .. an.id
+		local it = getItem(key, "anode", an.x, an.z, 10)
+		local sig = tostring(an.ownerAlly)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildAllyNode(it, an)
+		end
+		setLabel(it, string.format("<b>Точка альянса: %s</b> · +%d/мин", Config.ResName[an.t] or an.t, an.ratePerMin))
+	end
+	for _, al in ipairs(w.altars or {}) do
+		local key = "altar:" .. al.id
+		local it = getItem(key, "altar", al.x, al.z, 22)
+		local sig = tostring(al.ownerAlly) .. ":" .. tostring(al.contested)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildAltar(it, al)
+		end
+		local st = al.guard > 0 and ("Охрана: " .. al.guard)
+			or (al.contested and "СПОР!"
+			or (al.ownerAlly ~= 0 and "Захвачен" or ("Захват: " .. math.floor(100 * al.progress / math.max(1, al.needTime)) .. "%")))
+		setLabel(it, string.format("<b>%s</b> · %s · %s", al.name, al.desc, st))
+	end
+	for _, fb in ipairs(w.fieldBattles or {}) do
+		local key = "fb:" .. fb.id
+		local it = getItem(key, "fb", fb.x, fb.z, 10)
+		local sig = tostring(fb.armiesA) .. ":" .. tostring(fb.armiesB)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildFieldBattle(it, fb)
+		end
+		setLabel(it, string.format("<b>⚔ Полевой бой</b> · %d vs %d армий", fb.armiesA, fb.armiesB))
 	end
 	for _, m in ipairs(w.marches) do
 		local key = "march:" .. m.id

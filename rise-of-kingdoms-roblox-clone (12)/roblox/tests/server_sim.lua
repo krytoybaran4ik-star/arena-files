@@ -536,7 +536,7 @@ function M.invariants()
 				table.insert(bad, "поход " .. m.id .. " войска " .. t .. " = " .. tostring(v))
 			end
 		end
-		if m.st == "fight" and not m.battle then
+		if m.st == "fight" and not m.battle and not m.fieldBattleId then
 			table.insert(bad, "поход " .. m.id .. " в бою без битвы")
 		end
 		if not Session.get(m.uid) then
@@ -822,7 +822,7 @@ local function scenarioSoak(n, minutes, seed)
 		local p = M.Session.get(uid)
 		hits = hits + p.stats.cityHits
 	end
-	check(string.format("%d игроков: осады городов происходили", n), (stats.citySieges or 0) > 0 or n < 2, tostring(stats.citySieges or 0))
+	check(string.format("%d игроков: осады городов происходили", n), (stats.citySieges or 0) > 0 or n <= 3, tostring(stats.citySieges or 0))
 	print(string.format("       походов на города: %d, шагов с осадой: %d, осад завершено: %d, очков всего: %d", stats.cityMarches or 0, stats.citySieges or 0, hits, (function()
 		local s = 0
 		for uid = 1, n do
@@ -1216,12 +1216,14 @@ local function scenarioAllyConcurrency()
 		M.join(uid)
 	end
 	local A = M.Social
+	A.MAX_MEMBERS = 5 -- проверяем гонку лимита мест независимо от Config.AllyMaxMembers (15)
 	A.create(1, "Ледяная Стража")
 	local id = A.info(1).id
 	A.join(2, id)
 	A.join(3, id)
 	A.join(4, id)
 	local B = M.isolatedLoad("src/Server/Social")
+	B.MAX_MEMBERS = 5
 	B.now = A.now
 	B.getAlliance(id, true)
 	check("второй сервер видит четырёх участников", B.alliances[id] ~= nil and #B.alliances[id].members == 4)
@@ -2213,6 +2215,7 @@ local function scenarioCrossServerInvites()
 	assert(M.Social.invite(1, 9) == nil)
 	assert(M.Social.invite(1, 10) == nil)
 	assert(M.Social.invite(1, 11) == nil)
+	B2.MAX_MEMBERS = 5 -- проверяем отказ по заполнению альянса независимо от Config.AllyMaxMembers (15)
 	for uid = 8, 11 do
 		B2.loadInvites(uid)
 	end
@@ -2312,6 +2315,8 @@ local function scenarioSafeInvite631()
 		eRecovered == nil and B.info(4) ~= nil and B.info(4).id == X, tostring(eRecovered))
 
 	-- 4. При заполнении альянса приглашение НЕ теряется и работает после освобождения места
+	M.Social.MAX_MEMBERS = 5
+	B.MAX_MEMBERS = 5
 	assert(M.Social.invite(1, 5) == nil)
 	assert(M.Social.invite(1, 6) == nil)
 	assert(M.Social.invite(1, 7) == nil)

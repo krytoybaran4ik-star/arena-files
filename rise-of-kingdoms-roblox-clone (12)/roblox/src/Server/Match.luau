@@ -20,8 +20,14 @@ local Session = require(script.Parent:WaitForChild("Session"))
 local Progress = require(script.Parent:WaitForChild("Progress"))
 local Social = require(script.Parent:WaitForChild("Social"))
 local Territory = require(script.Parent:WaitForChild("Territory"))
+local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
+local Altars = require(script.Parent:WaitForChild("Altars"))
+local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
 
 local Match = {}
+Match.AllianceTerritory = AllianceTerritory
+Match.Altars = Altars
+Match.FieldBattles = FieldBattles
 local TYPES = Config.TroopOrder
 local RES = Config.Res
 local NODE_KINDS = { "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood" }
@@ -359,14 +365,15 @@ local function flushPending(p)
 	end
 end
 
--- Множитель урона марша: командир, навык, академия, союзники
+-- Множитель урона марша: командир, навык, академия, союзники, алтарь войны
 local function marchMul(m, allies)
 	local p = Session.get(m.uid)
 	local lv = p and p.cmds[m.cmd] and p.cmds[m.cmd].lv or 1
 	local acad = p and City.academyMul(p) or 1
 	local sk = m.skillId and Config.Skills[m.skillId]
 	local skAtk = sk and sk.atk or 1
-	return (1 + 0.03 * lv) * skAtk * acad * (1 + Config.allyBonus(allies))
+	local altarAtk = Altars.bonusFor(Social.allyOf(m.uid)).atk
+	return (1 + 0.03 * lv) * skAtk * acad * (1 + Config.allyBonus(allies)) * (1 + altarAtk)
 end
 
 local function alliesIn(list, e)
@@ -495,18 +502,84 @@ local function spawnCamp()
 	}
 end
 
-local function spawnNode(kind)
+-- Выбор уровня богатства узла (common / rich / rare) по весам из Config.NodeTiers
+local function rollNodeTier()
+	local tiers = Config.NodeTiers
+	if not tiers then
+		return "common", 1.0, 1.0, Config.NodeRespawn or 150
+	end
+	local wC = tiers.common.weight or 60
+	local wR = tiers.rich.weight or 28
+	local wRa = tiers.rare.weight or 12
+	local roll = rng:NextInteger(1, wC + wR + wRa)
+	local key = roll <= wC and "common" or (roll <= wC + wR and "rich" or "rare")
+	local d = tiers[key]
+	return key, d.mul or 1.0, d.rateMul or 1.0, d.respawn or 150
+end
+
+local function nodeTooClose(px, pz, minSpacing)
+	local s2 = minSpacing * minSpacing
+	for _, nd in ipairs(S.nodes) do
+		local dx, dz = px - nd.x, pz - nd.z
+		if dx * dx + dz * dz < s2 then
+			return true
+		end
+	end
+	return false
+end
+
+local function spawnNode(kind, sectorIdx, sectorTotal)
 	local mr = mapRadius()
 	local rmin = math.floor(mr * 0.16)
-	local rmax = math.floor(mr * 0.86)
-	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
-		return nearCity(px, pz, 54)
-	end)
+	local rmax = math.floor(mr * 0.88)
+	local cityClear = Config.NodeCityClear or 48
+	local minSpace = Config.NodeMinSpacing or 44
+	local x, z = nil, nil
+	-- Если задан сектор — равномерно распределяем по 16 углам/регионам без пустых зон
+	if sectorIdx and sectorTotal and sectorTotal > 0 then
+		local cx, cz = MapData.cellToWorld(S.map, S.map.center.i, S.map.center.j)
+		local a0 = ((sectorIdx - 1) / sectorTotal) * math.pi * 2
+		local aSpan = (math.pi * 2) / sectorTotal
+		for _ = 1, 60 do
+			local a = a0 + rng:NextNumber() * aSpan
+			local r = rmin + rng:NextNumber() * (rmax - rmin)
+			local tx, tz = cx + math.cos(a) * r, cz + math.sin(a) * r
+			local i, j = MapData.worldToCell(S.map, tx, tz)
+			if MapData.passable(S.map, i, j) and MapData.tileAt(S.map, i, j) ~= MapData.ROAD then
+				local wx, wz = MapData.cellToWorld(S.map, i, j)
+				if not nearCity(wx, wz, cityClear) and not nodeTooClose(wx, wz, minSpace) then
+					x, z = wx, wz
+					break
+				end
+			end
+		end
+	end
+	if not x then
+		x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+			local i, j = MapData.worldToCell(S.map, px, pz)
+			if MapData.tileAt(S.map, i, j) == MapData.ROAD then
+				return true
+			end
+			return nearCity(px, pz, cityClear) or nodeTooClose(px, pz, minSpace * 0.85)
+		end)
+	end
 	if not x then
 		return
 	end
-	local amount = Config.nodeAmount(kind, S.wl)
-	S.nodes[#S.nodes + 1] = { id = newId(), t = kind, x = x, z = z, a = amount, m = amount, cool = 0 }
+	local tier, amtMul, rateMul, respawn = rollNodeTier()
+	local amount = math.floor(Config.nodeAmount(kind, S.wl) * amtMul)
+	S.nodes[#S.nodes + 1] = {
+		id = newId(),
+		t = kind,
+		tier = tier,
+		rateMul = rateMul,
+		respawn = respawn,
+		x = x,
+		z = z,
+		a = amount,
+		m = amount,
+		cool = 0,
+	}
 end
 
 -- Крепость региона: усиленный лагерь, за захват которого даётся территория
@@ -547,20 +620,32 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18/42/8)
+	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18 лагерей / 72 жилы / 8 крепостей)
 	local isLarge = #map.cities >= 20
 	local campCount = isLarge and 18 or 6
-	local nodeRounds = isLarge and 3 or 1
 	local postCount = isLarge and 8 or 4
 	for _ = 1, campCount do
 		spawnCamp()
 	end
-	for _ = 1, nodeRounds do
+	if isLarge then
+		local perType = Config.NodeCountPerTypeLarge or 18
+		local total = perType * #RES
+		local seq = 0
+		for round = 1, perType do
+			for _, kind in ipairs(RES) do
+				seq = seq + 1
+				local sector = ((round - 1) % 16) + 1
+				spawnNode(kind, sector, 16)
+			end
+		end
+	else
 		for _, kind in ipairs(NODE_KINDS) do
 			spawnNode(kind)
 		end
 	end
 	Territory.init(map, rng)
+	Altars.init(map)
+	AllianceTerritory.init(map, rng, Session.plots, Altars)
 	for _ = 1, postCount do
 		spawnPostCamp(S.wl + 2)
 	end
@@ -683,14 +768,17 @@ local function economy(dt)
 				Session.notify(p.uid, m.text, m.kind)
 			end
 		end
-		-- бонус за захваченные регионы
-		local tb = Territory.bonusFor(p.uid, Social.allyOf(p.uid))
-		if tb.mult > 1 then
+		-- бонус за захваченные регионы и алтарь процветания
+		local allyId = Social.allyOf(p.uid)
+		local tb = Territory.bonusFor(p.uid, allyId)
+		local ab = Altars.bonusFor(allyId)
+		local extraMul = (tb.mult - 1) + (ab.prod or 0)
+		if extraMul > 0 then
 			local cap = City.cap(p)
 			local rates = City.rates(p)
-			for _, r in ipairs(RES) do
-				if rates[r] > 0 and p.res[r] < cap then
-					p.res[r] = math.min(cap, p.res[r] + rates[r] * (tb.mult - 1) * dt)
+			for _, k in ipairs(RES) do
+				if rates[k] > 0 and p.res[k] < cap then
+					p.res[k] = math.min(cap, p.res[k] + rates[k] * extraMul * dt)
 				end
 			end
 		end
@@ -1448,7 +1536,9 @@ local function gatherTick(m, dt)
 	local capLeft = n0 * 10 - sumRes(m.cargo)
 	local boost = (nd.t == "gold" and eventOn("gold")) and 2 or 1
 	local forge = eventOn("forge") and 1.5 or 1
-	local take = math.min(nd.a, capLeft, n0 * 0.1 * boost * forge * dt)
+	local tierRate = nd.rateMul or 1
+	local altarGather = 1 + Altars.bonusFor(Social.allyOf(m.uid)).gather
+	local take = math.min(nd.a, capLeft, n0 * 0.1 * boost * forge * tierRate * altarGather * dt)
 	if take <= 0 then
 		retreat(m)
 		return
@@ -1463,7 +1553,7 @@ local function gatherTick(m, dt)
 	end
 	if nd.a <= 0.5 then
 		nd.a = 0
-		nd.cool = S.t + Config.NodeRespawn
+		nd.cool = S.t + (nd.respawn or Config.NodeRespawn)
 		retreat(m)
 	elseif capLeft - take <= 0.5 then
 		retreat(m)
@@ -1680,6 +1770,53 @@ function Match.tick(dt)
 			end
 		elseif m.st == "gather" then
 			gatherTick(m, dt)
+		end
+	end
+
+	-- 6.5.0: локальная территория альянсов (флаги/штабы/особые точки), алтари и открытые полевые бои
+	AllianceTerritory.tick(dt)
+	local altarPresence = {}
+	for _, m in ipairs(S.marches) do
+		local aid = Social.allyOf(m.uid)
+		if aid ~= 0 and Battle.count(m.troops) > 0 and (m.st == "wait" or m.st == "out" or m.st == "fight") then
+			for _, al in ipairs(Altars.list) do
+				if dist(m.x, m.z, al.x, al.z) <= (Config.AltarTouchRadius or 68) then
+					altarPresence[al.id] = altarPresence[al.id] or {}
+					altarPresence[al.id][aid] = (altarPresence[al.id][aid] or 0) + Battle.count(m.troops)
+				end
+			end
+		end
+	end
+	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social)
+	for _, ev in ipairs(altarEvents) do
+		if ev.kind == "captured" then
+			Session.announce("Алтарь захвачен: " .. ev.name .. "!", "good")
+		end
+	end
+
+	-- Пространственный поиск пар вражеских маршей для полевых сражений (O(N))
+	local detected = FieldBattles.detectPairs(S.marches, Session.plots, function(m1, m2)
+		if m1.uid == m2.uid then return false end
+		local a1, a2 = Social.allyOf(m1.uid), Social.allyOf(m2.uid)
+		if a1 ~= 0 and a1 == a2 then return false end
+		return Match.canAttack(m1.uid, m2.uid, false)
+	end, S.t)
+	for _, pr in ipairs(detected) do
+		local m1, m2 = pr[1], pr[2]
+		FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
+	end
+	for _, m in ipairs(S.marches) do
+		m.online = Session.get(m.uid) ~= nil
+	end
+	FieldBattles.tick(dt)
+	for _, m in ipairs(copyList(S.marches)) do
+		if m.fieldDead then
+			m.fieldDead = nil
+			m.fieldNeedHome = nil
+			killMarch(m)
+		elseif m.fieldNeedHome and not m.fieldBattleId then
+			m.fieldNeedHome = nil
+			retreat(m)
 		end
 	end
 

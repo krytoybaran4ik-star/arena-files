@@ -72,7 +72,7 @@ local function makeEnv()
 		sharedFolder._c[m] = node
 		sharedFolder[m] = node
 	end
-	for _, m in ipairs({ "Store", "Social", "Territory", "Progress", "Session", "Match", "Snapshot" }) do
+	for _, m in ipairs({ "Store", "Social", "Territory", "AllianceTerritory", "Altars", "FieldBattles", "Progress", "Session", "Match", "Snapshot" }) do
 		local node = { Name = m, Parent = serverFolder }
 		serverFolder._c[m] = node
 		serverFolder[m] = node
@@ -202,7 +202,9 @@ Match.init(map, makeRng(7919))
 check("3. Session.plots == 30 слотов", #Session.plots == 30, tostring(#Session.plots))
 check("3. Регионов 4×4 == 16", #Territory.list() == 16, tostring(#Territory.list()))
 check("3. Лагерей масштабировано (>= 18 + крепости)", #Match.S.camps >= 24, tostring(#Match.S.camps))
-check("3. Ресурсных жил масштабировано (42)", #Match.S.nodes == 42, tostring(#Match.S.nodes))
+check("3. Ресурсных жил масштабировано (72 = 18×4)", #Match.S.nodes == 72, tostring(#Match.S.nodes))
+check("3. Особых точек альянсов == 8", #Match.AllianceTerritory.allyNodes == 8, tostring(#Match.AllianceTerritory.allyNodes))
+check("3. Стратегических алтарей == 4", #Match.Altars.list == 4, tostring(#Match.Altars.list))
 
 -- 4. Прогоны нагрузки на 1 / 8 / 15 / 30 игроков (подключаем игроков по очереди)
 local joined = 0

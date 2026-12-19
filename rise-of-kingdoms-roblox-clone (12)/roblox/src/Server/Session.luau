@@ -603,7 +603,7 @@ function Session.retryPending()
 	return done
 end
 
--- Награда за альянсовую войну или системная награда: очки и золото (идемпотентно по c.id)
+-- Награда за альянсовую войну, алтарь или системная награда: очки, золото и ресурсы (идемпотентно по c.id)
 function Session.credit(uid, c)
 	local p = Session.get(uid)
 	if not p or type(c) ~= "table" then
@@ -620,8 +620,17 @@ function Session.credit(uid, c)
 		p.score = p.score + c.score
 		p.best = math.max(p.best or 0, p.score)
 	end
-	if type(c.gold) == "number" and c.gold == c.gold and c.gold ~= math.huge and c.gold > 0 then
-		City.addRes(p, { gold = c.gold })
+	local resAdd = {}
+	local hasRes = false
+	for _, rk in ipairs({ "food", "wood", "stone", "gold" }) do
+		local v = c[rk]
+		if type(v) == "number" and v == v and v ~= math.huge and v > 0 then
+			resAdd[rk] = v
+			hasRes = true
+		end
+	end
+	if hasRes then
+		City.addRes(p, resAdd)
 	end
 	if rid then
 		p.claimedRewards[rid] = os.time()

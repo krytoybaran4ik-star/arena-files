@@ -438,4 +438,72 @@ Config.QualityPresets = {
 	},
 }
 
+---------------------------------------------------------------- 6.5.0: РЕСУРСЫ, АЛЬЯНСЫ, ФЛАГИ, АЛТАРИ, ПОЛЕВЫЕ БОИ
+
+-- Обычные ресурсные узлы (для большой карты 30 игроков: 18 каждого типа = 72)
+Config.NodeCountPerTypeLarge = 18
+Config.NodeMinSpacing = 44 -- минимальное расстояние между любыми двумя узлами, студы
+Config.NodeCityClear = 48 -- минимальный отступ от центра города
+Config.NodeRoadClear = 12 -- не перекрывать центр дороги
+Config.NodeTiers = {
+	common = { name = "Обычный", mul = 1.0, rateMul = 1.0, respawn = 150, weight = 60 },
+	rich = { name = "Богатый", mul = 1.8, rateMul = 1.35, respawn = 210, weight = 28 },
+	rare = { name = "Редкий", mul = 3.0, rateMul = 1.75, respawn = 300, weight = 12 },
+}
+
+-- Особые ресурсные точки альянсов (2 каждого типа = 8; доход идёт в локальную казну альянса)
+Config.AllyNodePerType = 2
+Config.AllyNodeIncomePerMin = { food = 180, wood = 180, stone = 130, gold = 90 }
+Config.AllyNodeRadius = 24
+
+-- Расширенные альянсы
+Config.AllyMaxMembers = 15
+Config.AllyMaxOfficers = 2
+Config.AllyDonateMaxPerCmd = 50000
+
+-- Штабы и флаги альянса (территория в рамках текущего игрового мира)
+Config.HqCost = { food = 1000, wood = 1400, stone = 1200, gold = 500 }
+Config.HqBuildTime = 120
+Config.HqHp = 3200
+Config.HqRadius = 128
+Config.HqMaxPerAlly = 1
+
+Config.FlagCost = { food = 600, wood = 900, stone = 700, gold = 300 }
+Config.FlagBuildTime = 90
+Config.FlagHp = 1200
+Config.FlagRadius = 96
+Config.FlagMaxLinkDist = 190 -- макс. расстояние между центрами связанных объектов (HQ <-> flag <-> flag)
+Config.FlagMinSpacing = 54 -- мин. расстояние между любыми двумя флагами/штабами
+Config.FlagMaxBase = 4
+Config.FlagPerMember = 0.6 -- доп. флагов за участника: 4 + floor(members * 0.6)
+Config.FlagMaxPerAlly = 12
+Config.FlagGlobalMax = 64 -- жёсткий лимит на сервер из 30 игроков
+Config.FlagBurnPct = 0.45 -- порог возгорания (< 45% прочности)
+Config.FlagRepairCost = { wood = 150, stone = 120 }
+Config.FlagRepairAmt = 400
+Config.FlagPlaceCityClear = 52
+Config.FlagPlaceObjClear = 26
+
+-- 4 стратегических алтаря по сторонам света
+Config.AltarCaptureTime = 180 -- секунд непрерывного неспорного контроля
+Config.AltarTouchRadius = 68 -- касание активной территории альянса
+Config.AltarGuardLv = 6
+Config.AltarGuardTroops = 1400
+Config.AltarMaxBonusCap = 0.25 -- общий предел усиления, чтобы один альянс не становился непобедимым
+Config.AltarDailySec = 86400 -- глобальный суточный цикл полной награды на пару (алтарь, альянс)
+Config.AltarReward = { score = 600, gold = 700, food = 1200, wood = 1200, stone = 800 }
+Config.Altars = {
+	{ id = "abundance", name = "Алтарь изобилия", dir = "N", stat = "gather", bonus = 0.15, color = { 84, 214, 112 }, desc = "+15% к скорости сбора ресурсов" },
+	{ id = "war", name = "Алтарь войны", dir = "E", stat = "atk", bonus = 0.10, color = { 240, 82, 74 }, desc = "+10% к атаке войск альянса" },
+	{ id = "ward", name = "Алтарь защиты", dir = "S", stat = "def", bonus = 0.10, color = { 76, 152, 248 }, desc = "+10% к защите войск альянса" },
+	{ id = "prosperity", name = "Алтарь процветания", dir = "W", stat = "prod", bonus = 0.12, color = { 250, 198, 62 }, desc = "+12% к производству городов" },
+}
+
+-- Открытые полевые сражения (пространственная сетка O(N))
+Config.FieldDetectRadius = 20
+Config.FieldGridCell = 40
+Config.FieldCitySafeRadius = 56 -- защита от авто-боя вплотную к городам
+Config.FieldRetreatImmunity = 12 -- секунд иммунитета от авто-столкновения после отступления
+Config.FieldXpPerKill = 0.5
+
 return Config

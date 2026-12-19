@@ -396,6 +396,215 @@ handlers.skip_tutorial = function(p)
 	return nil, "Обучение пропущено"
 end
 
+---------------------------------------------------------------- 6.5.0: КАЗНА, РОЛИ, ФЛАГИ, ПОЛЕВЫЕ БОИ
+
+handlers.donate_ally = function(p, _, resKey, amount)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Вы не состоите в альянсе"
+	end
+	if not isStr(resKey) or not Config.ResName[resKey] then
+		return "Неизвестный ресурс"
+	end
+	local n = finiteInt(amount)
+	if not n or n <= 0 then
+		return "Укажите положительную сумму"
+	end
+	n = math.min(n, Config.AllyDonateMaxPerCmd or 50000)
+	if (p.res[resKey] or 0) < n then
+		return "Не хватает ресурса: " .. Config.ResName[resKey]
+	end
+	local ok, added = Match.AllianceTerritory.donate(aid, p.uid, Session.rtOf(p.uid) and Session.rtOf(p.uid).name or nil, { [resKey] = n })
+	if not ok then
+		return added
+	end
+	City.pay(p, { [resKey] = n })
+	return nil, "Внесено в казну альянса: " .. Config.ResName[resKey] .. " " .. n
+end
+
+handlers.set_officer = function(p, _, targetUid, promote)
+	local tid = finiteInt(targetUid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.setOfficer(p.uid, tid, promote == true)
+	if err then
+		return err
+	end
+	return nil, promote and "Назначен офицер альянса" or "Офицер снят с должности"
+end
+
+handlers.build_hq = function(p, _, x, z)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	if not Social.canManageTerritory(p.uid) then
+		return "Нужна роль лидера или офицера"
+	end
+	local rt = Session.rtOf(p.uid)
+	local hq, err = Match.AllianceTerritory.buildHq(aid, tonumber(x), tonumber(z), rt and rt.color or 1, false)
+	if not hq then
+		return err
+	end
+	return nil, "Строительство штаба альянса начато"
+end
+
+handlers.build_flag = function(p, _, x, z)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	if not Social.canManageTerritory(p.uid) then
+		return "Нужна роль лидера или офицера"
+	end
+	local al = Social.info(p.uid)
+	local rt = Session.rtOf(p.uid)
+	local fl, err = Match.AllianceTerritory.buildFlag(aid, tonumber(x), tonumber(z), al and al.n or 1, rt and rt.color or 1, false)
+	if not fl then
+		return err
+	end
+	return nil, "Строительство флага альянса начато"
+end
+
+handlers.repair_flag = function(p, _, flagId)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	local fid = finiteInt(flagId)
+	if not fid then
+		return "Неверный флаг"
+	end
+	local ok, err = Match.AllianceTerritory.repairFlag(aid, fid)
+	if not ok then
+		return err
+	end
+	return nil, "Флаг отремонтирован"
+end
+
+handlers.reinforce_battle = function(p, _, battleId, marchId)
+	local bid, mid = finiteInt(battleId), finiteInt(marchId)
+	if not bid or not mid then
+		return "Неверные данные подкрепления"
+	end
+	local found = nil
+	for _, m in ipairs(Match.S.marches) do
+		if m.id == mid and m.uid == p.uid then
+			found = m
+			break
+		end
+	end
+	if not found then
+		return "Армия не найдена"
+	end
+	local ok, res = Match.FieldBattles.reinforce(bid, found, Social.allyOf(p.uid))
+	if not ok then
+		return res
+	end
+	return nil, "Подкрепление вступило в бой"
+end
+
+handlers.retreat_march = function(p, _, marchId)
+	local mid = finiteInt(marchId)
+	if not mid then
+		return "Неверная армия"
+	end
+	for _, m in ipairs(Match.S.marches) do
+		if m.id == mid and m.uid == p.uid then
+			Match.FieldBattles.retreat(m, Match.S.t)
+			return nil, "Армия отступает"
+		end
+	end
+	return "Армия не найдена"
+end
+
+handlers.attack_march = function(p, _, myMarchId, targetMarchId)
+	local mid, tid = finiteInt(myMarchId), finiteInt(targetMarchId)
+	if not mid or not tid or mid == tid then
+		return "Неверные армии"
+	end
+	local m1, m2 = nil, nil
+	for _, m in ipairs(Match.S.marches) do
+		if m.id == mid and m.uid == p.uid then m1 = m end
+		if m.id == tid then m2 = m end
+	end
+	if not m1 or not m2 then
+		return "Цель не найдена или уже вернулась"
+	end
+	if m1.fieldBattleId or m2.fieldBattleId then
+		return "Одна из армий уже в бою"
+	end
+	if m1.uid == m2.uid or (Social.allyOf(m1.uid) ~= 0 and Social.allyOf(m1.uid) == Social.allyOf(m2.uid)) then
+		return "Нельзя атаковать союзников"
+	end
+	if not Match.canAttack(m1.uid, m2.uid, false) then
+		return "Нужно состояние войны для атаки"
+	end
+	local dx, dz = m1.x - m2.x, m1.z - m2.z
+	local maxRange = (Config.FieldAttackOrderRange or ((Config.FieldDetectRadius or 20) * 3))
+	if dx * dx + dz * dz > maxRange * maxRange then
+		return "Вражеская армия слишком далеко для перехвата"
+	end
+	local fb, err = Match.FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
+	if not fb then
+		return err
+	end
+	return nil, "Полевой бой начат!"
+end
+
+handlers.attack_flag = function(p, _, marchId, flagId)
+	local mid, fid = finiteInt(marchId), finiteInt(flagId)
+	if not mid or not fid then
+		return "Неверные данные атаки на флаг"
+	end
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс для атаки на флаг"
+	end
+	local m = nil
+	for _, x in ipairs(Match.S.marches) do
+		if x.id == mid and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not m or m.fieldBattleId or m.battle or m.st == "back" then
+		return "Свободная армия не найдена"
+	end
+	local fl = Match.AllianceTerritory.flags[fid]
+	if not fl then
+		return "Флаг не найден"
+	end
+	if fl.ally == aid then
+		return "Нельзя атаковать флаг своего альянса"
+	end
+	local isWarring = Social.warring and Social.warring(aid, fl.ally) or false
+	if not isWarring then
+		return "Между альянсами нет войны"
+	end
+	local dx, dz = m.x - fl.x, m.z - fl.z
+	local reach = Config.FlagAttackRange or 42
+	if dx * dx + dz * dz > reach * reach then
+		return "Армия слишком далеко от флага"
+	end
+	-- Урон считается строго на сервере (с учётом осадных орудий), никаких значений урона от клиента
+	local siege = m.troops and (m.troops.siege or 0) or 0
+	local total = 0
+	if m.troops then
+		for _, k in ipairs(Config.Troops) do total = total + (m.troops[k] or 0) end
+	end
+	if total <= 0 then
+		return "Армия пуста"
+	end
+	local dmg = math.max(5, total * 0.4 + siege * 2.5)
+	local ok, status = Match.AllianceTerritory.damageFlag(fid, dmg, aid, isWarring)
+	if not ok then
+		return status
+	end
+	return nil, (status == "destroyed" and "Вражеский флаг разрушен!") or (status == "burning" and "Вражеский флаг горит!") or "Вражеский флаг атакован"
+end
+
 function Commands.init(remotes)
 	remotes.Cmd.OnServerEvent:Connect(function(player, action, a, b, c, d)
 		local uid = player.UserId

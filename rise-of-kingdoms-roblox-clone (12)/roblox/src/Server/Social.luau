@@ -65,7 +65,7 @@ local Social = {
 		return os.time()
 	end,
 }
-Social.MAX_MEMBERS = 5
+Social.MAX_MEMBERS = Config.AllyMaxMembers or 15
 Social.INVITE_TTL = Config.InviteTTL or 300
 Social.PENDING_INVITE_TTL = 60
 Social.REL_TTL = 15
@@ -743,8 +743,26 @@ function Social.leave(uid)
 		end
 		doc.members = rest
 		doc.memberInfo[tostring(uid)] = nil
+		if type(doc.officers) == "table" then
+			local kept = {}
+			for _, oid in ipairs(doc.officers) do
+				if oid ~= uid then
+					kept[#kept + 1] = oid
+				end
+			end
+			doc.officers = kept
+		end
 		if doc.leader == uid and #rest > 0 then
 			doc.leader = rest[1]
+			if type(doc.officers) == "table" then
+				local kept = {}
+				for _, oid in ipairs(doc.officers) do
+					if oid ~= doc.leader then
+						kept[#kept + 1] = oid
+					end
+				end
+				doc.officers = kept
+			end
 		end
 		return nil
 	end)
@@ -805,6 +823,15 @@ function Social.kick(leaderUid, targetUid)
 		end
 		doc.members = rest
 		doc.memberInfo[tostring(targetUid)] = nil
+		if type(doc.officers) == "table" then
+			local kept = {}
+			for _, oid in ipairs(doc.officers) do
+				if oid ~= targetUid then
+					kept[#kept + 1] = oid
+				end
+			end
+			doc.officers = kept
+		end
 		return nil
 	end)
 	if err then
@@ -833,6 +860,15 @@ function Social.transfer(leaderUid, targetUid)
 		for _, m in ipairs(doc.members) do
 			if m == targetUid then
 				doc.leader = targetUid
+				if type(doc.officers) == "table" then
+					local kept = {}
+					for _, oid in ipairs(doc.officers) do
+						if oid ~= targetUid then
+							kept[#kept + 1] = oid
+						end
+					end
+					doc.officers = kept
+				end
 				return nil
 			end
 		end
@@ -856,11 +892,115 @@ function Social.info(uid)
 	if not a then
 		return nil
 	end
-	return { id = a.id, name = a.name, tag = a.tag, role = a.roles[uid], leader = a.leader }
+	local off = {}
+	if type(a.officers) == "table" then
+		for i, oid in ipairs(a.officers) do off[i] = oid end
+	end
+	return {
+		id = a.id,
+		name = a.name,
+		tag = a.tag,
+		role = Social.roleOf(uid),
+		leader = a.leader,
+		n = #a.members,
+		max = Social.MAX_MEMBERS,
+		officers = off,
+	}
 end
 
 function Social.allyOf(uid)
 	return Social.byUid[uid] or 0
+end
+
+-- Роли альянса (лидер / до Config.AllyMaxOfficers офицеров / участник). Проверяется только на сервере.
+function Social.roleOf(uid)
+	local id = Social.byUid[uid]
+	if not id then
+		return nil
+	end
+	local a = Social.alliances[id]
+	if not a then
+		return nil
+	end
+	if a.leader == uid then
+		return "leader"
+	end
+	if type(a.officers) == "table" then
+		for _, oid in ipairs(a.officers) do
+			if oid == uid then
+				return "officer"
+			end
+		end
+	end
+	return "member"
+end
+
+function Social.canManageTerritory(uid)
+	local r = Social.roleOf(uid)
+	return r == "leader" or r == "officer"
+end
+
+function Social.officersOf(aid)
+	local a = Social.alliances[aid]
+	if not a or type(a.officers) ~= "table" then
+		return {}
+	end
+	return clone(a.officers)
+end
+
+-- Назначение или снятие офицера лидером альянса (promote = true/false)
+function Social.setOfficer(leaderUid, targetUid, promote)
+	local aid = Social.byUid[leaderUid]
+	if not aid then
+		return "Вы не состоите в альянсе"
+	end
+	local a = Social.alliances[aid]
+	if not a or a.leader ~= leaderUid then
+		return "Только лидер может назначать офицеров"
+	end
+	if targetUid == leaderUid then
+		return "Лидер уже имеет полные права"
+	end
+	local maxOff = Config.AllyMaxOfficers or 2
+	local function apply(doc)
+		doc.officers = type(doc.officers) == "table" and doc.officers or {}
+		local isMember = false
+		for _, m in ipairs(doc.members or {}) do
+			if m == targetUid then
+				isMember = true
+				break
+			end
+		end
+		if not isMember then
+			return "Игрок не состоит в вашем альянсе"
+		end
+		local idx = nil
+		for i, oid in ipairs(doc.officers) do
+			if oid == targetUid then
+				idx = i
+				break
+			end
+		end
+		if promote then
+			if idx then
+				return "Игрок уже является офицером"
+			end
+			if #doc.officers >= maxOff then
+				return "Достигнут предел офицеров (" .. maxOff .. ")"
+			end
+			table.insert(doc.officers, targetUid)
+		else
+			if not idx then
+				return "Игрок не является офицером"
+			end
+			table.remove(doc.officers, idx)
+		end
+		return nil
+	end
+	if Social.enabled then
+		return mutate(aid, apply)
+	end
+	return apply(a)
 end
 
 function Social.countIn(uids, id)
@@ -1649,7 +1789,10 @@ local function normalizeCreditEntry(raw, fallbackIdx)
 	end
 	local score = finitePos(raw.score) and raw.score or nil
 	local gold = finitePos(raw.gold) and raw.gold or nil
-	if not score and not gold then
+	local food = finitePos(raw.food) and raw.food or nil
+	local wood = finitePos(raw.wood) and raw.wood or nil
+	local stone = finitePos(raw.stone) and raw.stone or nil
+	if not score and not gold and not food and not wood and not stone then
 		return nil
 	end
 	local wKey = raw.warId and tostring(raw.warId) or nil
@@ -1668,6 +1811,9 @@ local function normalizeCreditEntry(raw, fallbackIdx)
 		aid = raw.aid,
 		score = score,
 		gold = gold,
+		food = food,
+		wood = wood,
+		stone = stone,
 		createdAt = createdAt,
 	}
 end
@@ -1784,7 +1930,10 @@ function Social.queueCredit(uid, credit, warId)
 	end
 	local score = finitePos(credit.score) and credit.score or nil
 	local gold = finitePos(credit.gold) and credit.gold or nil
-	if not score and not gold then
+	local food = finitePos(credit.food) and credit.food or nil
+	local wood = finitePos(credit.wood) and credit.wood or nil
+	local stone = finitePos(credit.stone) and credit.stone or nil
+	if not score and not gold and not food and not wood and not stone then
 		return false, nil
 	end
 	local wKey = warId and tostring(warId) or (credit.warId and tostring(credit.warId)) or nil
@@ -1802,6 +1951,9 @@ function Social.queueCredit(uid, credit, warId)
 		aid = credit.aid,
 		score = score,
 		gold = gold,
+		food = food,
+		wood = wood,
+		stone = stone,
 		createdAt = (type(credit.createdAt) == "number" and credit.createdAt == credit.createdAt) and credit.createdAt or now(),
 	}
 	if not Social.enabled then
@@ -2086,6 +2238,9 @@ local function paySnapshotMembers(aid, wKey, credit, members)
 			aid = aid,
 			score = credit.score,
 			gold = credit.gold,
+			food = credit.food,
+			wood = credit.wood,
+			stone = credit.stone,
 			createdAt = createdAt,
 		}
 		local okQ = Social.queueCredit(uid, payload, wKey)
@@ -2118,9 +2273,13 @@ function Social.payMembers(aid, credit, warId, opts)
 	end
 	local score = finitePos(credit.score) and credit.score or nil
 	local gold = finitePos(credit.gold) and credit.gold or nil
-	if not score and not gold then
+	local food = finitePos(credit.food) and credit.food or nil
+	local wood = finitePos(credit.wood) and credit.wood or nil
+	local stone = finitePos(credit.stone) and credit.stone or nil
+	if not score and not gold and not food and not wood and not stone then
 		return false, "invalid"
 	end
+	local creditCopy = { score = score, gold = gold, food = food, wood = wood, stone = stone }
 	local wKey = warId and tostring(warId) or ("pay:" .. generateGuid("pay"))
 	local fromJournal = type(opts) == "table" and opts.fromJournal == true
 	local fallbackMembers = (type(opts) == "table" and type(opts.members) == "table" and #opts.members > 0) and clone(opts.members) or nil
@@ -2143,14 +2302,14 @@ function Social.payMembers(aid, credit, warId, opts)
 					warId = wKey,
 					aid = aid,
 					members = snap,
-					credit = { score = score, gold = gold },
+					credit = clone(creditCopy),
 					queued = {},
 					createdAt = now(),
 				}
 				doc.warPayouts[wKey] = cur
 			else
 				cur.queued = type(cur.queued) == "table" and cur.queued or {}
-				cur.credit = type(cur.credit) == "table" and cur.credit or { score = score, gold = gold }
+				cur.credit = type(cur.credit) == "table" and cur.credit or clone(creditCopy)
 			end
 			payout = clone(cur)
 			return nil
@@ -2162,9 +2321,9 @@ function Social.payMembers(aid, credit, warId, opts)
 			if err == "Альянс не найден" then
 				-- Альянс уже удалён: если есть снимок участников, гарантированно выплачиваем им через pc_<uid>!
 				if fallbackMembers then
-					local okSnap, stSnap = paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+					local okSnap, stSnap = paySnapshotMembers(aid, wKey, clone(creditCopy), fallbackMembers)
 					if not okSnap and not fromJournal then
-						local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+						local singleIntent = buildSinglePayoutIntent(aid, clone(creditCopy), wKey, fallbackMembers)
 						savePayoutJournal(singleIntent)
 					end
 					return okSnap, stSnap
@@ -2173,7 +2332,7 @@ function Social.payMembers(aid, credit, warId, opts)
 			end
 			-- Не полагаемся только на память: сохраняем одиночное намерение выплаты в постоянный журнал war_payouts_index
 			if not fromJournal then
-				local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+				local singleIntent = buildSinglePayoutIntent(aid, clone(creditCopy), wKey, fallbackMembers)
 				savePayoutJournal(singleIntent)
 			end
 			queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
