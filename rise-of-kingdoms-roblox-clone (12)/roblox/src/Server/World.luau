@@ -186,23 +186,28 @@ function World.createFallbackGround(map)
 end
 
 function World.setup(map)
+	local t0 = os.clock()
 	print("[BOOT] World setup started")
 	World.ensureLobby()
 	local oldFallback = Workspace:FindFirstChild("FallbackGround")
 	if oldFallback then
 		oldFallback:Destroy()
 	end
+	local tLight = os.clock()
 	local okLight, lightErr = xpcall(setupLighting, debug.traceback)
 	if not okLight then
 		warn("[BOOT] ERROR in setupLighting: " .. tostring(lightErr))
+	else
+		print(string.format("[BOOT] setupLighting completed [%.3fs]", os.clock() - tLight))
 	end
 	-- Не включаем StreamingEnabled из кода: на уровне места оно задано в Blockdoms.rbxlx как false,
 	-- чтобы карта, стартовая площадка и города гарантированно были видны при запуске в Roblox Studio.
+	local tTerrain = os.clock()
 	local terrainOk, fillsOrErr = xpcall(function()
 		return buildTerrain(map)
 	end, debug.traceback)
 	if terrainOk then
-		print("[BOOT] Terrain generation completed (" .. map.n .. "×" .. map.n .. ", fills=" .. tostring(fillsOrErr) .. ")")
+		print(string.format("[BOOT] Terrain generation completed (%d×%d, fills=%s) [%.3fs]", map.n, map.n, tostring(fillsOrErr), os.clock() - tTerrain))
 	else
 		warn("[BOOT] ERROR in buildTerrain: " .. tostring(fillsOrErr))
 		local okFb, fbErr = xpcall(function()
@@ -214,6 +219,7 @@ function World.setup(map)
 			warn("[BOOT] ERROR in createFallbackGround: " .. tostring(fbErr))
 		end
 	end
+	local tTrees = os.clock()
 	local okTrees, treesErr = xpcall(function()
 		local oldDecor = Workspace:FindFirstChild("Decor")
 		if oldDecor then
@@ -223,10 +229,13 @@ function World.setup(map)
 	end, debug.traceback)
 	if not okTrees then
 		warn("[BOOT] ERROR in buildTrees: " .. tostring(treesErr))
+	else
+		print(string.format("[BOOT] buildTrees completed [%.3fs]", os.clock() - tTrees))
 	end
 	if terrainOk then
 		print("[Blockdoms] Карта построена: " .. map.n .. "×" .. map.n .. ", заливок ландшафта: " .. tostring(fillsOrErr))
 	end
+	print(string.format("[BOOT] World setup completed [%.3fs]", os.clock() - t0))
 	return terrainOk, (not terrainOk) and fillsOrErr or nil
 end
 

@@ -3425,14 +3425,14 @@ end
 
 function Social.init()
 	if not messaging then
-		return false
+		return false, "MessagingService unavailable"
 	end
-	local ok = pcall(function()
+	local ok, err = pcall(function()
 		messaging:SubscribeAsync(Config.DiploTopic or "BlockdomsDiplo", function(msg)
 			Social.onMessage(msg and msg.Data)
 		end)
 	end)
-	return ok
+	return ok, err
 end
 
 -- Повтор отложенных операций: снятие членства, удаление приглашений, очереди наград, незавершённые выплаты, индекс войн

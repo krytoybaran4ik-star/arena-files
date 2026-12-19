@@ -2,11 +2,16 @@
 	Blockdoms — точка входа сервера (ServerScriptService/Server/Main).
 	Порядок запуска: удалённые события → карта → мир → симуляция → команды → донаты → игроки → циклы.
 ]]
-local function bootError(stage, err)
-	warn("[BOOT] ERROR at " .. stage .. ": " .. tostring(err))
+local bootStart = os.clock()
+local function bootLog(msg)
+	print(string.format("%s [%.3fs]", msg, os.clock() - bootStart))
 end
 
-print("[BOOT] Server Main started")
+local function bootError(stage, err)
+	warn(string.format("[BOOT] ERROR at %s [%.3fs]: %s", stage, os.clock() - bootStart, tostring(err)))
+end
+
+bootLog("[BOOT] Server Main started")
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -22,7 +27,7 @@ local Snapshot = require(Modules:WaitForChild("Snapshot"))
 local Commands = require(Modules:WaitForChild("Commands"))
 local Monetization = require(Modules:WaitForChild("Monetization"))
 local Social = require(Modules:WaitForChild("Social"))
-print("[BOOT] Modules loaded")
+bootLog("[BOOT] Modules loaded")
 
 -- Безопасная стартовая площадка создаётся ДО генерации карты и инициализации сервисов,
 -- чтобы игрок никогда не оказывался над пустотой при раннем входе или сбое генерации.
@@ -48,9 +53,10 @@ for _, name in ipairs(Config.Remotes) do
 	end
 	R[name] = ev
 end
-print("[BOOT] Remotes created")
+bootLog("[BOOT] Remotes created")
 
 local seed = (os.time() % 1000000) + math.random(1, 999999)
+local tMap = os.clock()
 local okMap, mapOrErr = xpcall(function()
 	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
 end, debug.traceback)
@@ -59,7 +65,7 @@ if not okMap or not mapOrErr then
 	error("[BOOT] Map generation failed: " .. tostring(mapOrErr))
 end
 local map = mapOrErr
-print("[BOOT] Map generated")
+bootLog(string.format("[BOOT] Map generated (dt=%.3fs)", os.clock() - tMap))
 
 local okSess, sessErr = xpcall(function()
 	Session.init(map, R)
@@ -69,18 +75,16 @@ if not okSess then
 	bootError("Session.init", sessErr)
 	error("[BOOT] Session initialization failed: " .. tostring(sessErr))
 end
-print("[BOOT] Session initialized")
+bootLog("[BOOT] Session initialized")
 
-local okSocial, socialErr = xpcall(Social.init, debug.traceback)
-if not okSocial then
-	bootError("Social.init", socialErr)
-end
-
+local tWorld = os.clock()
 local okWorld, worldErr = World.setup(map)
 if not okWorld then
 	bootError("World.setup", worldErr)
 end
+bootLog(string.format("[BOOT] World.setup returned (ok=%s, dt=%.3fs)", tostring(okWorld), os.clock() - tWorld))
 
+local tMatch = os.clock()
 local okMatch, matchErr = xpcall(function()
 	Match.init(map, Random.new(seed))
 end, debug.traceback)
@@ -88,7 +92,7 @@ if not okMatch then
 	bootError("Match.init", matchErr)
 	error("[BOOT] Match initialization failed: " .. tostring(matchErr))
 end
-print("[BOOT] Match initialized")
+bootLog(string.format("[BOOT] Match initialized (dt=%.3fs)", os.clock() - tMatch))
 
 local okCmd, cmdErr = xpcall(function()
 	Commands.init(R)
@@ -251,5 +255,20 @@ game:BindToClose(function()
 	end
 end)
 
-print("[BOOT] Server ready")
+-- Инициализация межсерверной дипломатии (MessagingService) НЕ должна блокировать запуск мира:
+-- SubscribeAsync может надолго приостанавливаться или быть недоступен в Roblox Studio.
+bootLog("[BOOT] Social initialization scheduled")
+task.spawn(function()
+	bootLog("[BOOT] Social.init started")
+	local okCall, initOk, initErr = xpcall(Social.init, debug.traceback)
+	if not okCall then
+		warn(string.format("[BOOT] WARNING: Social.init failed: %s [%.3fs]", tostring(initOk), os.clock() - bootStart))
+	elseif initOk == false then
+		warn(string.format("[BOOT] WARNING: Social.init failed: %s [%.3fs]", tostring(initErr or "MessagingService unavailable"), os.clock() - bootStart))
+	else
+		bootLog("[BOOT] Social.init completed")
+	end
+end)
+
+bootLog("[BOOT] Server ready")
 print("[Blockdoms] Сервер запущен. Карта " .. Config.MapSize .. "×" .. Config.MapSize .. ", игроков до " .. Config.MaxPlayers)
