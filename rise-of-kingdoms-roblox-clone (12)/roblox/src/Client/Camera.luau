@@ -75,6 +75,12 @@ function Camera.groundAt(screenPos)
 end
 
 function Camera.step(dt)
+	if not cam then
+		cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+	end
 	local a = 1 - math.exp(-dt * 9)
 	st.focus = st.focus:Lerp(st.tfocus, a)
 	st.dist = st.dist + (st.tdist - st.dist) * a
@@ -86,7 +92,11 @@ function Camera.step(dt)
 end
 
 function Camera.init()
-	cam = workspace.CurrentCamera
+	cam = workspace.CurrentCamera or workspace:WaitForChild("Camera", 5)
+	if not cam then
+		warn("[BOOT] ERROR: workspace.CurrentCamera unavailable")
+		return
+	end
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.FieldOfView = 55
 end

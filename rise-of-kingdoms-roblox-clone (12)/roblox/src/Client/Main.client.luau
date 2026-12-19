@@ -3,6 +3,7 @@
 	Собирает интерфейс, принимает данные сервера, управляет камерой и выбором объектов.
 	Ввод: клавиатура и мышь (ПК), касания и жесты (телефон и планшет).
 ]]
+print("[BOOT] Client Main started")
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
@@ -20,6 +21,7 @@ local Panels = require(Ui:WaitForChild("Panels"))
 local Config = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
 local Sfx = require(Client:WaitForChild("Sfx"))
 local Remotes = RS:WaitForChild("Remotes")
+print("[BOOT] Client Remotes ready")
 
 -- Управление персонажем отключаем: игрок управляет камерой и интерфейсом
 pcall(function()
@@ -68,9 +70,14 @@ local function focusOwnCity()
 	end
 end
 
+local firstWorldLogged = false
 Remotes.World.OnClientEvent:Connect(function(w)
+	if not firstWorldLogged then
+		firstWorldLogged = true
+		print("[BOOT] Client received first World snapshot")
+	end
 	App.world = w
-	local ok, err = pcall(Visuals.applyWorld, w)
+	local ok, err = xpcall(Visuals.applyWorld, debug.traceback, w)
 	if not ok then
 		warn("[Blockdoms] мир: " .. tostring(err))
 	end
@@ -80,6 +87,12 @@ Remotes.World.OnClientEvent:Connect(function(w)
 		Camera.snap()
 	end
 	App.emit("world", w)
+end)
+
+task.delay(6, function()
+	if not firstWorldLogged then
+		warn("[BOOT] Client has not received Remotes.World after 6s — check Server Output for [BOOT] errors")
+	end
 end)
 
 Remotes.Me.OnClientEvent:Connect(function(me)
@@ -366,4 +379,5 @@ end
 applyQuality()
 App.on("quality", applyQuality)
 
+print("[BOOT] Client ready")
 print("[Blockdoms] Клиент готов")
