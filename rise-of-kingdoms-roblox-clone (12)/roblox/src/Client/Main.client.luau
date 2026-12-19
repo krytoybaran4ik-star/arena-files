@@ -320,27 +320,30 @@ end)
 ---------------------------------------------------------------- кадр
 
 RunService:BindToRenderStep("BlockdomsCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
-	local px, py = 0, 0
-	if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
-		py = py + 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
-		py = py - 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.D) or UIS:IsKeyDown(Enum.KeyCode.Right) then
-		px = px + 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.A) or UIS:IsKeyDown(Enum.KeyCode.Left) then
-		px = px - 1
-	end
-	if px ~= 0 or py ~= 0 then
-		Camera.pan(px * dt * 120, py * dt * 120)
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.Q) then
-		Camera.rotate(dt * 1.5)
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.E) then
-		Camera.rotate(-dt * 1.5)
+	local typing = UIS:GetFocusedTextBox() ~= nil
+	if not typing then
+		local px, py = 0, 0
+		if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
+			py = py + 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
+			py = py - 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.D) or UIS:IsKeyDown(Enum.KeyCode.Right) then
+			px = px + 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.A) or UIS:IsKeyDown(Enum.KeyCode.Left) then
+			px = px - 1
+		end
+		if px ~= 0 or py ~= 0 then
+			Camera.pan(px * dt * 120, py * dt * 120)
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.Q) then
+			Camera.rotate(dt * 1.5)
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.E) then
+			Camera.rotate(-dt * 1.5)
+		end
 	end
 	Camera.step(dt)
 	Visuals.step(dt)

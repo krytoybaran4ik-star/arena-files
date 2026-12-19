@@ -86,6 +86,8 @@ local selKey = nil
 local ring = nil
 local fxCount = 0
 local clock = 0
+local rebuilding = false
+local rebuildGen = 0
 
 local flags, lights, hammers, lifts = {}, {}, {}, {}
 local projectiles, debrisBits, ramHits = {}, {}, {}
@@ -317,12 +319,6 @@ local function clearItem(it)
 	it.model:ClearAllChildren()
 	it.swingers = nil
 	it.banner = nil
-end
-
--- Проверка для крупных декоративных блоков (зубцы стен, ворота): есть ли место под деталь
-local function roomFor(it, extra)
-	local _ = extra
-	return PB.canDecor(ledger, it)
 end
 
 ---------------------------------------------------------------- ЗДАНИЯ
@@ -569,16 +565,17 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 			{ CFrame.new(cx - R, h / 2 + 0.2, cz + along), Vector3.new(1.8, h, len), false },
 		}
 		for _, sd in ipairs(sides) do
-			if roomFor(it, 2 + math.floor(len / 2.6)) then
-				part(m, sd[2], sd[1], col, mat)
+			-- несущая стена (core) рисуется всегда, в том числе в режиме low; зубцы — декор по бюджету
+			part(m, sd[2], sd[1], col, mat)
+			if budgetLeft() then
 				battlement(m, sd[1].Position.X, h + 0.6, sd[1].Position.Z, sd[2].X, sd[2].Z, col, sd[3])
 			end
 		end
 	end
-	-- воротная башня по центру южной стены
-	if roomFor(it, 6) then
-		part(m, Vector3.new(6.5, h + 2.4, 3.0), CFrame.new(cx, (h + 2.4) / 2, cz + R), col, mat)
-		part(m, Vector3.new(3.0, h * 0.7, 0.4), CFrame.new(cx, h * 0.35, cz + R + 1.3), WOOD_D, Enum.Material.Wood)
+	-- воротная башня по центру южной стены (корпус и ворота — core; зубцы и факелы — декор)
+	part(m, Vector3.new(6.5, h + 2.4, 3.0), CFrame.new(cx, (h + 2.4) / 2, cz + R), col, mat)
+	part(m, Vector3.new(3.0, h * 0.7, 0.4), CFrame.new(cx, h * 0.35, cz + R + 1.3), WOOD_D, Enum.Material.Wood)
+	if budgetLeft() then
 		battlement(m, cx, h + 3.0, cz + R, 6.5, 3.0, col, true)
 		torch(m, cx - 2.4, h, cz + R + 1.6, cx)
 		torch(m, cx + 2.4, h, cz + R + 1.6, cz)
@@ -1004,17 +1001,8 @@ local function setLabel(it, text)
 	it.tl.Parent.Enabled = App.settings.labels
 end
 
-function Visuals.applyWorld(w)
+local function applyWorldInternal(w)
 	lastWorld = w
-	local wantMode = App.settings.quality or "high"
-	if wantMode ~= activeMode then
-		activeMode = wantMode
-		local wCap, pCap, opts = limitsFor(wantMode)
-		PB.configure(ledger, wCap, pCap, opts)
-		for _, it in pairs(items) do
-			it.sig = nil
-		end
-	end
 	seen = {}
 	-- сколько объектов будет в мире: под их минимальные силуэты держится резерв бюджета
 	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}))
@@ -1127,6 +1115,19 @@ function Visuals.applyWorld(w)
 		end
 	end
 	curItem = nil
+end
+
+function Visuals.applyWorld(w)
+	if rebuilding then
+		return
+	end
+	local wantMode = App.settings.quality or "high"
+	if wantMode ~= activeMode then
+		lastWorld = w
+		Visuals.setQuality(wantMode)
+		return
+	end
+	applyWorldInternal(w)
 end
 
 function Visuals.applyMoves(list)
@@ -1286,7 +1287,8 @@ function Visuals.step(dt)
 		else
 			local p = pr.a:Lerp(pr.b, pr.t)
 			local y = math.sin(pr.t * math.pi) * pr.arc
-			local dir = (pr.b - pr.a).Unit
+			local diff = pr.b - pr.a
+			local dir = diff.Magnitude > 1e-4 and diff.Unit or Vector3.new(0, 0, -1)
 			pr.part.CFrame = CFrame.lookAt(p + Vector3.new(0, y, 0), p + Vector3.new(0, y, 0) + dir)
 		end
 	end
@@ -1365,8 +1367,11 @@ local function floatText(x, y, z, text, color, size)
 	if not PB.fxAcquire(ledger) then
 		return
 	end
+	local gen = rebuildGen
 	task.delay(1.2, function()
-		PB.fxRelease(ledger)
+		if gen == rebuildGen then
+			PB.fxRelease(ledger)
+		end
 	end)
 	local anchor = anchorAt(x, y, z)
 	local bb = Instance.new("BillboardGui")
@@ -1394,8 +1399,11 @@ local function boom(e)
 	if not PB.fxAcquire(ledger) then
 		return
 	end
+	local gen = rebuildGen
 	task.delay(0.7, function()
-		PB.fxRelease(ledger)
+		if gen == rebuildGen then
+			PB.fxRelease(ledger)
+		end
 	end)
 	local p = Instance.new("Part")
 	p.Shape = Enum.PartType.Ball
@@ -1421,8 +1429,11 @@ function Visuals.fx(list)
 			return
 		end
 		fxCount = fxCount + 1
+		local gen = rebuildGen
 		task.delay(1.2, function()
-			fxCount = fxCount - 1
+			if gen == rebuildGen then
+				fxCount = math.max(0, fxCount - 1)
+			end
 		end)
 		if e.k == "arrow" and shots < 8 then
 			shots = shots + 1
@@ -1450,28 +1461,93 @@ end
 
 Visuals.floatText = floatText
 
--- Смена режима качества ("low" | "medium" | "high"): обновляет лимиты и перестраивает мир
-function Visuals.setQuality(mode)
-	if mode ~= "low" and mode ~= "medium" and mode ~= "high" then
-		mode = "high"
+-- Освобождает все модели, якоря, кольца выделения, активные эффекты и списки анимаций
+local function releaseAllVisuals()
+	if ring then
+		ring:Destroy()
+		ring = nil
+		PB.anchorRelease(ledger, ringOwner)
 	end
+	local keys = {}
+	for k in pairs(items) do
+		keys[#keys + 1] = k
+	end
+	for i = 1, #keys do
+		removeItem(keys[i])
+	end
+	for i = #projectiles, 1, -1 do
+		local pr = projectiles[i]
+		if pr.part then
+			pr.part:Destroy()
+		end
+		PB.fxRelease(ledger)
+		projectiles[i] = nil
+	end
+	for i = #debrisBits, 1, -1 do
+		local d = debrisBits[i]
+		if d.part then
+			d.part:Destroy()
+		end
+		PB.fxRelease(ledger)
+		debrisBits[i] = nil
+	end
+	flags, lights, hammers, lifts, ramHits = {}, {}, {}, {}, {}
+	rebuildGen = rebuildGen + 1
+	anonOwner.parts = 0
+	curItem = nil
+	fxCount = 0
+	ledger.fx = 0
+end
+
+local function configureMode(mode)
 	App.settings.quality = mode
 	activeMode = mode
 	local wCap, pCap, opts = limitsFor(mode)
 	PB.configure(ledger, wCap, pCap, opts)
-	for _, it in pairs(items) do
-		it.sig = nil
-		if ledger.anchors > ledger.anchorCap and it.anchor then
-			PB.anchorRelease(ledger, it)
-			it.anchor:Destroy()
-			it.anchor = nil
-			it.tl = nil
+end
+
+-- Смена режима качества ("low" | "medium" | "high"):
+-- безопасная двухфазная пересборка:
+--   1) приостановка обновлений, сохранение состояния, полное освобождение старых моделей/якорей/счётчиков;
+--   2) настройка новых лимитов PartBudget, пересборка мира в pcall и восстановление выделения (с откатом при сбое).
+function Visuals.setQuality(mode)
+	if mode ~= "low" and mode ~= "medium" and mode ~= "high" then
+		mode = "high"
+	end
+	if rebuilding then
+		return false
+	end
+	rebuilding = true
+	local prevMode = activeMode
+	local prevSel = selKey
+	local w = lastWorld or App.world
+
+	-- Фаза 1: полное освобождение перед изменением лимитов PartBudget
+	releaseAllVisuals()
+
+	-- Фаза 2: применение новых лимитов и пересборка в pcall
+	configureMode(mode)
+	local ok, err = true, nil
+	if w then
+		ok, err = pcall(applyWorldInternal, w)
+	end
+	if not ok then
+		warn("[Blockdoms] ошибка смены качества на '" .. tostring(mode) .. "', откат на '" .. tostring(prevMode) .. "': " .. tostring(err))
+		releaseAllVisuals()
+		configureMode(prevMode)
+		if w then
+			pcall(applyWorldInternal, w)
 		end
 	end
-	local w = lastWorld or App.world
-	if w then
-		Visuals.applyWorld(w)
+
+	-- Восстановление выделения (только если объект снова существует)
+	if prevSel and items[prevSel] then
+		Visuals.select(prevSel)
+	else
+		selKey = nil
 	end
+	rebuilding = false
+	return ok, err
 end
 
 App.on("quality", function()
@@ -1488,6 +1564,19 @@ function Visuals.itemModel(key)
 	return it and it.model or nil
 end
 
+function Visuals.activeQuality()
+	return activeMode
+end
+
+function Visuals.itemPartCount(key)
+	local it = items[key]
+	return it and (it.parts or 0) or 0
+end
+
+function Visuals.isRebuilding()
+	return rebuilding
+end
+
 -- Сводка бюджета деталей (для диагностики и тестов)
 function Visuals.budget()
 	local st = PB.stats(ledger)
@@ -1495,6 +1584,7 @@ function Visuals.budget()
 	st.audit = ok
 	st.anon = anonOwner.parts or 0
 	st.quality = App.settings.quality or "high"
+	st.activeQuality = activeMode
 	return st
 end
 
