@@ -32,9 +32,9 @@ root.Parent = Workspace
 
 -- Профиль качества графики: low (слабые), medium (стандартные), high (мощные устройства)
 local DEFAULT_PRESETS = {
-	low = { world = 3600, perModel = 190, decorShare = 0.0, fx = 30, anchors = 120, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
-	medium = { world = 6800, perModel = 320, decorShare = 0.68, fx = 70, anchors = 160, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
-	high = { world = 11000, perModel = 440, decorShare = 0.80, fx = 120, anchors = 200, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
+	low = { world = 5400, perModel = 210, decorShare = 0.0, fx = 30, anchors = 180, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
+	medium = { world = 10500, perModel = 320, decorShare = 0.68, fx = 70, anchors = 260, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
+	high = { world = 18000, perModel = 460, decorShare = 0.80, fx = 120, anchors = 340, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
 }
 
 local function presetFor(mode)
@@ -625,12 +625,16 @@ local function citySig(c)
 	return table.concat(parts, "|")
 end
 
--- Стройплощадка: леса и фундамент вместо здания, пока оно строится (уровень 0)
+-- Стройплощадка: леса, перекрестные распорки и фундамент вместо здания, пока оно строится (уровень 0)
 local function buildSite(m, x, z)
 	part(m, Vector3.new(4.2, 0.5, 4.2), CFrame.new(x, 0.5, z), SAND, Enum.Material.Sand)
 	part(m, Vector3.new(3.0, 0.9, 3.0), CFrame.new(x, 0.95, z), STONE, Enum.Material.Concrete)
 	for _, o in ipairs({ { -1.8, -1.8 }, { 1.8, -1.8 }, { -1.8, 1.8 }, { 1.8, 1.8 } }) do
 		part(m, Vector3.new(0.3, 4.4, 0.3), CFrame.new(x + o[1], 2.6, z + o[2]), WOOD, Enum.Material.Wood)
+	end
+	if not lowDetail() then
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z - 1.8) * CFrame.Angles(0, 0, 0.48), WOOD_D, Enum.Material.Wood)
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z + 1.8) * CFrame.Angles(0, 0, -0.48), WOOD_D, Enum.Material.Wood)
 	end
 end
 
@@ -671,6 +675,17 @@ local function buildCity(it, c)
 		end
 	end
 	buildWalls(m, c.x, c.z, c.wall, c.tower, it)
+	-- Визуальное состояние повреждений: проломы и завалы у стен/ратуши при осаде
+	if c.wallMax and c.wallMax > 0 and c.wallHp < c.wallMax * 0.55 then
+		part(m, Vector3.new(3.6, 1.1, 2.2), CFrame.new(c.x + 12, 0.55, c.z + 25), Color3.fromRGB(96, 90, 84), Enum.Material.Slate)
+		part(m, Vector3.new(2.2, 0.9, 2.0), CFrame.new(c.x - 14, 0.45, c.z - 25), Color3.fromRGB(108, 102, 94), Enum.Material.Slate)
+		if curPreset().lights ~= false then
+			part(m, Vector3.new(1.0, 0.9, 1.0), CFrame.new(c.x + 12, 1.35, c.z + 25), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+	if c.hallMax and c.hallMax > 0 and c.hallHp < c.hallMax * 0.65 then
+		part(m, Vector3.new(2.4, 0.8, 2.4), CFrame.new(c.x - 4.8, 0.8, c.z + 4.8), Color3.fromRGB(64, 58, 56), Enum.Material.Slate)
+	end
 	flag(m, c.x + 5.5, 1, c.z - 5.5, rgb(team), 0.5)
 	return changed
 end
@@ -967,8 +982,40 @@ local function siegeTower(m, x, z, tc)
 end
 
 -- Отряд: смесь фигурок по составу, максимум UNITS_MAX фигурок (меньше в «низкой» графике)
+-- Уникальная фигурка командира во главе отряда (плащ, наплечники, гребень, оружие по специализации)
+local function unitCommander(m, x, z, tc, cmdId, sw)
+	local g = Instance.new("Model")
+	g.Parent = m
+	local GOLD_TRIM = Color3.fromRGB(238, 196, 68)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x - 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x + 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(1.2, 1.35, 0.78), CFrame.new(x, 1.62, z), tc, Enum.Material.Metal)
+	part(g, Vector3.new(1.45, 0.36, 0.84), CFrame.new(x, 2.22, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(1.15, 1.6, 0.16), CFrame.new(x, 1.55, z - 0.48), tc, Enum.Material.Fabric)
+	part(g, Vector3.new(0.88, 0.88, 0.88), CFrame.new(x, 2.75, z), SKIN)
+	part(g, Vector3.new(1.0, 0.48, 1.0), CFrame.new(x, 3.12, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(0.22, 0.68, 0.56), CFrame.new(x, 3.55, z), Color3.fromRGB(210, 56, 52), Enum.Material.Fabric)
+	local wep = nil
+	if cmdId == "elara" then
+		wep = part(g, Vector3.new(0.16, 2.4, 0.16), CFrame.new(x + 0.95, 2.0, z + 0.22), GOLD_TRIM, Enum.Material.Metal)
+	elseif cmdId == "grom" then
+		wep = part(g, Vector3.new(0.2, 2.4, 0.2), CFrame.new(x + 1.0, 2.1, z), WOOD_D, Enum.Material.Wood)
+		part(g, Vector3.new(0.85, 0.72, 0.18), CFrame.new(x + 1.0, 3.0, z + 0.18), IRON, Enum.Material.Metal)
+	elseif cmdId == "aurel" then
+		wep = part(g, Vector3.new(0.16, 3.4, 0.16), CFrame.new(x + 0.95, 2.4, z), GOLD_TRIM, Enum.Material.Metal)
+		part(g, Vector3.new(1.2, 0.8, 0.12), CFrame.new(x + 1.5, 3.7, z), tc, Enum.Material.Fabric)
+	else
+		wep = part(g, Vector3.new(0.18, 2.1, 0.18), CFrame.new(x + 1.02, 2.2, z), IRON, Enum.Material.Metal)
+		part(g, Vector3.new(1.05, 1.45, 0.18), CFrame.new(x - 0.88, 1.7, z + 0.12), GOLD_TRIM, Enum.Material.Metal)
+	end
+	if sw and wep then
+		sw[#sw + 1] = { w = wep, base = wep.CFrame, ph = 0.25, kind = "inf" }
+	end
+	return g
+end
+
 local UNITS_MAX = 8
-local function buildArmy(it, tr, team, raid, kind)
+local function buildArmy(it, tr, team, raid, kind, cmdId)
 	local m = it.model
 	clearItem(it)
 	local total = tr.inf + tr.arc + tr.cav + tr.siege
@@ -987,6 +1034,9 @@ local function buildArmy(it, tr, team, raid, kind)
 		kinds[#kinds + 1] = "inf"
 	end
 	local sw = {}
+	if cmdId and cmdId ~= "" and not raid and not lowDetail() then
+		unitCommander(m, 0, 2.8, bodyCol, cmdId, sw)
+	end
 	local builders = { inf = unitInf, arc = unitArc, cav = unitCav, siege = unitSiege }
 	local col, row = 0, 0
 	local siegeUsed = false
@@ -1018,8 +1068,8 @@ local function buildArmy(it, tr, team, raid, kind)
 	it.mode = it.mode or "out"
 end
 
-local function armySig(tr, team, raid, kind)
-	return string.format("%d/%d/%d/%d/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind))
+local function armySig(tr, team, raid, kind, cmdId)
+	return string.format("%d/%d/%d/%d/%s/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind), tostring(cmdId or ""))
 end
 
 local function setLabel(it, text)
@@ -1120,10 +1170,10 @@ local function applyWorldInternal(w)
 		local key = "march:" .. m.id
 		local it = getItem(key, "march", m.x, m.z, 6)
 		local team = rgb(Config.Palette[m.color] or Config.Palette[1])
-		local sig = armySig(m.tr, m.color, false, m.kind)
+		local sig = armySig(m.tr, m.color, false, m.kind, m.cmd)
 		if it.sig ~= sig then
 			it.sig = sig
-			buildArmy(it, m.tr, team, false, m.kind)
+			buildArmy(it, m.tr, team, false, m.kind, m.cmd)
 		end
 		it.mode = m.st
 		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор", back = "Возвращается", wait = "Ждёт" })[m.st] or ""

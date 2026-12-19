@@ -377,20 +377,20 @@ Config.AllyWarWinScore = 500 -- награда участникам победи
 Config.AllyWarWinGold = 550 -- награда участникам победившего альянса (золото, сбалансировано против инфляции)
 Config.AllyWarLoseScore = 150 -- утешительные очки участникам проигравшего альянса
 
-Config.WorldPartBudget = 11000 -- жёсткий предел деталей геометрии на весь мир (режим HIGH)
-Config.PartsPerModel = 440 -- предел деталей на один объект; декор до 80% (352): город макс. уровня занимает ~348
+Config.WorldPartBudget = 18000 -- жёсткий предел деталей геометрии на весь мир на 30 игроков (режим HIGH)
+Config.PartsPerModel = 460 -- предел деталей на один объект; декор до 80%: город макс. уровня ~355
 Config.PartFloor = 12 -- минимальный силуэт каждого объекта мира при нехватке бюджета
 Config.FxBudget = 120 -- одновременных временных эффектов боя (стрелы, обломки, вспышки, надписи)
-Config.AnchorBudget = 200 -- отдельный жёсткий бюджет невидимых опорных деталей (подписи и кольцо выбора)
+Config.AnchorBudget = 340 -- отдельный жёсткий бюджет невидимых опорных деталей (30 городов + лагеря + жилы + походы)
 
--- Три режима качества графики: слабые (low), стандартные (medium) и мощные (high) устройства
+-- Три режима качества графики: слабые (low), стандартные (medium) и мощные (high) устройства (калибровано на 30 игроков)
 Config.QualityPresets = {
 	low = {
-		world = 3600,
-		perModel = 190,
+		world = 5400,
+		perModel = 210,
 		decorShare = 0.0,
 		fx = 30,
-		anchors = 120,
+		anchors = 180,
 		units = 4,
 		coneSteps = 1,
 		shadows = false,
@@ -403,11 +403,11 @@ Config.QualityPresets = {
 		streamTarget = 1024,
 	},
 	medium = {
-		world = 6800,
+		world = 10500,
 		perModel = 320,
 		decorShare = 0.68,
 		fx = 70,
-		anchors = 160,
+		anchors = 260,
 		units = 6,
 		coneSteps = 2,
 		shadows = true,
@@ -420,11 +420,11 @@ Config.QualityPresets = {
 		streamTarget = 1536,
 	},
 	high = {
-		world = 11000,
-		perModel = 440,
+		world = 18000,
+		perModel = 460,
 		decorShare = 0.80,
 		fx = 120,
-		anchors = 200,
+		anchors = 340,
 		units = 8,
 		coneSteps = 3,
 		shadows = true,
