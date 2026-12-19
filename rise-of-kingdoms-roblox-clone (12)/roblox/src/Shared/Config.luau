@@ -74,13 +74,13 @@ Config.Palette = {
 	{ 230, 200, 50 },
 }
 
--- Войска
+-- Войска (каждый ресурс играет свою роль: еда+дерево база, камень — осада и тяжёлая кавалерия, золото — элита)
 Config.TroopOrder = { "inf", "arc", "cav", "siege" }
 Config.Troops = {
-	inf = { name = "Пехота", short = "П", hp = 100, atk = 9, cost = { food = 2, wood = 1 }, time = 0.2, color = { 190, 200, 215 } },
-	arc = { name = "Лучники", short = "Л", hp = 60, atk = 12, cost = { wood = 3, food = 1 }, time = 0.2, color = { 120, 190, 90 } },
-	cav = { name = "Кавалерия", short = "К", hp = 85, atk = 11, cost = { food = 3, gold = 2 }, time = 0.3, color = { 160, 110, 70 } },
-	siege = { name = "Осадные", short = "О", hp = 140, atk = 16, cost = { wood = 5, stone = 4 }, time = 0.6, color = { 70, 70, 80 } },
+	inf = { name = "Пехота", short = "П", hp = 100, atk = 9, cost = { food = 3, wood = 1 }, time = 0.35, color = { 190, 200, 215 } },
+	arc = { name = "Лучники", short = "Л", hp = 60, atk = 12, cost = { wood = 4, food = 1 }, time = 0.4, color = { 120, 190, 90 } },
+	cav = { name = "Кавалерия", short = "К", hp = 88, atk = 11.5, cost = { food = 4, stone = 1, gold = 3 }, time = 0.55, color = { 160, 110, 70 } },
+	siege = { name = "Осадные", short = "О", hp = 145, atk = 17, cost = { wood = 6, stone = 5, gold = 2 }, time = 0.9, color = { 70, 70, 80 } },
 }
 
 -- Множители урона: строка — атакующий тип, столбец — защитник
@@ -116,19 +116,19 @@ Config.Categories = {
 	{ id = "def", name = "Оборона" },
 }
 Config.Buildings = {
-	hall = { name = "Ратуша", cat = "city", req = 0, base = { food = 200, wood = 200, stone = 120, gold = 80 }, time = 10, color = { 235, 235, 235 }, roof = { 47, 111, 237 }, desc = "Сердце города: от уровня зависят армия, склад и прочность." },
-	academy = { name = "Академия", cat = "city", req = 2, base = { wood = 170, stone = 130, gold = 70 }, time = 8, color = { 230, 220, 200 }, roof = { 47, 90, 180 }, desc = "+3% к атаке войск за каждый уровень." },
-	hospital = { name = "Госпиталь", cat = "city", req = 2, base = { wood = 130, stone = 90 }, time = 6, color = { 245, 245, 245 }, roof = { 229, 115, 115 }, desc = "Лечит раненых после боёв." },
-	farm = { name = "Ферма", cat = "econ", req = 1, base = { wood = 50, food = 25 }, time = 4, res = "food", rate = 12, color = { 240, 210, 90 }, roof = { 180, 60, 50 }, desc = "Производит еду." },
-	lumber = { name = "Лесопилка", cat = "econ", req = 1, base = { food = 35, wood = 50 }, time = 4, res = "wood", rate = 12, color = { 160, 110, 60 }, roof = { 90, 60, 35 }, desc = "Производит дерево." },
-	quarry = { name = "Каменоломня", cat = "econ", req = 1, base = { wood = 80, food = 35 }, time = 5, res = "stone", rate = 7.5, color = { 200, 205, 212 }, roof = { 120, 125, 135 }, desc = "Производит камень." },
-	mine = { name = "Золотая шахта", cat = "econ", req = 1, base = { wood = 110, stone = 55 }, time = 6, res = "gold", rate = 6, color = { 110, 100, 90 }, roof = { 255, 205, 60 }, desc = "Производит золото." },
-	barracks = { name = "Казарма", cat = "mil", req = 1, base = { food = 90, wood = 90 }, time = 6, trains = "inf", color = { 200, 70, 60 }, roof = { 120, 30, 30 }, desc = "Обучает пехоту." },
-	archery = { name = "Стрельбище", cat = "mil", req = 1, base = { wood = 120, food = 50 }, time = 6, trains = "arc", color = { 90, 170, 80 }, roof = { 50, 110, 50 }, desc = "Обучает лучников." },
-	stable = { name = "Конюшня", cat = "mil", req = 2, base = { food = 160, wood = 100, gold = 50 }, time = 8, trains = "cav", color = { 120, 85, 55 }, roof = { 70, 50, 30 }, desc = "Обучает кавалерию." },
-	siege = { name = "Осадная мастерская", cat = "mil", req = 3, base = { wood = 260, stone = 200, gold = 100 }, time = 10, trains = "siege", color = { 90, 90, 100 }, roof = { 50, 50, 60 }, desc = "Создаёт катапульты для штурма стен." },
-	wall = { name = "Стена", cat = "def", req = 1, base = { wood = 160, stone = 120 }, time = 8, special = true, color = { 150, 110, 70 }, roof = { 150, 110, 70 }, desc = "Защищает город от налётов." },
-	tower = { name = "Башня", cat = "def", req = 2, base = { wood = 130, stone = 100, gold = 45 }, time = 8, special = true, color = { 120, 120, 130 }, roof = { 47, 111, 237 }, desc = "Обстреливает налётчиков у стен." },
+	hall = { name = "Ратуша", cat = "city", req = 0, base = { food = 240, wood = 240, stone = 150, gold = 100 }, time = 10, color = { 235, 235, 235 }, roof = { 47, 111, 237 }, desc = "Сердце города: от уровня зависят армия, склад и прочность." },
+	academy = { name = "Академия", cat = "city", req = 2, base = { wood = 180, stone = 140, gold = 80 }, time = 8, color = { 230, 220, 200 }, roof = { 47, 90, 180 }, desc = "+3% к атаке войск и +2.5% к производству ресурсов за уровень." },
+	hospital = { name = "Госпиталь", cat = "city", req = 2, base = { wood = 140, stone = 100, food = 80 }, time = 6, color = { 245, 245, 245 }, roof = { 229, 115, 115 }, desc = "Лечит раненых после боёв." },
+	farm = { name = "Ферма", cat = "econ", req = 1, base = { wood = 60, food = 30 }, time = 4, res = "food", rate = 4.5, color = { 240, 210, 90 }, roof = { 180, 60, 50 }, desc = "Производит еду для армии и развития." },
+	lumber = { name = "Лесопилка", cat = "econ", req = 1, base = { food = 55, wood = 40 }, time = 4, res = "wood", rate = 4.2, color = { 160, 110, 60 }, roof = { 90, 60, 35 }, desc = "Производит дерево для строек, лучников и осады." },
+	quarry = { name = "Каменоломня", cat = "econ", req = 1, base = { wood = 95, food = 60 }, time = 5, res = "stone", rate = 3.0, color = { 200, 205, 212 }, roof = { 120, 125, 135 }, desc = "Производит камень для стен, башен, шахт и осадных машин." },
+	mine = { name = "Золотая шахта", cat = "econ", req = 1, base = { wood = 120, stone = 85, food = 50 }, time = 6, res = "gold", rate = 2.0, color = { 110, 100, 90 }, roof = { 255, 205, 60 }, desc = "Добывает золото для кавалерии, науки и высоких уровней." },
+	barracks = { name = "Казарма", cat = "mil", req = 1, base = { food = 90, wood = 90 }, time = 6, trains = "inf", color = { 200, 70, 60 }, roof = { 120, 30, 30 }, desc = "Обучает пехоту (сильна против кавалерии)." },
+	archery = { name = "Стрельбище", cat = "mil", req = 1, base = { wood = 130, food = 60 }, time = 6, trains = "arc", color = { 90, 170, 80 }, roof = { 50, 110, 50 }, desc = "Обучает лучников (сильны против пехоты)." },
+	stable = { name = "Конюшня", cat = "mil", req = 2, base = { food = 170, wood = 120, stone = 60, gold = 70 }, time = 8, trains = "cav", color = { 120, 85, 55 }, roof = { 70, 50, 30 }, desc = "Обучает кавалерию (сильна против лучников и осады)." },
+	siege = { name = "Осадная мастерская", cat = "mil", req = 3, base = { wood = 260, stone = 220, gold = 120 }, time = 10, trains = "siege", color = { 90, 90, 100 }, roof = { 50, 50, 60 }, desc = "Создаёт катапульты и осадные орудия для штурма стен." },
+	wall = { name = "Стена", cat = "def", req = 1, base = { wood = 150, stone = 150 }, time = 8, special = true, color = { 150, 110, 70 }, roof = { 150, 110, 70 }, desc = "Защищает город от налётов и осад." },
+	tower = { name = "Башня", cat = "def", req = 2, base = { wood = 130, stone = 120, gold = 55 }, time = 8, special = true, color = { 120, 120, 130 }, roof = { 47, 111, 237 }, desc = "Обстреливает налётчиков и армии у стен." },
 }
 Config.BuildOrder = { "hall", "farm", "lumber", "quarry", "mine", "barracks", "archery", "stable", "siege", "academy", "hospital", "wall", "tower" }
 
@@ -136,7 +136,7 @@ Config.Builders = { base = 2 }
 Config.QueueMax = 6
 
 -- Донаты. id = 0 — товар не настроен (покупка заблокирована с подсказкой).
-Config.Vip = { id = 0, name = "VIP", mul = 1.25, builders = 1, slots = 1, storage = 1.2 }
+Config.Vip = { id = 0, name = "VIP", mul = 1.2, builders = 1, slots = 1, storage = 1.2 }
 Config.Products = {
 	{ key = "gold_bag", id = 0, name = "Мешок золота", desc = "+800 золота", grant = { res = { gold = 800 } } },
 	{ key = "res_chest", id = 0, name = "Сундук ресурсов", desc = "Еда и дерево +3000, камень +1800, золото +600", grant = { res = { food = 3000, wood = 3000, stone = 1800, gold = 600 } } },
@@ -210,7 +210,7 @@ Config.TutorialReward = { gold = 100, food = 200, wood = 200 }
 
 function Config.buildCost(t, lv)
 	local out = {}
-	local m = 1.3 ^ (lv - 1)
+	local m = 1.42 ^ (lv - 1)
 	for k, v in pairs(Config.Buildings[t].base) do
 		out[k] = math.floor(v * m + 0.5)
 	end
@@ -218,7 +218,7 @@ function Config.buildCost(t, lv)
 end
 
 function Config.buildTime(t, lv)
-	return math.floor(Config.Buildings[t].time * 1.2 ^ (lv - 1) * 10 + 0.5) / 10
+	return math.floor(Config.Buildings[t].time * 1.38 ^ (lv - 1) * 10 + 0.5) / 10
 end
 
 function Config.rate(t, lv)
@@ -226,7 +226,7 @@ function Config.rate(t, lv)
 	if not b.res or lv <= 0 then
 		return 0
 	end
-	return b.rate * 1.2 ^ (lv - 1)
+	return b.rate * 1.28 ^ (lv - 1)
 end
 
 function Config.maxLevel(t, hall)
@@ -258,7 +258,7 @@ function Config.slotsFor(hall)
 end
 
 function Config.resCap(hall)
-	return math.floor(1500 * 2.2 ^ (hall - 1))
+	return math.floor(2400 * 1.9 ^ (hall - 1))
 end
 
 function Config.hallHp(lv)
@@ -310,7 +310,7 @@ function Config.campWall(lv)
 end
 
 function Config.campLoot(lv)
-	return math.floor(300 * 1.4 ^ (lv - 1))
+	return math.floor(260 * 1.38 ^ (lv - 1))
 end
 
 function Config.fortTroops(wl, n)
@@ -333,9 +333,9 @@ function Config.raidInterval(wl)
 	return math.max(45, 130 - 7 * wl)
 end
 
-local NODE_FACTOR = { food = 1, wood = 1, stone = 0.7, gold = 0.45 }
+local NODE_FACTOR = { food = 1, wood = 1, stone = 0.8, gold = 0.55 }
 function Config.nodeAmount(t, wl)
-	return math.floor(900 * NODE_FACTOR[t] * (1 + 0.1 * wl))
+	return math.floor(1100 * NODE_FACTOR[t] * (1 + 0.14 * wl))
 end
 
 -- 6.0–6.2: альянсовые войны, межсерверный каталог, приглашения, территории, бюджет графики
@@ -352,7 +352,7 @@ Config.AllyWarRateMax = 2 -- максимум объявлений войн од
 Config.AllyPtsWin = 3 -- очки альянса за взятый город
 Config.AllyPtsDef = 1 -- очки альянса за отбитый штурм
 Config.AllyWarWinScore = 500 -- награда участникам победившего альянса (очки)
-Config.AllyWarWinGold = 800 -- награда участникам победившего альянса (золото)
+Config.AllyWarWinGold = 550 -- награда участникам победившего альянса (золото, сбалансировано против инфляции)
 Config.AllyWarLoseScore = 150 -- утешительные очки участникам проигравшего альянса
 
 Config.WorldPartBudget = 11000 -- жёсткий предел деталей геометрии на весь мир (режим HIGH)
