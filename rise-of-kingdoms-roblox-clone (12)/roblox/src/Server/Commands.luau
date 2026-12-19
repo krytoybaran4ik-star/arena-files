@@ -15,6 +15,33 @@ local Store = require(script.Parent:WaitForChild("Store"))
 
 local Commands = {}
 local rate = {}
+local lookupCache = {} -- "u:<uid>" / "n:<lower>" -> { val, t }
+local lookupRate = {} -- uid -> lastApiCallClock
+local LOOKUP_TTL = 120
+local LOOKUP_COOLDOWN = 1.5
+
+local function finiteInt(v)
+	local n = tonumber(v)
+	if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge then
+		return nil
+	end
+	return math.floor(n)
+end
+
+local function allowLookup(uid)
+	local now = os.clock()
+	local prev = lookupRate[uid]
+	if prev and (now - prev) < LOOKUP_COOLDOWN then
+		return false
+	end
+	lookupRate[uid] = now
+	return true
+end
+
+function Commands.onLeave(uid)
+	rate[uid] = nil
+	lookupRate[uid] = nil
+end
 
 local function allowed(uid)
 	local now = os.clock()
@@ -66,20 +93,24 @@ handlers.train = function(p, _, t, troop, n)
 	if not isStr(t) or not isStr(troop) or not Config.Troops[troop] then
 		return "Неверный приказ обучения"
 	end
-	n = math.floor(tonumber(n) or 0)
-	local b, why = City.train(p, t, troop, n)
+	local count = finiteInt(n)
+	if not count then
+		return "Укажите от 1 до 500 бойцов"
+	end
+	local b, why = City.train(p, t, troop, count)
 	if not b then
 		return why
 	end
 	-- задание «обучите войска» засчитывается по готовым бойцам (Progress.onTrained), без двойного счёта
-	return nil, "В очередь: " .. n .. " " .. Config.Troops[troop].name
+	return nil, "В очередь: " .. count .. " " .. Config.Troops[troop].name
 end
 
 handlers.march = function(p, _, cmdId, req, kind, tid)
 	if not isStr(cmdId) or type(req) ~= "table" or not isStr(kind) then
 		return "Неверный приказ похода"
 	end
-	local err = Match.dispatch(p, cmdId, req, kind, tonumber(tid))
+	local id = finiteInt(tid)
+	local err = Match.dispatch(p, cmdId, req, kind, id)
 	if err then
 		return err
 	end
@@ -90,7 +121,11 @@ handlers.march = function(p, _, cmdId, req, kind, tid)
 end
 
 handlers.recall = function(p, _, mid)
-	local err = Match.recall(p, tonumber(mid))
+	local id = finiteInt(mid)
+	if not id then
+		return "Неверный приказ отзыва"
+	end
+	local err = Match.recall(p, id)
 	if err then
 		return err
 	end
@@ -98,7 +133,11 @@ handlers.recall = function(p, _, mid)
 end
 
 handlers.claim = function(p, _, idx)
-	local ok, text = Progress.claim(p, math.floor(tonumber(idx) or 0))
+	local i = finiteInt(idx)
+	if not i or i < 1 then
+		return "Неверное задание"
+	end
+	local ok, text = Progress.claim(p, i)
 	if not ok then
 		return text
 	end
@@ -117,7 +156,11 @@ handlers.ally_create = function(p, _, name)
 end
 
 handlers.ally_join = function(p, _, id)
-	local err = Social.join(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.join(p.uid, aid)
 	if err then
 		return err
 	end
@@ -133,7 +176,11 @@ handlers.ally_leave = function(p)
 end
 
 handlers.ally_detail = function(p, player, id)
-	local d = Social.detail(math.floor(tonumber(id) or 0), true)
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return nil
+	end
+	local d = Social.detail(aid, true)
 	if d and player and Session.remotes then
 		Session.remotes.Rank:FireClient(player, { kind = "ally", data = d })
 	end
@@ -141,7 +188,11 @@ handlers.ally_detail = function(p, player, id)
 end
 
 handlers.ally_inspect = function(p, player, id)
-	local d = Social.detail(math.floor(tonumber(id) or 0), true)
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Альянс не найден"
+	end
+	local d = Social.detail(aid, true)
 	if not d then
 		return "Альянс не найден"
 	end
@@ -153,7 +204,8 @@ end
 
 handlers.ally_list = function(p, player, page, query)
 	local q = type(query) == "string" and string.sub(query, 1, 40) or ""
-	local res = Social.directory({ page = tonumber(page) or 1, query = q })
+	local pg = finiteInt(page) or 1
+	local res = Social.directory({ page = math.max(1, pg), query = q })
 	if player and Session.remotes then
 		Session.remotes.Rank:FireClient(player, { kind = "ally_list", data = res })
 	end
@@ -161,14 +213,32 @@ handlers.ally_list = function(p, player, page, query)
 end
 
 handlers.rank = function(p, player)
+	if not allowLookup(p.uid) then
+		return "Подождите секунду перед обновлением рейтинга"
+	end
 	local list = {}
+	local now = os.clock()
+	local fetched = 0
 	for i, e in ipairs(Store.top(10)) do
 		local name = "Игрок " .. tostring(e.uid)
-		local ok, n = pcall(function()
-			return game:GetService("Players"):GetNameFromUserIdAsync(e.uid)
-		end)
-		if ok and n then
-			name = n
+		local rt = Session.rtOf(e.uid)
+		if rt and rt.name then
+			name = rt.name
+		else
+			local ck = "u:" .. tostring(e.uid)
+			local cached = lookupCache[ck]
+			if cached and (now - cached.t) < LOOKUP_TTL then
+				name = cached.val
+			elseif fetched < 5 then
+				fetched = fetched + 1
+				local ok, n = pcall(function()
+					return game:GetService("Players"):GetNameFromUserIdAsync(e.uid)
+				end)
+				if ok and n then
+					name = n
+				end
+				lookupCache[ck] = { val = name, t = now }
+			end
 		end
 		list[i] = { name = name, score = e.score, uid = e.uid }
 	end
@@ -179,29 +249,47 @@ handlers.rank = function(p, player)
 end
 
 handlers.ally_invite = function(p, _, target)
-	local toUid = tonumber(target)
+	local toUid = finiteInt(target)
 	if not toUid and type(target) == "string" and #target > 0 and #target <= 40 then
-		-- сперва ищем среди онлайн на этом сервере, затем — глобально через сервис Players
+		-- сперва ищем среди онлайн на этом сервере, затем — глобально через сервис Players (с кэшем и троттлингом)
+		local cleanName = target:match("^%s*(.-)%s*$") or ""
+		if #cleanName == 0 then
+			return "Игрок не найден"
+		end
 		for _, op in ipairs(Session.online()) do
 			local rt = Session.rtOf(op.uid)
-			if rt and string.lower(rt.name) == string.lower(target) then
+			if rt and string.lower(rt.name) == string.lower(cleanName) then
 				toUid = op.uid
 				break
 			end
 		end
 		if not toUid then
-			local ok, resolved = pcall(function()
-				return game:GetService("Players"):GetUserIdFromNameAsync(target)
-			end)
-			if ok and tonumber(resolved) then
-				toUid = tonumber(resolved)
+			local ck = "n:" .. string.lower(cleanName)
+			local now = os.clock()
+			local cached = lookupCache[ck]
+			if cached and (now - cached.t) < LOOKUP_TTL then
+				toUid = cached.val
+			else
+				if not allowLookup(p.uid) then
+					return "Подождите секунду перед новым поиском игрока"
+				end
+				local ok, resolved = pcall(function()
+					return game:GetService("Players"):GetUserIdFromNameAsync(cleanName)
+				end)
+				if ok and finiteInt(resolved) and finiteInt(resolved) > 0 then
+					toUid = finiteInt(resolved)
+					lookupCache[ck] = { val = toUid, t = now }
+				end
 			end
 		end
 		if not toUid then
 			return "Игрок не найден"
 		end
 	end
-	local err = Social.invite(p.uid, math.floor(toUid or 0))
+	if not toUid or toUid <= 0 then
+		return "Укажите корректный ID игрока"
+	end
+	local err = Social.invite(p.uid, toUid)
 	if err then
 		return err
 	end
@@ -209,7 +297,11 @@ handlers.ally_invite = function(p, _, target)
 end
 
 handlers.ally_accept = function(p, _, id)
-	local err = Social.accept(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.accept(p.uid, aid)
 	if err then
 		return err
 	end
@@ -217,7 +309,11 @@ handlers.ally_accept = function(p, _, id)
 end
 
 handlers.ally_decline = function(p, _, id)
-	local err = Social.decline(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.decline(p.uid, aid)
 	if err then
 		return err
 	end
@@ -226,7 +322,14 @@ end
 
 -- Дипломатия: лидер меняет отношение между своим альянсом и другим
 handlers.diplo = function(p, _, otherId, state)
-	local err = Social.diplomacy(p.uid, math.floor(tonumber(otherId) or 0), state)
+	local oid = finiteInt(otherId)
+	if not oid or oid <= 0 then
+		return "Неверный альянс"
+	end
+	if state ~= "war" and state ~= "allied" and state ~= "neutral" then
+		return "Некорректный статус дипломатии"
+	end
+	local err = Social.diplomacy(p.uid, oid, state)
 	if err then
 		return err
 	end
@@ -235,7 +338,11 @@ handlers.diplo = function(p, _, otherId, state)
 end
 
 handlers.ally_kick = function(p, _, uid)
-	local err = Social.kick(p.uid, math.floor(tonumber(uid) or 0))
+	local tid = finiteInt(uid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.kick(p.uid, tid)
 	if err then
 		return err
 	end
@@ -243,7 +350,11 @@ handlers.ally_kick = function(p, _, uid)
 end
 
 handlers.ally_transfer = function(p, _, uid)
-	local err = Social.transfer(p.uid, math.floor(tonumber(uid) or 0))
+	local tid = finiteInt(uid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.transfer(p.uid, tid)
 	if err then
 		return err
 	end
@@ -251,7 +362,11 @@ handlers.ally_transfer = function(p, _, uid)
 end
 
 handlers.war_declare = function(p, _, tid)
-	local err = Match.declareWar(p, math.floor(tonumber(tid) or 0))
+	local id = finiteInt(tid)
+	if not id or id <= 0 then
+		return "Неверная цель"
+	end
+	local err = Match.declareWar(p, id)
 	if err then
 		return err
 	end
@@ -259,7 +374,11 @@ handlers.war_declare = function(p, _, tid)
 end
 
 handlers.war_peace = function(p, _, tid)
-	local err = Match.peace(p, math.floor(tonumber(tid) or 0))
+	local id = finiteInt(tid)
+	if not id or id <= 0 then
+		return "Неверная цель"
+	end
+	local err = Match.peace(p, id)
 	if err then
 		return err
 	end

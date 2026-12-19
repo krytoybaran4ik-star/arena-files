@@ -160,7 +160,8 @@ function World.setup(map)
 	-- потоковая передача мира: клиент грузит только видимую часть карты (важно для слабых устройств)
 	pcall(function()
 		Workspace.StreamingEnabled = true
-		Workspace.StreamingTargetSize = 1024
+		Workspace.StreamingMinRadius = 512
+		Workspace.StreamingTargetRadius = 1024
 	end)
 	local fills = buildTerrain(map)
 	buildTrees(map)

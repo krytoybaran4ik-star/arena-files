@@ -117,6 +117,7 @@ function Snapshot.world()
 			wallMax = Config.wallHp(City.wallLv(p)),
 			tower = City.towerLv(p),
 			tag = al and al.tag or "",
+			allyId = al and al.id or 0,
 			score = round(p.score),
 			protected = os.time() < (p.protectUntil or 0),
 			enemies = enemies[p.uid] or {},

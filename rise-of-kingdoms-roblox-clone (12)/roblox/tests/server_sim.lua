@@ -210,6 +210,7 @@ local function makeDataStore()
 	return ds
 end
 
+local guidSeq = 0
 local services
 local function makeServices()
 	local mps = {
@@ -249,6 +250,13 @@ local function makeServices()
 			return { GetNonChatStringForBroadcastAsync = function() return text end }
 		end,
 	}
+	local httpSvc = {
+		GenerateGUID = function(_, wrap)
+			guidSeq = guidSeq + 1
+			local s = string.format("00000000-0000-4000-8000-%012x", guidSeq)
+			return wrap and ("{" .. s .. "}") or s
+		end,
+	}
 	services = {
 		ReplicatedStorage = node("src"),
 		DataStoreService = {
@@ -260,6 +268,10 @@ local function makeServices()
 		MarketplaceService = mps,
 		MessagingService = msgSvc,
 		TextService = textSvc,
+		HttpService = httpSvc,
+		RunService = {
+			IsStudio = function() return world.isStudio == true end,
+		},
 	}
 	return services
 end
@@ -920,9 +932,10 @@ local function scenarioSaves()
 	check("владелец сервера загружает свой профиль", status2 == "ok" and data2 ~= nil, status2)
 	M.world().ds["p_5"] = { value = { data = "испорчено" } }
 	local joined5 = M.join(5)
-	check("повреждённый профиль не перезаписывается", M.Session.rtOf(5) and M.Session.rtOf(5).noSave == true)
-	check("игроку сообщено о проблеме с сохранением", M.hasNote(5, "Сохранения недоступны"))
-	local _ = joined5
+	check("повреждённый профиль не открывается и не перезаписывается",
+		M.Session.get(5) == nil and M.world().ds["p_5"].value.data == "испорчено")
+	check("игроку сообщено о причине отказа входа",
+		joined5 ~= nil and type(joined5.kicked) == "string" and joined5.kicked:find("Ошибка чтения профиля", 1, true) ~= nil)
 	M.setFailWrites(3)
 	local okFail = M.Session.save(1, false)
 	check("полный отказ записи сообщается вызывающему", okFail == false)
@@ -2211,6 +2224,782 @@ local function scenarioCrossServerInvites()
 		eFull == "В альянсе нет мест" and #allyMembers(X) == 5 and B2.info(11) == nil, tostring(eFull))
 end
 
+-- 6.3.1: GUID warId, совместимость со старыми числовыми warId, безопасный accept(), восстановление, откат Monetization, дедуп
+local function scenarioWarIdGuid631()
+	header("6.3.1 Уникальные GUID warId (межсерверно) и защита от дублей")
+	M.boot(3601)
+	local B = secondServer({})
+	local nowT = 500000
+	M.Social.now = function() return nowT end
+	B.now = function() return nowT end
+
+	local seen = {}
+	local dup = 0
+	for _ = 1, 500 do
+		local idA = M.Social.newWarId()
+		local idB = B.newWarId()
+		if seen[idA] then dup = dup + 1 end
+		seen[idA] = true
+		if seen[idB] then dup = dup + 1 end
+		seen[idB] = true
+	end
+	check("1000 warId с двух серверов при одном os.time() полностью уникальны", dup == 0, "дублей: " .. dup)
+	local sample = M.Social.newWarId()
+	check("формат warId — строка GUID", type(sample) == "string" and #sample >= 32, tostring(sample))
+
+	-- совместимость: награда по старому числовому warId также идемпотентна
+	M.join(1)
+	assert(M.Social.create(1, "Старый Орден") == nil)
+	local aid = M.Social.info(1).id
+	local beforeGold = M.Session.get(1).res.gold
+	local first = M.Social.payMembers(aid, { gold = 123 }, 1700000101)
+	local second = M.Social.payMembers(aid, { gold = 123 }, 1700000101)
+	check("старый числовой warId защищён от повторной выдачи",
+		first == true and second == false and M.Session.get(1).res.gold == beforeGold + 123)
+end
+
+local function scenarioSafeInvite631()
+	header("6.3.1 Безопасный Social.accept(): сбой DataStore, восстановление pending, конкурентное вступление")
+	M.boot(3602)
+	local clockT = 600000
+	M.Social.now = function() return clockT end
+	for uid = 1, 8 do
+		M.join(uid)
+	end
+	local B = secondServer({ [2] = 100, [3] = 100, [4] = 100, [5] = 100, [6] = 100, [7] = 100, [8] = 100 })
+	B.now = function() return clockT end
+
+	assert(M.Social.create(1, "Цитадель А") == nil)
+	assert(B.create(2, "Цитадель Б") == nil)
+	local X = M.Social.info(1).id
+	local Y = B.info(2).id
+
+	-- 1. Сбой DataStore при обновлении a_<id> НЕ должен удалять приглашение!
+	assert(M.Social.invite(1, 3) == nil)
+	B.loadInvites(3)
+	M.world().failKeyWrites["a_" .. X] = 5
+	local eFail = B.accept(3, X)
+	M.world().failKeyWrites["a_" .. X] = 0
+	local rawAfterFail = cloudDoc("inv_3")
+	check("при сбое DataStore вступление отклонено", eFail ~= nil, tostring(eFail))
+	check("приглашение СОХРАНЕНО после сбоя DataStore",
+		type(rawAfterFail) == "table" and #rawAfterFail == 1 and rawAfterFail[1].id == X and B.info(3) == nil)
+	-- повтор после восстановления DataStore проходит успешно!
+	local eRetry = B.accept(3, X)
+	check("после восстановления DataStore повторный accept() успешен",
+		eRetry == nil and B.info(3) ~= nil and B.info(3).id == X, tostring(eRetry))
+	check("после подтверждённого вступления приглашение удалено",
+		type(cloudDoc("inv_3")) == "table" and #cloudDoc("inv_3") == 0)
+
+	-- 2. Повторное принятие возвращает отказ о текущем альянсе
+	local eDup = B.accept(3, X)
+	check("повторный accept() после вступления отклоняется",
+		eDup == "Сначала выйдите из текущего альянса", tostring(eDup))
+
+	-- 3. Зависшее резервирование (упавший сервер) автоматически сбрасывается по таймауту
+	assert(M.Social.invite(1, 4) == nil)
+	local inv4 = cloudDoc("inv_4")[1]
+	inv4.pending = true
+	inv4.pendingAt = clockT
+	inv4.pendingBy = "dead-server-origin"
+	M.world().ds["inv_4"].value[1] = inv4
+	local eBusy = B.accept(4, X)
+	check("активное чужое резервирование блокирует гонку",
+		eBusy == "Приглашение уже обрабатывается, попробуйте позже", tostring(eBusy))
+	clockT = clockT + (B.PENDING_INVITE_TTL or 60) + 5
+	local eRecovered = B.accept(4, X)
+	check("после таймаута зависшее приглашение восстанавливается и принимается",
+		eRecovered == nil and B.info(4) ~= nil and B.info(4).id == X, tostring(eRecovered))
+
+	-- 4. При заполнении альянса приглашение НЕ теряется и работает после освобождения места
+	assert(M.Social.invite(1, 5) == nil)
+	assert(M.Social.invite(1, 6) == nil)
+	assert(M.Social.invite(1, 7) == nil)
+	assert(B.accept(5, X) == nil)
+	assert(B.accept(6, X) == nil)
+	local eFull = B.accept(7, X)
+	check("полный альянс отклоняет 6-го участника, но сохраняет приглашение",
+		eFull == "В альянсе нет мест" and type(cloudDoc("inv_7")) == "table" and #cloudDoc("inv_7") == 1,
+		tostring(eFull))
+	assert(B.leave(6) == nil)
+	local eAfterSlot = B.accept(7, X)
+	check("после освобождения слота сохранённое приглашение позволяет вступить",
+		eAfterSlot == nil and B.info(7) ~= nil and B.info(7).id == X, tostring(eAfterSlot))
+
+	-- 5. Игрок с двумя приглашениями не может вступить в оба альянса
+	assert(B.leave(5) == nil)
+	assert(M.Social.invite(1, 8) == nil)
+	assert(B.invite(2, 8) == nil)
+	assert(B.accept(8, Y) == nil)
+	local eSecond = B.accept(8, X)
+	check("один игрок не попадает одновременно в два альянса",
+		eSecond == "Сначала выйдите из текущего альянса" and B.info(8).id == Y, tostring(eSecond))
+end
+
+local function scenarioHardening631()
+	header("6.3.1 Откат Monetization, дедуп MessagingService, валидация Commands/City/Session")
+	M.boot(3603)
+	M.join(1)
+	local p = M.Session.get(1)
+	p.home.inf = 100
+	p.score = 500
+	-- 1. Откат покупки не затирает параллельные поля (score/stats)
+	local origScore = p.score
+	local prod = M.Config.Products[1]
+	local prevId = prod.id
+	prod.id = 999001
+	M.Monetization.index()
+	local beforeGold = p.res.gold
+	M.setFailWrites(10)
+	local decision = M.Monetization.process({ PlayerId = 1, ProductId = 999001, PurchaseId = "tx-rb-1" })
+	M.setFailWrites(0)
+	prod.id = prevId
+	M.Monetization.index()
+	check("при сбое DataStore покупка откатывает ресурсы и не сохраняет чек",
+		decision == "NotProcessedYet" and p.res.gold == beforeGold and #p.receipts == 0 and p.score == origScore,
+		tostring(decision))
+
+	-- 2. Дедупликация MessagingService и пустой тег
+	local warns0 = #M.world().warn
+	local annCount = 0
+	local origAnn = M.Session.announce
+	M.Session.announce = function(text, kind)
+		if text == "Конец войны X" then annCount = annCount + 1 end
+		return origAnn(text, kind)
+	end
+	M.Social.onMessage({ origin = "srv-other", kind = "diplo", data = { a = "", b = "", state = "war" } })
+	M.Social.onMessage({ origin = "srv-other", kind = "war_end", data = { key = "1:2", text = "Конец войны X" } })
+	M.Social.onMessage({ origin = "srv-other", kind = "war_end", data = { key = "1:2", text = "Конец войны X" } })
+	M.Session.announce = origAnn
+	check("onMessage не падает на пустых тегах и дедуплицирует повторную доставку",
+		#M.world().warn == warns0 and annCount == 1, "delivered=" .. annCount)
+
+	-- 3. Защита от NaN/Inf в City.trainWhy и Battle.killsA при пустом гарнизоне
+	local CityMod = M.loadModule("src/Shared/City")
+	local BattleMod = M.loadModule("src/Shared/Battle")
+	local nanWhy = CityMod.trainWhy(p, "barracks", "inf", 0 / 0)
+	local infWhy = CityMod.trainWhy(p, "barracks", "inf", math.huge)
+	check("City.trainWhy отклоняет NaN и Inf", nanWhy ~= nil and infWhy ~= nil)
+
+	local bA = { { troops = { inf = 100, arc = 0, cav = 0, siege = 0 } } }
+	local bRes = BattleMod.step(bA, {}, 10, { tower = 20, wall = 500 })
+	check("Battle.step считает killsA при пустом защитнике и работающей башне",
+		bRes.killsA[1] > 0 and bRes.wall < 500, tostring(bRes.killsA[1]))
+
+	-- 4. Session.validate чинит битый список зданий и сохраняет best
+	p.blds = "corrupt"
+	p.best = -10
+	M.Session.validate(p)
+	check("Session.validate восстанавливает повреждённый p.blds и p.best",
+		type(p.blds) == "table" and #p.blds >= 1 and p.best >= 0)
+
+	-- 5. Commands валидирует NaN/Inf и некорректный статус дипломатии
+	local err0 = #M.errlog
+	M.cmd(1, "train", "barracks", "inf", 0 / 0)
+	M.cmd(1, "diplo", 5, "invalid_state")
+	check("Commands отклоняет некорректный train и diplo без ошибок", #M.errlog == err0)
+end
+
+-- Надёжность наград: постоянная очередь, восстановление после сбоев/перезапуска, отсутствие потерь и дублей
+local function scenarioRewardReliability()
+	header("PR#1 Надёжность наград: постоянная очередь, сбои DataStore, авария, отключение, дедуп")
+	M.boot(4101)
+	M.join(1)
+	M.join(2)
+	local S = M.Social
+	assert(S.create(1, "Железный Легион") == nil)
+	local aid = S.info(1).id
+	assert(S.join(2, aid) == nil)
+	local p1 = M.Session.get(1)
+	local p2 = M.Session.get(2)
+	local g1, s1 = p1.res.gold, p1.score
+	local g2, s2 = p2.res.gold, p2.score
+
+	-- 1. Ошибка DataStore при записи pc_1 (queueCredit): НЕ помечает войну выплаченной и сохраняет план в doc.warPayouts
+	local war1 = S.newWarId()
+	M.world().failKeyWrites["pc_1"] = 5
+	local paidPartial = S.payMembers(aid, { score = 200, gold = 300 }, war1)
+	M.world().failKeyWrites["pc_1"] = 0
+	local aDoc1 = cloudDoc("a_" .. aid)
+	check("ошибка queueCredit: payMembers вернул false и НЕ пометил войну полностью выплаченной",
+		paidPartial == false and not (aDoc1.rewardedWars and aDoc1.rewardedWars[war1]))
+	check("ошибка queueCredit: незавершённая выплата сохранена в DataStore (warPayouts) и pendingCredits",
+		aDoc1.warPayouts ~= nil and aDoc1.warPayouts[war1] ~= nil and S.pendingCredits[1] ~= nil)
+	check("второй участник при этом уже получил награду ровно один раз",
+		p2.score == s2 + 200 and p2.res.gold == g2 + 300)
+
+	-- восстановление DataStore → flushPending доигрывает награду игроку 1 БЕЗ дубля для игрока 2
+	S.flushPending()
+	S.drainCredits(1)
+	local aDocAfter = cloudDoc("a_" .. aid)
+	check("после восстановления DataStore награда 1-му игроку выдана, 2-му не продублирована",
+		p1.score == s1 + 200 and p1.res.gold == g1 + 300 and p2.score == s2 + 200 and p2.res.gold == g2 + 300)
+	check("только после подтверждения ВСЕХ участников rewardedWars отмечен и warPayouts очищен",
+		aDocAfter.rewardedWars[war1] == true and (not aDocAfter.warPayouts or aDocAfter.warPayouts[war1] == nil))
+
+	-- 2. Отключение / сбой сохранения профиля во время drainCredits: откат и сохранение в pc_1
+	local g1b, s1b = p1.res.gold, p1.score
+	local okQ2, rid2 = S.queueCredit(1, { score = 150, gold = 250 })
+	check("queueCredit добавил отдельную награду с уникальным ID", okQ2 and type(rid2) == "string" and #rid2 > 4)
+	M.setFailWrites(5)
+	local cntFail, okDrainFail = S.drainCredits(1)
+	M.setFailWrites(0)
+	check("сбой сохранения профиля: drainCredits откатывает изменения и возвращает false",
+		cntFail == 0 and okDrainFail == false and p1.score == s1b and p1.res.gold == g1b)
+	check("сбой сохранения профиля: награда НЕ удалена из pc_1",
+		cloudDoc("pc_1") ~= nil and #cloudDoc("pc_1") == 1 and cloudDoc("pc_1")[1].id == rid2)
+	check("сбой сохранения профиля: claimedRewards не помечен при откате",
+		not (p1.claimedRewards and p1.claimedRewards[rid2]))
+
+	-- 3. Ошибка DataStore при чтении pc_1 (получение награды)
+	M.world().failReads = 5
+	local cntReadFail, okReadFail = S.drainCredits(1)
+	M.world().failReads = 0
+	check("ошибка чтения pc_1: drainCredits безопасно возвращает false, очередь цела",
+		cntReadFail == 0 and okReadFail == false and #cloudDoc("pc_1") == 1)
+
+	-- 4. Повторное подключение игрока после сбоя: награда выдаётся ровно один раз
+	M.Session.save(1, true)
+	M.Session.profiles[1] = nil
+	M.Session.rt[1] = nil
+	M.Session.plots[1].uid = nil
+	M.join(1)
+	p1 = M.Session.get(1)
+	local cntOk, okDrain = S.drainCredits(1)
+	check("после переподключения награда начислена и сохранена в профиле",
+		cntOk == 1 and okDrain == true and p1.score == s1b + 150 and p1.res.gold == g1b + 250)
+	check("после подтверждённого сохранения награда удалена из pc_1",
+		cloudDoc("pc_1") ~= nil and #cloudDoc("pc_1") == 0)
+
+	-- 5. Ошибка DataStore при удалении из pc_1 ПОСЛЕ успешного сохранения профиля: защита от дубля!
+	local g1c, s1c = p1.res.gold, p1.score
+	local okQ3, rid3 = S.queueCredit(1, { score = 100, gold = 50 })
+	assert(okQ3)
+	M.world().failKeyWrites["pc_1"] = 5
+	local cntSavedRemFail, okSavedRemFail = S.drainCredits(1)
+	M.world().failKeyWrites["pc_1"] = 0
+	check("награда сохранена в профиле даже если удаление из pc_1 временно упало",
+		cntSavedRemFail == 1 and okSavedRemFail == true and p1.score == s1c + 100 and p1.res.gold == g1c + 50)
+	check("зависшее удаление из pc_1 поставлено в pendingCreditRem",
+		S.pendingCreditRem[1] ~= nil and S.pendingCreditRem[1][rid3] == true and #cloudDoc("pc_1") == 1)
+	-- повторная обработка НЕ начисляет второй раз, а просто чистит pc_1
+	local cntDup, okDup = S.drainCredits(1)
+	check("повторный drainCredits не начисляет дубликат и очищает pc_1",
+		cntDup == 0 and okDup == true and p1.score == s1c + 100 and p1.res.gold == g1c + 50 and #cloudDoc("pc_1") == 0)
+
+	-- 6. Аварийное завершение сервера посреди payMembers и восстановление после рестарта
+	local warCrash = S.newWarId()
+	local aRaw = cloudDoc("a_" .. aid)
+	aRaw.warPayouts = aRaw.warPayouts or {}
+	aRaw.warPayouts[warCrash] = {
+		warId = warCrash,
+		aid = aid,
+		members = { 1, 2 },
+		credit = { score = 333, gold = 111 },
+		queued = { ["2"] = true }, -- имитация: сервер упал после 2-го участника, 1-й не получил
+		createdAt = 1000,
+	}
+	M.world().ds["a_" .. aid] = { value = aRaw }
+	local s1Pre, g1Pre = p1.score, p1.res.gold
+	M.restart(4101)
+	M.join(1)
+	M.join(2)
+	M.Social.loadFor(1)
+	M.Social.drainCredits(1)
+	local p1R = M.Session.get(1)
+	local aAfterRestart = cloudDoc("a_" .. aid)
+	check("после рестарта сервера незавершённая выплата автоматически доиграна",
+		p1R.score == s1Pre + 333 and p1R.res.gold == g1Pre + 111 and aAfterRestart.rewardedWars[warCrash] == true)
+
+	-- 7. Очередь НЕ обрезает старые невыплаченные награды (> 20 записей)
+	local offlineUid = 77
+	local sumScore = 0
+	for i = 1, 30 do
+		local ok = M.Social.queueCredit(offlineUid, { score = 10, gold = 5, id = "bulk:" .. i })
+		assert(ok)
+		sumScore = sumScore + 10
+	end
+	check("все 30 невыплаченных наград сохранены без усечения старых записей",
+		#(cloudDoc("pc_" .. offlineUid) or {}) == 30, tostring(#(cloudDoc("pc_" .. offlineUid) or {})))
+	-- добавляем устаревшую запись формата 6.2 (без id)
+	local curBulk = cloudDoc("pc_" .. offlineUid)
+	table.insert(curBulk, { score = 50, gold = 25, warId = 8888 })
+	M.world().ds["pc_" .. offlineUid] = { value = curBulk }
+	M.join(offlineUid)
+	local pOff = M.Session.get(offlineUid)
+	local offScore0 = pOff.score
+	local drainedN, okBulk = M.Social.drainCredits(offlineUid)
+	check("офлайн-игрок после входа получил ВСЕ 30 наград + старую запись без потерь",
+		drainedN == 31 and okBulk == true and pOff.score == offScore0 + sumScore + 50 and #cloudDoc("pc_" .. offlineUid) == 0,
+		string.format("получено=%d, очки=+%d", drainedN, pOff.score - offScore0))
+end
+
+-- Защита Session.join() при недоступности DataStore и отдельный тестовый режим Studio
+local function scenarioJoinProtection()
+	header("PR#1 Загрузка профилей: защита от перезаписи при сбое DataStore и режим Studio")
+	M.boot(4202, { jobId = "live-srv-1" })
+	M.world().isStudio = false
+
+	-- Сохраняем существующий профиль игрока 42
+	M.join(42)
+	local p42 = M.Session.get(42)
+	p42.score = 7777
+	p42.res.gold = 900
+	assert(M.Session.save(42, true) == true)
+	M.Session.profiles[42] = nil
+	M.Session.rt[42] = nil
+	M.Session.plots[1].uid = nil
+
+	-- 1. Временный сбой DataStore при входе существующего игрока (UpdateAsync p_42 падает)
+	M.world().failReads = 20
+	M.setFailWrites(20)
+	local jErr = M.join(42)
+	M.world().failReads = 0
+	M.setFailWrites(0)
+	check("при сбое DataStore игрок получает безопасный отказ (без нового профиля и noSave)",
+		jErr ~= nil and type(jErr.kicked) == "string" and jErr.kicked:find("недоступ", 1, true) ~= nil
+			and M.Session.get(42) == nil and M.Session.rtOf(42) == nil)
+	local stored42 = cloudDoc("p_42")
+	check("существующий сохранённый профиль не перезаписан",
+		stored42 and stored42.data and stored42.data.score == 7777 and stored42.data.res.gold == 900)
+
+	-- 2. После восстановления DataStore игрок заходит со старым прогрессом
+	M.join(42)
+	local p42Back = M.Session.get(42)
+	check("после восстановления DataStore загружен прежний прогресс",
+		p42Back ~= nil and p42Back.score == 7777 and p42Back.res.gold == 900)
+
+	-- 3. Отключённый DataStore на ЖИВОМ сервере: вход запрещён
+	local oldEnabled = M.Store.enabled
+	M.Store.enabled = false
+	M.world().isStudio = false
+	local j43 = M.join(43)
+	check("на живом сервере без DataStore вход в игру с noSave запрещён",
+		j43 ~= nil and type(j43.kicked) == "string" and j43.kicked:find("недоступ", 1, true) ~= nil
+			and M.Session.get(43) == nil and M.Session.rtOf(43) == nil)
+
+	-- 4. Отключённый DataStore в Roblox Studio: отдельный тестовый режим разрешён
+	M.world().isStudio = true
+	M.join(44)
+	check("в Roblox Studio без DataStore доступен отдельный тестовый режим",
+		M.Session.get(44) ~= nil and M.Session.rtOf(44) ~= nil and M.Session.rtOf(44).noSave == true)
+	check("в тестовом режиме Studio игрок получает явное предупреждение",
+		M.hasNote(44, "Тестовый режим Studio"))
+	M.Store.enabled = oldEnabled
+	M.world().isStudio = false
+end
+
+-- Blockdoms 6.3.2: долговечный журнал выплат за войны + безопасное освобождение блокировок профилей
+local function scenarioPayoutJournalAndLock632()
+	header("6.3.2 Долговечный журнал выплат за войны и безопасное освобождение блокировок")
+
+	-- ЧАСТЬ A: Долговечное хранение выплат при сбое первой записи в a_<aid> и аварии сервера
+	M.boot(6321, { jobId = "srv-a" })
+	local S = M.Social
+	M.join(1)
+	M.join(2)
+	assert(S.create(1, "Солнце") == nil)
+	assert(S.create(2, "Луна") == nil)
+	local aidA = S.info(1).id
+	local aidB = S.info(2).id
+	local p1 = M.Session.get(1)
+	local p2 = M.Session.get(2)
+	local s1, g1 = p1.score, p1.res.gold
+	local s2, g2 = p2.score, p2.res.gold
+	-- Сохраняем профили, чтобы имитировать жёсткий крэш (без сохранения памяти)
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+
+	-- Объявляем войну и начисляем очки (Солнце побеждает Луну)
+	assert(S.diplomacy(1, aidB, "war") == nil)
+	local relKey = aidA < aidB and (aidA .. "_" .. aidB) or (aidB .. "_" .. aidA)
+	local warDoc = cloudDoc("r_" .. relKey)
+	local warId = warDoc.id
+	assert(S.addPoints(aidA, aidB, 10) == true)
+	M.S.t = M.S.t + M.Config.AllyWarDur + 5
+
+	-- 1. Ошибка первой записи плана выплаты в a_<aidA> И a_<aidB> при завершении войны
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["a_" .. aidB] = 20
+	local finOk = S.finishWar(relKey, warId)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["a_" .. aidB] = 0
+	local rAfter = cloudDoc("r_" .. relKey)
+	local jAfter = cloudDoc("war_payouts_index")
+	local idxAfter = cloudDoc("wars_index") or {}
+	local inIdx = false
+	for _, k in ipairs(idxAfter) do if k == relKey then inIdx = true end end
+	check("ошибка первой записи a_<aid>: война завершена атомарно вместе с r_<key>.pendingPayout",
+		finOk == true and rAfter ~= nil and rAfter.pendingPayout ~= nil and rAfter.pendingPayout.winner == aidA)
+	check("ошибка первой записи a_<aid>: намерение записано в постоянный журнал war_payouts_index",
+		jAfter ~= nil and jAfter["wp:" .. warId] ~= nil and jAfter["wp:" .. warId].loser == aidB)
+	check("wars_index не удаляет ключ завершённой войны, пока выплаты не подтверждены", inIdx == true)
+
+	-- 2. Жёсткий аварийный перезапуск (память сервера потеряна полностью — вызываем boot с keep=true)
+	M.boot(6322, { keep = true, jobId = "srv-b" })
+	local S2 = M.Social
+	check("на новом сервере память pendingPayouts пуста, но журнал и r_<key>.pendingPayout на месте",
+		#S2.pendingPayouts == 0 and cloudDoc("war_payouts_index")["wp:" .. warId] ~= nil)
+
+	-- 3. Восстановление выплаты на новом сервере (подключаем игроков и запускаем checkWars)
+	M.join(1)
+	M.join(2)
+	S2.loadFor(1)
+	S2.loadFor(2)
+	S2.checkWars()
+	S2.drainCredits(1)
+	S2.drainCredits(2)
+	local p1b = M.Session.get(1)
+	local p2b = M.Session.get(2)
+	-- 4. Проверка наград для победителя
+	check("после рестарта победитель получил очки и золото ровно один раз",
+		p1b.score == s1 + M.Config.AllyWarWinScore and p1b.res.gold == g1 + M.Config.AllyWarWinGold,
+		string.format("score +%d gold +%d", p1b.score - s1, p1b.res.gold - g1))
+	-- 5. Проверка наград для проигравшего
+	check("после рестарта проигравший получил утешительные очки ровно один раз",
+		p2b.score == s2 + M.Config.AllyWarLoseScore and p2b.res.gold == g2,
+		string.format("score +%d gold +%d", p2b.score - s2, p2b.res.gold - g2))
+	check("после завершения выплат журнал, pendingPayout и wars_index очищены",
+		cloudDoc("r_" .. relKey).pendingPayout == nil
+			and (cloudDoc("war_payouts_index") or {})["wp:" .. warId] == nil)
+
+	-- 6. Повторный запуск восстановления не создаёт дубликатов
+	S2.recoverPayoutJournal()
+	S2.checkWars()
+	S2.drainCredits(1)
+	S2.drainCredits(2)
+	check("повторный запуск восстановления не дублирует награды ни победителю, ни проигравшему",
+		p1b.score == s1 + M.Config.AllyWarWinScore and p1b.res.gold == g1 + M.Config.AllyWarWinGold
+			and p2b.score == s2 + M.Config.AllyWarLoseScore and p2b.res.gold == g2)
+
+	-- 7. Ошибка записи журнала war_payouts_index при завершении войны: спасение через r_<key>.pendingPayout + wars_index!
+	M.S.t = M.S.t + M.Config.AllyWarDur + (M.Config.AllyWarCooldown or 120) + 20
+	local s1c, g1c = p1b.score, p1b.res.gold
+	local s2c, g2c = p2b.score, p2b.res.gold
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+	assert(S2.diplomacy(1, aidB, "war") == nil)
+	local warId2 = cloudDoc("r_" .. relKey).id
+	assert(S2.addPoints(aidB, aidA, 15) == true) -- теперь побеждает Луна (aidB)
+	M.S.t = M.S.t + M.Config.AllyWarDur + 5
+	M.world().failKeyWrites["war_payouts_index"] = 20
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["a_" .. aidB] = 20
+	assert(S2.finishWar(relKey, warId2) == true)
+	M.world().failKeyWrites["war_payouts_index"] = 0
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["a_" .. aidB] = 0
+	local idx2 = cloudDoc("wars_index") or {}
+	local inIdx2 = false
+	for _, k in ipairs(idx2) do if k == relKey then inIdx2 = true end end
+	check("ошибка записи war_payouts_index: ключ войны остался в wars_index, pendingPayout сохранён в r_<key>",
+		inIdx2 == true and cloudDoc("r_" .. relKey).pendingPayout ~= nil)
+	-- Жёсткий рестарт на третий сервер
+	M.boot(6323, { keep = true, jobId = "srv-c" })
+	local S3 = M.Social
+	S3.checkWars()
+	M.join(1)
+	M.join(2)
+	S3.drainCredits(1)
+	S3.drainCredits(2)
+	local p1c = M.Session.get(1)
+	local p2c = M.Session.get(2)
+	check("после сбоя записи журнала выплат и рестарта награды восстановлены из r_<key>.pendingPayout",
+		p2c.score == s2c + M.Config.AllyWarWinScore and p2c.res.gold == g2c + M.Config.AllyWarWinGold
+			and p1c.score == s1c + M.Config.AllyWarLoseScore and p1c.res.gold == g1c,
+		string.format("p1=%d/%d (exp +%d/+0) p2=%d/%d (exp +%d/+%d) pc1=%s pc2=%s",
+			p1c.score - s1c, p1c.res.gold - g1c, M.Config.AllyWarLoseScore,
+			p2c.score - s2c, p2c.res.gold - g2c, M.Config.AllyWarWinScore, M.Config.AllyWarWinGold,
+			tostring(#(cloudDoc("pc_1") or {})), tostring(#(cloudDoc("pc_2") or {}))))
+
+	-- 8. Повторная обработка незавершённой одиночной выплаты payMembers после сбоя первой записи в a_<aid>
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+	local standaloneWar = S3.newWarId()
+	local s1d, g1d = p1c.score, p1c.res.gold
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	local okSolo, stSolo = S3.payMembers(aidA, { score = 77, gold = 88 }, standaloneWar)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	check("прямой payMembers при сбое a_<aid> сохраняет намерение в постоянный журнал war_payouts_index",
+		okSolo == false and stSolo == "error"
+			and (cloudDoc("war_payouts_index") or {})["wp:" .. standaloneWar .. ":" .. aidA] ~= nil)
+	-- Жёсткий рестарт
+	M.boot(6324, { keep = true, jobId = "srv-d" })
+	M.Social.recoverPayoutJournal()
+	M.join(1)
+	M.Social.drainCredits(1)
+	local p1d = M.Session.get(1)
+	check("одиночная незавершённая выплата восстановлена на новом сервере ровно один раз",
+		p1d.score == s1d + 77 and p1d.res.gold == g1d + 88,
+		string.format("p1=%d/%d pc1=%s j=%s",
+			p1d.score - s1d, p1d.res.gold - g1d,
+			tostring(#(cloudDoc("pc_1") or {})),
+			tostring((cloudDoc("war_payouts_index") or {})["wp:" .. standaloneWar .. ":" .. aidA] ~= nil)))
+
+	-- ЧАСТЬ B: Безопасное освобождение блокировок профилей
+	M.boot(6325, { jobId = "srv-lock-1" })
+	M.join(50)
+	local p50 = M.Session.get(50)
+	p50.score = 4321
+	p50.res.gold = 654
+	assert(M.Session.save(50, true) == true)
+	M.Session.profiles[50] = nil
+	M.Session.rt[50] = nil
+	M.Session.plots[1].uid = nil
+
+	-- 9. Игрок отключился сразу после Store.load(), до завершения регистрации
+	local pl50 = M.player(50)
+	local origLoad = M.Store.load
+	M.Store.load = function(uid)
+		local d, st = origLoad(uid)
+		pl50.Parent = nil -- имитация отключения прямо во время загрузки профиля
+		return d, st
+	end
+	M.Session.join(pl50)
+	M.Store.load = origLoad
+	check("отключение игрока во время загрузки профиля снимает собственную блокировку",
+		M.Session.get(50) == nil and cloudDoc("p_50").lock == nil)
+
+	-- 10. Нет свободного города после загрузки профиля
+	local savedPlots = M.Session.plots
+	for _, pl in ipairs(M.Session.plots) do
+		pl.uid = 9999
+	end
+	local pl50Full = M.player(50)
+	M.Session.join(pl50Full)
+	for _, pl in ipairs(savedPlots) do
+		pl.uid = nil
+	end
+	check("при отсутствии свободного города блокировка профиля безопасно освобождается",
+		type(pl50Full.kicked) == "string" and pl50Full.kicked:find("заняты", 1, true) ~= nil
+			and M.Session.get(50) == nil and cloudDoc("p_50").lock == nil)
+
+	-- 11. Прямой вызов Store.releaseLock() для собственной блокировки
+	local loaded50, st50 = M.Store.load(50)
+	assert(st50 == "ok" and loaded50.score == 4321 and cloudDoc("p_50").lock.id == "srv-lock-1")
+	local relOk, relSt = M.Store.releaseLock(50)
+	check("Store.releaseLock освобождает собственную блокировку",
+		relOk == true and relSt == "released" and cloudDoc("p_50").lock == nil)
+
+	-- 12. Запрет освобождения ЧУЖОЙ блокировки
+	M.world().ds["p_50"].value.lock = { id = "other-server-99", t = os.time() }
+	local relForeignOk, relForeignSt = M.Store.releaseLock(50)
+	check("Store.releaseLock НЕ снимает блокировку другого сервера",
+		relForeignOk == false and relForeignSt == "not_owned"
+			and cloudDoc("p_50").lock ~= nil and cloudDoc("p_50").lock.id == "other-server-99")
+
+	-- Снимаем чужую блокировку (имитируем корректный выход с другого сервера)
+	M.world().ds["p_50"].value.lock = nil
+
+	-- 13. Повторное подключение на новом сервере после освобождения блокировки
+	M.Store.session = "srv-lock-2"
+	M.join(50)
+	local p50Back = M.Session.get(50)
+	check("после освобождения блокировки игрок сразу заходит на другом сервере",
+		p50Back ~= nil and cloudDoc("p_50").lock.id == "srv-lock-2")
+
+	-- 14. Данные профиля полностью сохранены и не перезаписаны пустыми значениями
+	check("данные профиля полностью целы после всех прерываний входа и снятий блокировок",
+		p50Back.score == 4321 and p50Back.res.gold == 654
+			and cloudDoc("p_50").data.score == 4321 and cloudDoc("p_50").data.res.gold == 654)
+
+	-- 15. Сбой DataStore при releaseLock внутри abortJoin → отложенный повтор снимает блокировку
+	M.Session.save(50, true)
+	M.Session.profiles[50] = nil
+	M.Session.rt[50] = nil
+	M.Session.plots[1].uid = nil
+	local pl50Err = M.player(50)
+	local origLoad2 = M.Store.load
+	M.Store.load = function(uid)
+		local d, st = origLoad2(uid)
+		pl50Err.Parent = nil
+		M.world().failKeyWrites["p_50"] = 20
+		return d, st
+	end
+	M.Session.join(pl50Err)
+	M.Store.load = origLoad2
+	M.world().failKeyWrites["p_50"] = 0
+	check("при сбое releaseLock блокировка ставится в Session.pendingLockRelease и затем снимается",
+		M.Session.pendingLockRelease[50] == true and M.Session.retryPending() >= 1
+			and M.Session.pendingLockRelease[50] == nil and cloudDoc("p_50").lock == nil)
+end
+
+-- Blockdoms 6.3.3: расформирование альянса при незавершённых выплатах + защита drainCredits от конкурентных изменений
+local function scenarioEdgeCases633()
+	header("6.3.3 Расформирование альянса с выплатами и конкурентные изменения во время drainCredits")
+
+	-- ЧАСТЬ A: Запрет расформирования при незавершённой выплате + выплата по snapshot даже после удаления a_<aid>
+	M.boot(6331, { jobId = "srv-633-a" })
+	local S = M.Social
+	M.join(1)
+	M.join(2)
+	assert(S.create(1, "Феникс") == nil)
+	assert(S.create(2, "Дракон") == nil)
+	local aidA = S.info(1).id
+	local aidB = S.info(2).id
+	local p1 = M.Session.get(1)
+	local p2 = M.Session.get(2)
+	local s1, g1 = p1.score, p1.res.gold
+	local s2, g2 = p2.score, p2.res.gold
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+
+	-- Объявляем и завершаем войну при сбое записи в a_<aidA> и a_<aidB> (выплата сохранена в war_payouts_index)
+	assert(S.diplomacy(1, aidB, "war") == nil)
+	local relKey = aidA < aidB and (aidA .. "_" .. aidB) or (aidB .. "_" .. aidA)
+	local warId = cloudDoc("r_" .. relKey).id
+	assert(S.addPoints(aidA, aidB, 10) == true)
+	M.S.t = M.S.t + M.Config.AllyWarDur + 5
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["a_" .. aidB] = 20
+	assert(S.finishWar(relKey, warId) == true)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["a_" .. aidB] = 0
+	check("до расформирования намерение выплаты сохранено в war_payouts_index",
+		(cloudDoc("war_payouts_index") or {})["wp:" .. warId] ~= nil)
+
+	-- 1. Последний участник пытается распустить альянс при незавершённой выплате — сначала восстанавливается или запрещается
+	-- Чтобы проверить именно блокировку при недоступном DataStore, временно заблокируем запись в a_<aidA>
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["pc_1"] = 20
+	local leaveErr = S.leave(1)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["pc_1"] = 0
+	check("последний участник не может распустить альянс при незавершённой выплате",
+		type(leaveErr) == "string" and leaveErr:find("выплат", 1, true) ~= nil and cloudDoc("a_" .. aidA) ~= nil)
+
+	-- 2. Имитация сценария: документ альянса a_<aidA> УЖЕ удалён (расформирован) до восстановления, сервер перезапущен!
+	-- Записываем свежее намерение с двумя участниками в war_payouts_index, удаляем a_<aidA> и перезапускаем сервер
+	local s1Pre, g1Pre = p1.score, p1.res.gold
+	local s2Pre, g2Pre = p2.score, p2.res.gold
+	local ghostWarId = S.newWarId()
+	local ghostIntent = {
+		id = "wp:" .. ghostWarId,
+		warId = ghostWarId,
+		key = nil,
+		aid = aidA,
+		bid = aidB,
+		winner = aidA,
+		loser = aidB,
+		reason = "time",
+		createdAt = 1700000000,
+		entries = {
+			{
+				payoutId = "wp:" .. ghostWarId .. ":" .. aidA,
+				aid = aidA,
+				role = "winner",
+				credit = { score = 300, gold = 400 },
+				members = { 1, 2 }, -- сохранённый снимок участников
+			},
+		},
+	}
+	local curJournal = cloudDoc("war_payouts_index") or {}
+	curJournal[ghostIntent.id] = ghostIntent
+	M.world().ds["war_payouts_index"] = { value = curJournal }
+	-- Удаляем документ альянса (имитация расформирования до восстановления)
+	M.world().ds["a_" .. aidA] = nil
+
+	-- Жёсткий перезапуск сервера
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+	M.boot(6332, { keep = true, jobId = "srv-633-b" })
+	M.Social.recoverPayoutJournal()
+	M.join(1)
+	M.join(2)
+	M.Social.drainCredits(1)
+	M.Social.drainCredits(2)
+	local p1R = M.Session.get(1)
+	local p2R = M.Session.get(2)
+	check("после удаления альянса и рестарта все участники из snapshot получили награду ровно один раз",
+		p1R.score >= s1Pre + 300 and p1R.res.gold >= g1Pre + 400
+			and p2R.score >= s2Pre + 300 and p2R.res.gold >= g2Pre + 400,
+		string.format("p1 +%d/+%d p2 +%d/+%d", p1R.score - s1Pre, p1R.res.gold - g1Pre, p2R.score - s2Pre, p2R.res.gold - g2Pre))
+	local s1After, g1After = p1R.score, p1R.res.gold
+	local s2After, g2After = p2R.score, p2R.res.gold
+	-- Повторное восстановление не дублирует награду
+	M.Social.recoverPayoutJournal()
+	M.Social.drainCredits(1)
+	M.Social.drainCredits(2)
+	check("повторное восстановление выплаты удалённого альянса не создаёт дубликатов",
+		p1R.score == s1After and p1R.res.gold == g1After and p2R.score == s2After and p2R.res.gold == g2After)
+	check("намерение удалённого альянса очищено из журнала только после выдачи всем участникам",
+		(cloudDoc("war_payouts_index") or {})[ghostIntent.id] == nil)
+
+	-- 3. not_found БЕЗ снимка участников НЕ считается успешным завершением и не удаляет намерение
+	local orphanId = "wp:orphan-" .. M.Social.newWarId()
+	local orphanIntent = {
+		id = orphanId,
+		warId = orphanId,
+		entries = {
+			{ payoutId = orphanId .. ":9999", aid = 9999, role = "winner", credit = { score = 50, gold = 50 }, members = nil },
+		},
+	}
+	local j2 = cloudDoc("war_payouts_index") or {}
+	j2[orphanId] = orphanIntent
+	M.world().ds["war_payouts_index"] = { value = j2 }
+	local okOrphan = M.Social.processPayoutIntent(orphanIntent)
+	check("not_found без снимка участников не считается успехом и сохраняет запись в журнале",
+		okOrphan == false and (cloudDoc("war_payouts_index") or {})[orphanId] ~= nil)
+
+	-- ЧАСТЬ B: Защита drainCredits от конкурентных изменений профиля во время Session.save()
+	M.boot(6333, { jobId = "srv-633-c" })
+	M.join(60)
+	local p60 = M.Session.get(60)
+	p60.score = 100
+	p60.best = 100
+	p60.res.gold = 500
+	p60.res.food = 200
+	assert(M.Session.save(60, false) == true)
+
+	-- 1. Ставим награду (+200 score, +300 gold) в постоянную очередь pc_60
+	local okQ, rid = M.Social.queueCredit(60, { score = 200, gold = 300 })
+	assert(okQ and rid)
+
+	-- 2–3. Во время сохранения Session.save() имитируем конкурентные игровые начисления (Match.tick) + сбой DataStore
+	local origSave = M.Session.save
+	M.Session.save = function(uid, release)
+		if uid == 60 then
+			-- Игровой мир начисляет +50 score, +120 gold, +40 food параллельно с DataStore-запросом!
+			p60.score = p60.score + 50
+			p60.best = math.max(p60.best, p60.score)
+			p60.res.gold = p60.res.gold + 120
+			p60.res.food = p60.res.food + 40
+			return false, "error"
+		end
+		return origSave(uid, release)
+	end
+	local cntFail, okFail = M.Social.drainCredits(60)
+	M.Session.save = origSave
+
+	-- 4–5. Награда откатилась, но ВСЕ независимые игровые начисления сохранились!
+	check("при сбое save награда откатывается и не помечается в claimedRewards",
+		cntFail == 0 and okFail == false and not (p60.claimedRewards and p60.claimedRewards[rid])
+			and #(cloudDoc("pc_60") or {}) == 1)
+	check("при откате награды независимые игровые начисления (score, gold, food, best) сохранены",
+		p60.score == 150 and p60.best == 150 and p60.res.gold == 620 and p60.res.food == 240,
+		string.format("score=%d best=%d gold=%d food=%d", p60.score, p60.best, p60.res.gold, p60.res.food))
+
+	-- Дополнительно: если сторонний код отдельно поднял p.best = 999, откат не сбрасывает его
+	local origSave2 = M.Session.save
+	M.Session.save = function(uid, release)
+		if uid == 60 then
+			p60.best = 999
+			return false, "error"
+		end
+		return origSave2(uid, release)
+	end
+	M.Social.drainCredits(60)
+	M.Session.save = origSave2
+	check("независимо повышенный рекорд best=999 не сбрасывается при откате награды",
+		p60.best == 999 and p60.score == 150 and p60.res.gold == 620)
+
+	-- Повторный успешный drainCredits начисляет награду поверх сохранённых игровых начислений ровно один раз
+	local cntOk, okOk = M.Social.drainCredits(60)
+	check("после восстановления награда начисляется поверх игрового прогресса ровно один раз",
+		cntOk == 1 and okOk == true and p60.score == 350 and p60.res.gold == 920 and p60.res.food == 240
+			and #(cloudDoc("pc_60") or {}) == 0)
+end
+
 local function run()
 	print("Серверные тесты Blockdoms (эмуляция Roblox, реальные модули сервера)")
 	local realCheck = check
@@ -2250,6 +3039,13 @@ local function run()
 	scenarioWarBalanceLimits()
 	scenarioCrossServerDirectory()
 	scenarioCrossServerInvites()
+	scenarioWarIdGuid631()
+	scenarioSafeInvite631()
+	scenarioHardening631()
+	scenarioRewardReliability()
+	scenarioJoinProtection()
+	scenarioPayoutJournalAndLock632()
+	scenarioEdgeCases633()
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)

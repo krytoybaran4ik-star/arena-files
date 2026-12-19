@@ -261,12 +261,14 @@ local function rebuildTargets()
 	end
 	local list = {}
 	for _, c in ipairs(w.camps) do
-		table.insert(list, { kind = "camp", tid = c.id, text = "Лагерь ур." .. c.lv, col = C.red })
+		local label = c.post and ("Крепость рег." .. (c.region or "?")) or ("Лагерь ур." .. c.lv)
+		table.insert(list, { kind = "camp", tid = c.id, text = label, col = c.post and Color3.fromRGB(160, 68, 36) or C.red })
 	end
 	if w.fort then
 		table.insert(list, { kind = "fort", tid = w.fort.id, text = "Цитадель", col = Color3.fromRGB(150, 40, 40) })
 	end
 	local me = App.me
+	local addedFoe = {}
 	for _, x in ipairs(w.wars or {}) do
 		local foe = nil
 		if me and x.a == me.uid then
@@ -274,7 +276,8 @@ local function rebuildTargets()
 		elseif me and x.b == me.uid then
 			foe = x.a
 		end
-		if foe then
+		if foe and not addedFoe[foe] then
+			addedFoe[foe] = true
 			local name = "Город"
 			for _, c in ipairs(w.cities) do
 				if c.uid == foe then
@@ -282,6 +285,21 @@ local function rebuildTargets()
 				end
 			end
 			table.insert(list, { kind = "city", tid = foe, text = "Осада: " .. name, col = Color3.fromRGB(180, 60, 150) })
+		end
+	end
+	if me and me.ally and me.ally.id ~= 0 then
+		local warAllies = {}
+		for _, aw in ipairs(me.allyWars or {}) do
+			local oid = aw.other or aw.otherId
+			if oid then
+				warAllies[oid] = true
+			end
+		end
+		for _, c in ipairs(w.cities) do
+			if c.uid ~= me.uid and (c.allyId or 0) ~= 0 and warAllies[c.allyId] and not addedFoe[c.uid] then
+				addedFoe[c.uid] = true
+				table.insert(list, { kind = "city", tid = c.uid, text = "Враг: " .. c.name:sub(1, 8), col = Color3.fromRGB(180, 60, 150) })
+			end
 		end
 	end
 	for _, nd in ipairs(w.nodes) do
@@ -303,7 +321,7 @@ local function marchPanel()
 	local m = Kit.modal("march", "Поход", 680, 640)
 	marchUi.target = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 40), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	marchUi.verdict = Kit.label(m.body, "", 13, { Size = UDim2.new(1, -6, 0, 36), LayoutOrder = 2, TextWrapped = true })
-	marchUi.targetBox = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 96), LayoutOrder = 3 }, m.body)
+	marchUi.targetBox = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, -6, 0, 104), ScrollBarThickness = 4, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, m.body)
 	local grid = Kit.new("UIGridLayout", { CellSize = UDim2.fromOffset(120, 30), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, marchUi.targetBox)
 	local _ = grid
 	local cmdRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 62), LayoutOrder = 4 }, m.body)
@@ -563,9 +581,12 @@ local function allyPanel()
 	}, createRow)
 	Kit.corner(box, 8)
 	Kit.button(createRow, "Создать", function()
-		if #box.Text >= 3 then
+		local len = utf8.len(box.Text) or #box.Text
+		if len >= 3 then
 			App.cmd("ally_create", box.Text)
 			box.Text = ""
+		else
+			Kit.toast("Введите не менее 3 символов", "warn")
 		end
 	end, { Size = UDim2.fromOffset(146, 38), Position = UDim2.new(1, -146, 0, 0), TextSize = 14 })
 
@@ -658,6 +679,11 @@ local function refreshAlly()
 	local dirItems = (Panels.allyDir and Panels.allyDir.items) or me.allies or {}
 	local dirPage = (Panels.allyDir and Panels.allyDir.page) or (Panels.allyPage or 1)
 	local dirMore = Panels.allyDir and Panels.allyDir.hasMore or false
+
+	-- сбрасываем устаревшие детали при выходе или смене альянса
+	if not me.ally or (Panels.allyDetail and Panels.allyDetail.id and Panels.allyDetail.id ~= me.ally.id) then
+		Panels.allyDetail = nil
+	end
 
 	local sig = (me.ally and ("in" .. me.ally.id .. me.ally.role) or "out") .. "|p" .. dirPage .. (dirMore and "+" or "-")
 	for _, inv in ipairs(me.invites or {}) do
@@ -769,7 +795,13 @@ local function refreshAlly()
 		local boxCard = Kit.card(Panels.allyInspectBox, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Color3.fromRGB(22, 48, 92) })
 		Kit.pad(boxCard, 10)
 		Kit.new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, boxCard)
-		Kit.label(boxCard, "Состав [" .. ins.tag .. "] " .. ins.name .. " · очки " .. Util.fmt(ins.score or 0), 14, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi, LayoutOrder = 1 })
+		local head = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 1 }, boxCard)
+		Kit.label(head, "Состав [" .. ins.tag .. "] " .. ins.name .. " · очки " .. Util.fmt(ins.score or 0), 14, { Size = UDim2.new(1, -34, 1, 0), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+		Kit.button(head, "X", function()
+			Panels.allyInspected = nil
+			lastAllySig = ""
+			Panels.refresh()
+		end, { Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, -26, 0, 1), TextSize = 11, BackgroundColor3 = C.red, TextColor3 = C.text })
 		for idx, mm in ipairs(ins.members or {}) do
 			local rText = mm.role == "leader" and " (лидер)" or ""
 			Kit.label(boxCard, idx .. ". " .. mm.name .. rText .. " — очки " .. Util.fmt(mm.score), 12, { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 + idx })
@@ -900,15 +932,33 @@ end
 local function refreshShop()
 	local me = App.me
 	for key, r in pairs(Panels.shopRows or {}) do
-		local price = productPrice(r.prod.id, Enum.InfoType.Product)
+		local configured = type(r.prod.id) == "number" and r.prod.id > 0
 		local owned = key == "starter" and me and me.starter
-		r.buy.Text = owned and "Получено" or ("Купить · " .. price)
-		Kit.setEnabled(r.buy, not owned)
+		if not configured then
+			r.buy.Text = "Не настроено"
+			Kit.setEnabled(r.buy, false)
+		elseif owned then
+			r.buy.Text = "Получено"
+			Kit.setEnabled(r.buy, false)
+		else
+			local price = productPrice(r.prod.id, Enum.InfoType.Product)
+			r.buy.Text = "Купить · " .. price
+			Kit.setEnabled(r.buy, true)
+		end
 	end
 	if Panels.vipBuy then
+		local configured = type(Config.Vip.id) == "number" and Config.Vip.id > 0
 		local owned = me and me.vip
-		Panels.vipBuy.Text = owned and "VIP активен" or ("Получить · " .. productPrice(Config.Vip.id, Enum.InfoType.GamePass))
-		Kit.setEnabled(Panels.vipBuy, not owned)
+		if owned then
+			Panels.vipBuy.Text = "VIP активен"
+			Kit.setEnabled(Panels.vipBuy, false)
+		elseif not configured then
+			Panels.vipBuy.Text = "Не настроено"
+			Kit.setEnabled(Panels.vipBuy, false)
+		else
+			Panels.vipBuy.Text = "Получить · " .. productPrice(Config.Vip.id, Enum.InfoType.GamePass)
+			Kit.setEnabled(Panels.vipBuy, true)
+		end
 	end
 end
 
@@ -972,9 +1022,11 @@ local function refreshMap()
 		Kit.label(cell, "Регион " .. i, 14, { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 20), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
 		Kit.label(cell, who, 12, { Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 18), TextWrapped = true })
 		Kit.label(cell, status, 11, { Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -20, 0, 16), TextColor3 = C.sub })
+		local myAlly = me.ally and me.ally.id or 0
 		local mineRegion = reg and reg.owner == me.uid
-		local canAttack = reg ~= nil and reg.postAlive and not mineRegion
-		local label = mineRegion and "Ваша земля" or "Атаковать крепость"
+		local allyRegion = reg and myAlly ~= 0 and reg.ally == myAlly
+		local canAttack = reg ~= nil and reg.postAlive and not mineRegion and not allyRegion
+		local label = mineRegion and "Ваша земля" or (allyRegion and "Земля альянса" or "Атаковать крепость")
 		local btn = Kit.button(cell, label, function()
 			if canAttack then
 				Kit.close("map")
@@ -1028,6 +1080,9 @@ local function settingsPanel()
 		App.emit("quality")
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14, BackgroundColor3 = Color3.fromRGB(70, 110, 180), TextColor3 = C.text })
 	qBtn.Text = "Графика: " .. qualityLabel(App.settings.quality or "high")
+	App.on("quality", function()
+		qBtn.Text = "Графика: " .. qualityLabel(App.settings.quality or "high")
+	end)
 	Kit.button(m.body, "Как играть", function()
 		Kit.open("help")
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14 })
@@ -1092,16 +1147,24 @@ function Panels.build()
 		elseif data.kind == "ally" then
 			Panels.allyDetail = data.data
 			lastAllySig = ""
+			Panels.refresh()
 		elseif data.kind == "ally_list" then
 			Panels.allyDir = data.data
 			if data.data and data.data.page then
 				Panels.allyPage = data.data.page
 			end
 			lastAllySig = ""
+			Panels.refresh()
 		elseif data.kind == "ally_inspect" then
 			Panels.allyInspected = data.data
 			lastAllySig = ""
+			Panels.refresh()
 		end
+	end)
+	App.on("me", Panels.refresh)
+	App.on("world", Panels.refresh)
+	App.on("modal", function()
+		Panels.refresh()
 	end)
 end
 

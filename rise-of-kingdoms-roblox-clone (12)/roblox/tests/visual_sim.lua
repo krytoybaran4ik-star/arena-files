@@ -137,7 +137,7 @@ Inst.__index = function(o, k)
 		return rawget(o, "__class")
 	elseif methods[k] then
 		return methods[k]
-	elseif k == "Ended" then
+	elseif k == "Ended" or k == "Destroying" then
 		return { Connect = function() end }
 	elseif k == "Position" then
 		-- как в Roblox: позиция детали выводится из CFrame
@@ -735,6 +735,66 @@ do
 	check("возврат LOW → HIGH восстанавливает точную сцену без утечек",
 		bBack.total == bHigh.total and bBack.audit and countAllRootParts(sBack.root) == bBack.total + bBack.anchors,
 		bBack.total .. " == " .. bHigh.total)
+end
+
+print("== 6.3.1 Двухфазное переключение качества: 60 циклов, стены в LOW, выбор, нулевой снаряд")
+do
+	local V = freshVisuals(WORLD, PER, ConfigReal.FxBudget)
+	local w = makeWorld(8, 8)
+	V.setQuality("high")
+	V.applyWorld(w)
+	local bHigh0 = V.budget()
+	V.select("city:1")
+	advance(V, 0.05)
+
+	-- 60 переключений подряд по циклу HIGH → LOW → MEDIUM → HIGH
+	local seq = { "low", "medium", "high" }
+	local okAll = true
+	for i = 1, 60 do
+		local m = seq[((i - 1) % 3) + 1]
+		local ok = V.setQuality(m)
+		advance(V, 0.02)
+		local b = V.budget()
+		local st = worldStats()
+		if not ok or not b.audit or b.activeQuality ~= m or countAllRootParts(st.root) ~= b.total + b.anchors then
+			okAll = false
+		end
+	end
+	local bAfter = V.budget()
+	local sAfter = worldStats()
+	check("60 переключений качества: ноль утечек, audit OK, части == total + anchors",
+		okAll and bAfter.total == bHigh0.total and countAllRootParts(sAfter.root) == bAfter.total + bAfter.anchors,
+		string.format("%d == %d, anchors=%d", bAfter.total, bHigh0.total, bAfter.anchors))
+	check("выделение (Selection) сохраняется после переключения качества", bAfter.anchors == bHigh0.anchors + 1,
+		string.format("anchors %d == %d", bAfter.anchors, bHigh0.anchors + 1))
+
+	-- в LOW сохраняются несущие стены города и воротная башня (крупные core-детали)
+	V.setQuality("low")
+	local cityModel = V.itemModel("city:1")
+	local wallParts = 0
+	if cityModel then
+		for ch in pairs(cityModel.__children) do
+			if ch.ClassName == "Part" and ch.Size and math.max(ch.Size.X, ch.Size.Y, ch.Size.Z) >= 6 then
+				wallParts = wallParts + 1
+			end
+		end
+	end
+	check("в режиме LOW сохраняются основные стены и башня города", wallParts >= 9, tostring(wallParts))
+
+	-- переключение через applyWorld (если App.settings.quality изменился извне) использует двухфазный rebuild
+	loadModule("src/Client/App").settings.quality = "medium"
+	V.applyWorld(w)
+	advance(V, 0.02)
+	local bMedExt = V.budget()
+	check("applyWorld запускает двухфазный rebuild при смене App.settings.quality",
+		bMedExt.activeQuality == "medium" and bMedExt.audit and not V.isRebuilding(),
+		tostring(bMedExt.activeQuality))
+
+	-- нулевая дистанция снаряда не даёт NaN
+	V.setQuality("high")
+	V.fx({ { k = "arrow", ax = 10, az = 10, bx = 10, bz = 10, c = 1 } })
+	advance(V, 0.2)
+	check("снаряд с совпадающими a и b не роняет Visuals.step", V.budget().audit and V.budget().fx >= 0)
 end
 
 print(string.format("\nИтого проверок графики: %d ок, %d ошибок", passed, failed))

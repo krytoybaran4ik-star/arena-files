@@ -38,9 +38,18 @@ function Sfx.play(name, vol)
 	s.PlaybackSpeed = def.pitch * (1 + (math.random() - 0.5) * 0.12)
 	s.Parent = folder
 	active = active + 1
-	s.Ended:Connect(function()
-		active = active - 1
-	end)
+	local released = false
+	local function release()
+		if released then
+			return
+		end
+		released = true
+		active = math.max(0, active - 1)
+	end
+	s.Ended:Connect(release)
+	if s.Destroying then
+		s.Destroying:Connect(release)
+	end
 	s:Play()
 	Debris:AddItem(s, 6)
 end

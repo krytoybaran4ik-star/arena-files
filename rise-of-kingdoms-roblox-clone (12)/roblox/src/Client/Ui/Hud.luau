@@ -36,37 +36,37 @@ local function buildTop(screen)
 	local bar = Kit.new("Frame", { Name = "TopBar", BackgroundColor3 = Color3.fromRGB(8, 20, 46), BackgroundTransparency = 0.1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54), ZIndex = 5 }, screen)
 	Kit.new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(14, 36, 80), Color3.fromRGB(6, 16, 36)), Rotation = 90 }, bar)
 
-	local logo = Kit.label(bar, "BLOCKDOMS", 17, { Position = UDim2.fromOffset(12, 6), Size = UDim2.fromOffset(170, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
-	R.worldLv = Kit.label(bar, "Мир ур. 1", 12, { Position = UDim2.fromOffset(12, 28), Size = UDim2.fromOffset(170, 18), TextColor3 = C.sub })
+	local logo = Kit.label(bar, "BLOCKDOMS", 15, { Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(118, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+	R.worldLv = Kit.label(bar, "Мир ур. 1", 11, { Position = UDim2.fromOffset(10, 28), Size = UDim2.fromOffset(118, 18), TextColor3 = C.sub })
 
-	local resRow = Kit.new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, -330, 0, 7), Size = UDim2.fromOffset(660, 42), ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
-	R.res = {}
-	for _, k in ipairs(Config.Res) do
-		local chip = Kit.card(resRow, { Size = UDim2.fromOffset(158, 42), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
-		Kit.stroke(chip, rgb(Config.ResColor[k]), 1.2)
-		Kit.badge(chip, Config.ResLetter[k], rgb(Config.ResColor[k]), 26).Position = UDim2.fromOffset(8, 8)
-		local amount = Kit.label(chip, "0", 15, { Position = UDim2.fromOffset(40, 3), Size = UDim2.new(1, -44, 0, 20), Font = Enum.Font.GothamBold, ZIndex = 7 })
-		local rate = Kit.label(chip, "+0/с", 11, { Position = UDim2.fromOffset(40, 22), Size = UDim2.new(1, -44, 0, 16), TextColor3 = Color3.fromRGB(150, 235, 130), ZIndex = 7 })
-		R.res[k] = { amount = amount, rate = rate, chip = chip }
-	end
-
-	local right = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(440, 38), ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
-	R.score = Kit.label(right, "Очки 0", 13, { Size = UDim2.fromOffset(120, 36), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 7 })
+	local right = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(330, 38), ZIndex = 6 }, bar)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
+	R.score = Kit.label(right, "Очки 0", 12, { Size = UDim2.fromOffset(96, 36), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 7 })
 	R.score.BackgroundTransparency = 0
 	R.score.BackgroundColor3 = Color3.fromRGB(10, 26, 60)
 	Kit.corner(R.score, 9)
 	R.allyBtn = Kit.button(right, "Альянс", function()
 		Kit.open("ally")
-	end, { Size = UDim2.fromOffset(104, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(82, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
 	Kit.button(right, "Рейтинг", function()
 		App.cmd("rank")
 		Kit.open("rank")
-	end, { Size = UDim2.fromOffset(90, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(74, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
 	Kit.button(right, "Меню", function()
 		Kit.open("settings")
-	end, { Size = UDim2.fromOffset(72, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(60, 72, 100), TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(58, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(60, 72, 100), TextColor3 = C.text })
+
+	local resRow = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(132, 6), Size = UDim2.new(1, -478, 0, 42), ScrollBarThickness = 0, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ZIndex = 6 }, bar)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
+	R.res = {}
+	for _, k in ipairs(Config.Res) do
+		local chip = Kit.card(resRow, { Size = UDim2.fromOffset(118, 40), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
+		Kit.stroke(chip, rgb(Config.ResColor[k]), 1.2)
+		Kit.badge(chip, Config.ResLetter[k], rgb(Config.ResColor[k]), 24).Position = UDim2.fromOffset(6, 8)
+		local amount = Kit.label(chip, "0", 13, { Position = UDim2.fromOffset(34, 2), Size = UDim2.new(1, -38, 0, 19), Font = Enum.Font.GothamBold, ZIndex = 7 })
+		local rate = Kit.label(chip, "+0/с", 10, { Position = UDim2.fromOffset(34, 21), Size = UDim2.new(1, -38, 0, 15), TextColor3 = Color3.fromRGB(150, 235, 130), ZIndex = 7 })
+		R.res[k] = { amount = amount, rate = rate, chip = chip }
+	end
 end
 
 local function buildDock(screen)
@@ -92,14 +92,16 @@ local function buildPanels(screen)
 	R.trayRow = trayRow
 
 	-- баннер налёта
-	R.alert = Kit.card(screen, { Name = "Alert", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.fromOffset(520, 40), BackgroundColor3 = Color3.fromRGB(150, 30, 30), Visible = false, ZIndex = 8 })
+	R.alert = Kit.card(screen, { Name = "Alert", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0.88, 0, 0, 40), BackgroundColor3 = Color3.fromRGB(150, 30, 30), Visible = false, ZIndex = 8 })
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 40), MinSize = Vector2.new(220, 36) }, R.alert)
 	Kit.stroke(R.alert, Color3.fromRGB(255, 180, 170), 1.5)
-	R.alertText = Kit.label(R.alert, "", 14, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 9 })
+	R.alertText = Kit.label(R.alert, "", 13, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 9 })
 
 	-- баннер события
-	R.event = Kit.card(screen, { Name = "Event", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 106), Size = UDim2.fromOffset(520, 30), BackgroundColor3 = Color3.fromRGB(96, 70, 16), Visible = false, ZIndex = 8 })
+	R.event = Kit.card(screen, { Name = "Event", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 106), Size = UDim2.new(0.88, 0, 0, 30), BackgroundColor3 = Color3.fromRGB(96, 70, 16), Visible = false, ZIndex = 8 })
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 30), MinSize = Vector2.new(220, 28) }, R.event)
 	Kit.stroke(R.event, C.goldHi, 1.2)
-	R.eventText = Kit.label(R.event, "", 13, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
+	R.eventText = Kit.label(R.event, "", 12, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
 
 	-- карточка заданий слева
 	R.tasks = Kit.frame(screen, { Name = "Tasks", Position = UDim2.fromOffset(10, 64), Size = UDim2.fromOffset(250, 150), ZIndex = 6 })
@@ -217,6 +219,23 @@ local function describe(sel)
 			text = text .. "\nВойна: очки " .. mine .. ":" .. theirs .. " · до конца " .. fmtSec(war.left)
 			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, { text = "Мир", fn = function() App.cmd("war_peace", c.uid) end }
 		end
+		local allyWar = nil
+		local myAllyId = me.ally and me.ally.id or 0
+		if myAllyId ~= 0 and (c.allyId or 0) ~= 0 and c.allyId ~= myAllyId then
+			for _, aw in ipairs(me.allyWars or {}) do
+				if aw.other == c.allyId or aw.otherId == c.allyId then
+					allyWar = aw
+					break
+				end
+			end
+		end
+		if allyWar then
+			text = text .. "\nВойна альянсов: [" .. tostring(allyWar.tag or c.tag) .. "] · до конца " .. fmtSec(allyWar.left or 0)
+			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, nil
+		end
+		if myAllyId ~= 0 and c.allyId == myAllyId then
+			return title, text .. "\nГород вашего альянса", nil, nil
+		end
 		if c.protected then
 			return title, text .. "\nЗащита новичка: войну объявить нельзя", nil, nil
 		end
@@ -252,15 +271,16 @@ local function describe(sel)
 			end
 		end
 		table.insert(lines, def.desc)
+		local ownBld = sel.uid == me.uid
 		local a = nil
-		if b.lv < Config.maxLevel(sel.t, c.hall) and b.left <= 0 then
+		if ownBld and b.lv < Config.maxLevel(sel.t, c.hall) and b.left <= 0 then
 			a = { text = "Улучшить", fn = function() App.cmd("upgrade", sel.t) end }
 		end
 		local bb = nil
-		if def.trains and b.lv > 0 and b.left <= 0 then
+		if ownBld and def.trains and b.lv > 0 and b.left <= 0 then
 			bb = { text = "Обучить 50", fn = function() App.cmd("train", sel.t, def.trains, 50) end }
 		end
-		return def.name, table.concat(lines, "\n"), a, bb
+		return (ownBld and def.name or (def.name .. " (" .. c.name .. ")")), table.concat(lines, "\n"), a, bb
 	elseif sel.kind == "camp" then
 		local c = findIn(w.camps, sel.id)
 		if not c then
@@ -268,7 +288,20 @@ local function describe(sel)
 		end
 		local pct = c.wallMax > 0 and math.floor(100 * c.wall / c.wallMax + 0.5) or 0
 		local text = "Войск: " .. Util.fmt(c.n) .. "\nСтена: " .. pct .. "%\nДобыча: еда, дерево, камень, золото"
-		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "camp", tid = c.id }) end }, nil
+		local atk = { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "camp", tid = c.id }) end }
+		if c.post then
+			for _, r in ipairs(w.regions or {}) do
+				if r.id == c.region then
+					local myAlly = me.ally and me.ally.id or 0
+					if r.owner == me.uid or (myAlly ~= 0 and r.ally == myAlly) then
+						text = text .. "\nВаша крепость (защищает регион)"
+						atk = nil
+					end
+					break
+				end
+			end
+		end
+		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, atk, nil
 	elseif sel.kind == "fort" then
 		local f = w.fort
 		if not f or f.id ~= sel.id then

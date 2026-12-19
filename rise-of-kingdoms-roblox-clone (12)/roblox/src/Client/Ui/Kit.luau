@@ -205,6 +205,8 @@ function Kit.open(name)
 	for k, m in pairs(modals) do
 		m.frame.Visible = (k == name)
 	end
+	local App = require(script.Parent.Parent:WaitForChild("App"))
+	App.emit("modal", name)
 end
 
 function Kit.close(name)
@@ -261,7 +263,9 @@ function Kit.toast(text, kind)
 		if t.Parent then
 			TweenService:Create(t, TweenInfo.new(0.4), { BackgroundTransparency = 1 }):Play()
 			task.wait(0.45)
-			t:Destroy()
+			if t.Parent then
+				t:Destroy()
+			end
 		end
 	end)
 end

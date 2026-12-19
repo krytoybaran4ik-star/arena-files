@@ -150,6 +150,7 @@ function Battle.step(A, B, dt, o)
 	end
 	if nB <= 0 then
 		-- защитников нет, но стена ещё стоит: атакующие бьют только по ней
+		local beforeA = counts(A)
 		if (o.tower or 0) > 0 then
 			-- башни продолжают обстреливать атакующих, пока стоит стена
 			distribute(A, (o.tower or 0) * K * dt)
@@ -170,6 +171,10 @@ function Battle.step(A, B, dt, o)
 			end
 			r.wallDmg = wd * K * dt
 			r.wall = math.max(0, wall0 - r.wallDmg)
+		end
+		local afterA = counts(A)
+		for i = 1, #A do
+			r.killsA[i] = beforeA[i] - afterA[i]
 		end
 		return r
 	end
@@ -486,7 +491,7 @@ function City.trainWhy(p, t, troop, n)
 	if #b.q >= Config.QueueMax then
 		return "Очередь обучения заполнена"
 	end
-	if n < 1 or n > 500 then
+	if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge or math.floor(n) ~= n or n < 1 or n > 500 then
 		return "Укажите от 1 до 500 бойцов"
 	end
 	if not City.canPay(p, Config.troopCost(troop, n)) then
@@ -1762,6 +1767,33 @@ local Store = require(script.Parent:WaitForChild("Store"))
 
 local Commands = {}
 local rate = {}
+local lookupCache = {} -- "u:<uid>" / "n:<lower>" -> { val, t }
+local lookupRate = {} -- uid -> lastApiCallClock
+local LOOKUP_TTL = 120
+local LOOKUP_COOLDOWN = 1.5
+
+local function finiteInt(v)
+	local n = tonumber(v)
+	if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge then
+		return nil
+	end
+	return math.floor(n)
+end
+
+local function allowLookup(uid)
+	local now = os.clock()
+	local prev = lookupRate[uid]
+	if prev and (now - prev) < LOOKUP_COOLDOWN then
+		return false
+	end
+	lookupRate[uid] = now
+	return true
+end
+
+function Commands.onLeave(uid)
+	rate[uid] = nil
+	lookupRate[uid] = nil
+end
 
 local function allowed(uid)
 	local now = os.clock()
@@ -1813,20 +1845,24 @@ handlers.train = function(p, _, t, troop, n)
 	if not isStr(t) or not isStr(troop) or not Config.Troops[troop] then
 		return "Неверный приказ обучения"
 	end
-	n = math.floor(tonumber(n) or 0)
-	local b, why = City.train(p, t, troop, n)
+	local count = finiteInt(n)
+	if not count then
+		return "Укажите от 1 до 500 бойцов"
+	end
+	local b, why = City.train(p, t, troop, count)
 	if not b then
 		return why
 	end
 	-- задание «обучите войска» засчитывается по готовым бойцам (Progress.onTrained), без двойного счёта
-	return nil, "В очередь: " .. n .. " " .. Config.Troops[troop].name
+	return nil, "В очередь: " .. count .. " " .. Config.Troops[troop].name
 end
 
 handlers.march = function(p, _, cmdId, req, kind, tid)
 	if not isStr(cmdId) or type(req) ~= "table" or not isStr(kind) then
 		return "Неверный приказ похода"
 	end
-	local err = Match.dispatch(p, cmdId, req, kind, tonumber(tid))
+	local id = finiteInt(tid)
+	local err = Match.dispatch(p, cmdId, req, kind, id)
 	if err then
 		return err
 	end
@@ -1837,7 +1873,11 @@ handlers.march = function(p, _, cmdId, req, kind, tid)
 end
 
 handlers.recall = function(p, _, mid)
-	local err = Match.recall(p, tonumber(mid))
+	local id = finiteInt(mid)
+	if not id then
+		return "Неверный приказ отзыва"
+	end
+	local err = Match.recall(p, id)
 	if err then
 		return err
 	end
@@ -1845,7 +1885,11 @@ handlers.recall = function(p, _, mid)
 end
 
 handlers.claim = function(p, _, idx)
-	local ok, text = Progress.claim(p, math.floor(tonumber(idx) or 0))
+	local i = finiteInt(idx)
+	if not i or i < 1 then
+		return "Неверное задание"
+	end
+	local ok, text = Progress.claim(p, i)
 	if not ok then
 		return text
 	end
@@ -1864,7 +1908,11 @@ handlers.ally_create = function(p, _, name)
 end
 
 handlers.ally_join = function(p, _, id)
-	local err = Social.join(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.join(p.uid, aid)
 	if err then
 		return err
 	end
@@ -1880,7 +1928,11 @@ handlers.ally_leave = function(p)
 end
 
 handlers.ally_detail = function(p, player, id)
-	local d = Social.detail(math.floor(tonumber(id) or 0), true)
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return nil
+	end
+	local d = Social.detail(aid, true)
 	if d and player and Session.remotes then
 		Session.remotes.Rank:FireClient(player, { kind = "ally", data = d })
 	end
@@ -1888,7 +1940,11 @@ handlers.ally_detail = function(p, player, id)
 end
 
 handlers.ally_inspect = function(p, player, id)
-	local d = Social.detail(math.floor(tonumber(id) or 0), true)
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Альянс не найден"
+	end
+	local d = Social.detail(aid, true)
 	if not d then
 		return "Альянс не найден"
 	end
@@ -1900,7 +1956,8 @@ end
 
 handlers.ally_list = function(p, player, page, query)
 	local q = type(query) == "string" and string.sub(query, 1, 40) or ""
-	local res = Social.directory({ page = tonumber(page) or 1, query = q })
+	local pg = finiteInt(page) or 1
+	local res = Social.directory({ page = math.max(1, pg), query = q })
 	if player and Session.remotes then
 		Session.remotes.Rank:FireClient(player, { kind = "ally_list", data = res })
 	end
@@ -1908,14 +1965,32 @@ handlers.ally_list = function(p, player, page, query)
 end
 
 handlers.rank = function(p, player)
+	if not allowLookup(p.uid) then
+		return "Подождите секунду перед обновлением рейтинга"
+	end
 	local list = {}
+	local now = os.clock()
+	local fetched = 0
 	for i, e in ipairs(Store.top(10)) do
 		local name = "Игрок " .. tostring(e.uid)
-		local ok, n = pcall(function()
-			return game:GetService("Players"):GetNameFromUserIdAsync(e.uid)
-		end)
-		if ok and n then
-			name = n
+		local rt = Session.rtOf(e.uid)
+		if rt and rt.name then
+			name = rt.name
+		else
+			local ck = "u:" .. tostring(e.uid)
+			local cached = lookupCache[ck]
+			if cached and (now - cached.t) < LOOKUP_TTL then
+				name = cached.val
+			elseif fetched < 5 then
+				fetched = fetched + 1
+				local ok, n = pcall(function()
+					return game:GetService("Players"):GetNameFromUserIdAsync(e.uid)
+				end)
+				if ok and n then
+					name = n
+				end
+				lookupCache[ck] = { val = name, t = now }
+			end
 		end
 		list[i] = { name = name, score = e.score, uid = e.uid }
 	end
@@ -1926,29 +2001,47 @@ handlers.rank = function(p, player)
 end
 
 handlers.ally_invite = function(p, _, target)
-	local toUid = tonumber(target)
+	local toUid = finiteInt(target)
 	if not toUid and type(target) == "string" and #target > 0 and #target <= 40 then
-		-- сперва ищем среди онлайн на этом сервере, затем — глобально через сервис Players
+		-- сперва ищем среди онлайн на этом сервере, затем — глобально через сервис Players (с кэшем и троттлингом)
+		local cleanName = target:match("^%s*(.-)%s*$") or ""
+		if #cleanName == 0 then
+			return "Игрок не найден"
+		end
 		for _, op in ipairs(Session.online()) do
 			local rt = Session.rtOf(op.uid)
-			if rt and string.lower(rt.name) == string.lower(target) then
+			if rt and string.lower(rt.name) == string.lower(cleanName) then
 				toUid = op.uid
 				break
 			end
 		end
 		if not toUid then
-			local ok, resolved = pcall(function()
-				return game:GetService("Players"):GetUserIdFromNameAsync(target)
-			end)
-			if ok and tonumber(resolved) then
-				toUid = tonumber(resolved)
+			local ck = "n:" .. string.lower(cleanName)
+			local now = os.clock()
+			local cached = lookupCache[ck]
+			if cached and (now - cached.t) < LOOKUP_TTL then
+				toUid = cached.val
+			else
+				if not allowLookup(p.uid) then
+					return "Подождите секунду перед новым поиском игрока"
+				end
+				local ok, resolved = pcall(function()
+					return game:GetService("Players"):GetUserIdFromNameAsync(cleanName)
+				end)
+				if ok and finiteInt(resolved) and finiteInt(resolved) > 0 then
+					toUid = finiteInt(resolved)
+					lookupCache[ck] = { val = toUid, t = now }
+				end
 			end
 		end
 		if not toUid then
 			return "Игрок не найден"
 		end
 	end
-	local err = Social.invite(p.uid, math.floor(toUid or 0))
+	if not toUid or toUid <= 0 then
+		return "Укажите корректный ID игрока"
+	end
+	local err = Social.invite(p.uid, toUid)
 	if err then
 		return err
 	end
@@ -1956,7 +2049,11 @@ handlers.ally_invite = function(p, _, target)
 end
 
 handlers.ally_accept = function(p, _, id)
-	local err = Social.accept(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.accept(p.uid, aid)
 	if err then
 		return err
 	end
@@ -1964,7 +2061,11 @@ handlers.ally_accept = function(p, _, id)
 end
 
 handlers.ally_decline = function(p, _, id)
-	local err = Social.decline(p.uid, math.floor(tonumber(id) or 0))
+	local aid = finiteInt(id)
+	if not aid or aid <= 0 then
+		return "Неверный альянс"
+	end
+	local err = Social.decline(p.uid, aid)
 	if err then
 		return err
 	end
@@ -1973,7 +2074,14 @@ end
 
 -- Дипломатия: лидер меняет отношение между своим альянсом и другим
 handlers.diplo = function(p, _, otherId, state)
-	local err = Social.diplomacy(p.uid, math.floor(tonumber(otherId) or 0), state)
+	local oid = finiteInt(otherId)
+	if not oid or oid <= 0 then
+		return "Неверный альянс"
+	end
+	if state ~= "war" and state ~= "allied" and state ~= "neutral" then
+		return "Некорректный статус дипломатии"
+	end
+	local err = Social.diplomacy(p.uid, oid, state)
 	if err then
 		return err
 	end
@@ -1982,7 +2090,11 @@ handlers.diplo = function(p, _, otherId, state)
 end
 
 handlers.ally_kick = function(p, _, uid)
-	local err = Social.kick(p.uid, math.floor(tonumber(uid) or 0))
+	local tid = finiteInt(uid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.kick(p.uid, tid)
 	if err then
 		return err
 	end
@@ -1990,7 +2102,11 @@ handlers.ally_kick = function(p, _, uid)
 end
 
 handlers.ally_transfer = function(p, _, uid)
-	local err = Social.transfer(p.uid, math.floor(tonumber(uid) or 0))
+	local tid = finiteInt(uid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.transfer(p.uid, tid)
 	if err then
 		return err
 	end
@@ -1998,7 +2114,11 @@ handlers.ally_transfer = function(p, _, uid)
 end
 
 handlers.war_declare = function(p, _, tid)
-	local err = Match.declareWar(p, math.floor(tonumber(tid) or 0))
+	local id = finiteInt(tid)
+	if not id or id <= 0 then
+		return "Неверная цель"
+	end
+	local err = Match.declareWar(p, id)
 	if err then
 		return err
 	end
@@ -2006,7 +2126,11 @@ handlers.war_declare = function(p, _, tid)
 end
 
 handlers.war_peace = function(p, _, tid)
-	local err = Match.peace(p, math.floor(tonumber(tid) or 0))
+	local id = finiteInt(tid)
+	if not id or id <= 0 then
+		return "Неверная цель"
+	end
+	local err = Match.peace(p, id)
 	if err then
 		return err
 	end
@@ -2086,7 +2210,7 @@ for _, name in ipairs(Config.Remotes) do
 	R[name] = ev
 end
 
-local seed = math.random(1, 1000000)
+local seed = (os.time() % 1000000) + math.random(1, 999999)
 local map = MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
 Session.init(map, R)
 Session.vipCheck = Monetization.checkVip
@@ -2102,11 +2226,17 @@ Session.ready = true
 local function enter(player)
 	task.spawn(function()
 		Session.join(player)
+		if not Session.get(player.UserId) then
+			return
+		end
 		-- членство подгружается из DataStore (переживает рестарт сервера), затем — отложенные награды
 		Social.loadFor(player.UserId)
-		Social.drainCredits(player.UserId, function(c)
-			Session.credit(player.UserId, c)
-		end)
+		local rt = Session.rtOf(player.UserId)
+		if rt and not rt.noSave then
+			Social.drainCredits(player.UserId, function(c)
+				return Session.credit(player.UserId, c)
+			end)
+		end
 	end)
 end
 
@@ -2117,6 +2247,7 @@ end
 Players.PlayerRemoving:Connect(function(player)
 	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером
 	Match.onLeave(player.UserId)
+	Commands.onLeave(player.UserId)
 	Session.leave(player)
 	Social.offline(player.UserId)
 end)
@@ -2184,12 +2315,25 @@ task.spawn(function()
 end)
 
 game:BindToClose(function()
+	local deadline = os.clock() + 25
+	pcall(Social.flushPending)
 	Session.saveAll(true)
-	for _ = 1, 3 do
-		if next(Session.pending) == nil then
+	for _ = 1, 6 do
+		if os.clock() >= deadline then
+			break
+		end
+		local hasPending = next(Session.pending) ~= nil
+			or next(Session.pendingLockRelease) ~= nil
+			or next(Social.pendingCredits) ~= nil
+			or next(Social.pendingCreditRem) ~= nil
+			or #Social.pendingPayouts > 0
+			or next(Social.pendingPayoutJournal) ~= nil
+		pcall(Social.flushPending)
+		if not hasPending then
 			break
 		end
 		Session.retryPending()
+		task.wait(0.25)
 	end
 end)
 
@@ -2639,6 +2783,9 @@ local function spawnFort()
 	local wall = Config.fortWall(S.wl, n)
 	if eventOn("forge") then
 		wall = math.floor(wall * 1.5)
+		S.forgeOn = true
+	else
+		S.forgeOn = false
 	end
 	local cx, cz = MapData.cellToWorld(S.map, S.map.center.i, S.map.center.j)
 	S.fort = {
@@ -3095,27 +3242,41 @@ local function stepSiege(b, dt)
 	end
 	if b.kind == "city" then
 		-- война могла закончиться: атакующие без войны отступают
+		local hadAtk = #b.A > 0
+		local revoked = false
 		for i = #b.A, 1, -1 do
 			local a = b.A[i]
 			if not Match.canAttack(a.uid, b.key) then
 				table.remove(b.A, i)
 				a.battle = nil
+				revoked = true
 				retreat(a)
 			end
+		end
+		if hadAtk and revoked and #b.A == 0 then
+			endBattle(b, "cancelled")
+			return
 		end
 		S.defending[b.key] = true
 	end
 	if b.kind == "camp" and b.ent and b.ent.post then
 		-- война могла закончиться или заключён союз: незаконное нападение прекращается
+		local hadAtk = #b.A > 0
+		local revoked = false
 		for i = #b.A, 1, -1 do
 			local a = b.A[i]
 			local okPost = Match.canAttackPost(a.uid, b.ent)
 			if not okPost then
 				table.remove(b.A, i)
 				a.battle = nil
+				revoked = true
 				Session.notify(a.uid, "Штурм крепости прекращён: право на нападение утрачено", "warn")
 				retreat(a)
 			end
+		end
+		if hadAtk and revoked and #b.A == 0 then
+			endBattle(b, "cancelled")
+			return
 		end
 	end
 	-- пока по цели идёт бой, она не восстанавливает войска и стены
@@ -3296,22 +3457,29 @@ local function cityFalls(b, def, attackers)
 	for _, m in ipairs(attackers) do
 		dealtSum = dealtSum + (m.dealt or 0)
 	end
+	local defAlly = Social.allyOf(def.uid)
+	local scoredAllies = {}
 	for _, m in ipairs(attackers) do
 		local share = dealtSum > 0 and (m.dealt or 0) / dealtSum or 1 / #attackers
+		local myLoot = 0
 		for _, k in ipairs(RES) do
 			local take = avail[k] * f * share
 			m.cargo[k] = m.cargo[k] + take
 			def.res[k] = def.res[k] - take
+			myLoot = myLoot + take
 		end
+		m._lootMsg = myLoot
 		local owner = Session.get(m.uid)
 		if owner then
 			owner.stats.cityHits = owner.stats.cityHits + 1
 			owner.score = owner.score + 250 * S.wl
 		end
 		warPoints(m.uid, def.uid, Config.WarPointsWin)
-	end
-	if attackers[1] then
-		Social.addPoints(Social.allyOf(attackers[1].uid), Social.allyOf(def.uid), Config.AllyPtsWin)
+		local aa = Social.allyOf(m.uid)
+		if aa ~= 0 and defAlly ~= 0 and aa ~= defAlly and not scoredAllies[aa] then
+			scoredAllies[aa] = true
+			Social.addPoints(aa, defAlly, Config.AllyPtsWin)
+		end
 	end
 	local hallMax = Config.hallHp(City.hall(def))
 	def.hallHp = math.max(1, def.hallHp - hallMax * Config.CityHallPct)
@@ -3319,7 +3487,8 @@ local function cityFalls(b, def, attackers)
 	local got = sumRes(avail) * f
 	Session.notify(def.uid, "Ваш город разорён! Потеряно ресурсов: " .. Util.fmt(got) .. ", Ратуша повреждена", "warn")
 	for _, m in ipairs(attackers) do
-		Session.notify(m.uid, "Город «" .. (Session.rtOf(def.uid) and Session.rtOf(def.uid).name or "?") .. "» взят! Добыча в походе: " .. Util.fmt(got * (1 / #attackers)), "good")
+		Session.notify(m.uid, "Город «" .. (Session.rtOf(def.uid) and Session.rtOf(def.uid).name or "?") .. "» взят! Добыча в походе: " .. Util.fmt(m._lootMsg or 0), "good")
+		m._lootMsg = nil
 	end
 	fxPush({ k = "boom", x = b.x, z = b.z, s = 3 })
 end
@@ -3682,6 +3851,14 @@ function Match.declareWar(p, tid)
 	if relState == "allied" then
 		return "Союзников нельзя атаковать"
 	end
+	-- повторная проверка после yield DataStore (защита от одновременных запросов)
+	other = Session.get(tid)
+	if not other or Session.get(p.uid) ~= p then
+		return "Игрок сейчас не в игре"
+	end
+	if warOf(p.uid, tid) then
+		return "Вы уже воюете с этим игроком"
+	end
 	if os.time() < (other.protectUntil or 0) then
 		return "Этот город под защитой новичка"
 	end
@@ -3810,7 +3987,10 @@ function Match.tick(dt)
 	if S.allyAcc >= 10 then
 		local step = S.allyAcc
 		S.allyAcc = 0
-		Social.tick(step)
+		local okS, errS = pcall(Social.tick, step)
+		if not okS then
+			warn("[Blockdoms] ошибка Social.tick: " .. tostring(errS))
+		end
 	end
 
 	for _, m in ipairs(copyList(S.marches)) do
@@ -3882,6 +4062,9 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	if not def or not cmd then
 		return "Нет такого командира"
 	end
+	if type(req) ~= "table" then
+		return "Выберите войска"
+	end
 	if Match.busy(p.uid, cmdId) then
 		return "Командир уже в походе"
 	end
@@ -3891,7 +4074,11 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local troops = zero()
 	local total = 0
 	for _, k in ipairs(TYPES) do
-		local v = math.floor(tonumber(req[k]) or 0)
+		local raw = tonumber(req[k]) or 0
+		if type(raw) ~= "number" or raw ~= raw or raw == math.huge or raw == -math.huge then
+			return "Некорректное число войск"
+		end
+		local v = math.floor(raw)
 		if v < 0 or v > math.floor(p.home[k]) then
 			return "Недостаточно войск в городе"
 		end
@@ -3905,11 +4092,24 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		return "Слишком много войск для этого командира"
 	end
 	if kind == "city" then
-		if type(tid) ~= "number" or tid == p.uid then
+		if type(tid) ~= "number" or tid ~= tid or tid == math.huge or tid == p.uid then
 			return "Неверная цель"
 		end
-		if not Match.canAttack(p.uid, tid, true) then
-			return Match.attackRefusal(p.uid, tid, true)
+		-- одна проверка дипломатии вместо двух последовательных GetAsync
+		local okRel, relState = Social.confirmPlayers(p.uid, tid, true)
+		if not okRel then
+			return "Не удалось подтвердить дипломатию: сервер занят, попробуйте позже"
+		end
+		if relState == "allied" then
+			return "Союзников нельзя атаковать"
+		end
+		local atWar = warOf(p.uid, tid) or relState == "war"
+		if not atWar then
+			return "Нападать можно только на врага: объявите войну игроку или альянсу"
+		end
+		local targetPlayer = Session.get(tid)
+		if targetPlayer and os.time() < (targetPlayer.protectUntil or 0) then
+			return "Этот город под защитой новичка"
 		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
@@ -3924,10 +4124,6 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 			return why
 		end
 	end
-	if kind == "city" then
-		-- нападающий теряет собственную защиту новичка: нельзя атаковать и оставаться неуязвимым
-		p.protectUntil = 0
-	end
 	if kind == "node" and target.a <= 0.5 then
 		return "Ресурс уже истощён"
 	end
@@ -3941,6 +4137,26 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local path = MapData.path(S.map, pl.x, pl.z, sx, sz)
 	if not path then
 		return "Нет пути к цели"
+	end
+
+	-- повторная проверка после yield DataStore (защита от двойной отправки войск/командира)
+	if Session.get(p.uid) ~= p then
+		return "Игрок вышел из игры"
+	end
+	if Match.busy(p.uid, cmdId) then
+		return "Командир уже в походе"
+	end
+	if #marchesOf(p.uid) >= City.slots(p) then
+		return "Все походы заняты"
+	end
+	for _, k in ipairs(TYPES) do
+		if troops[k] > math.floor(p.home[k]) then
+			return "Недостаточно войск в городе"
+		end
+	end
+	if kind == "city" then
+		-- нападающий теряет собственную защиту новичка только когда поход действительно вышел
+		p.protectUntil = 0
 	end
 
 	for _, k in ipairs(TYPES) do
@@ -4006,6 +4222,10 @@ function Match.onLeave(uid)
 		if r.uid == uid then
 			r.dead = true
 		end
+	end
+	local p = Session.get(uid)
+	if p then
+		flushPending(p)
 	end
 	-- регионы одиночки без альянса освобождаются: воевать с владельцем, которого нет на сервере, нельзя
 	for _, reg in pairs(Territory.regions) do
@@ -4079,19 +4299,21 @@ local Progress = require(script.Parent:WaitForChild("Progress"))
 
 local Monetization = {}
 local byId = {}
+local inFlight = {} -- uid -> true: защита от одновременной обработки чеков одного игрока
 Monetization.REPEAT_GOLD = 400 -- компенсация за повторную покупку одноразового товара
+Monetization.MAX_RECEIPTS = 200
 
 function Monetization.index()
 	byId = {}
 	for _, prod in ipairs(Config.Products) do
-		if prod.id ~= 0 then
+		if type(prod.id) == "number" and prod.id > 0 then
 			byId[prod.id] = prod
 		end
 	end
 end
 
 function Monetization.checkVip(uid)
-	if Config.Vip.id == 0 then
+	if type(Config.Vip.id) ~= "number" or Config.Vip.id <= 0 then
 		return false
 	end
 	local ok, owns = pcall(function()
@@ -4100,35 +4322,74 @@ function Monetization.checkVip(uid)
 	return ok and owns == true
 end
 
--- Применяет товар к профилю. Возвращает "granted", "repeat" или "bad".
+-- Применяет товар к профилю и сохраняет точный журнал отката на случай сбоя DataStore.
 local function apply(p, prod)
 	local g = prod.grant
+	local undo = { res = nil, troops = nil, cmds = nil, blds = nil, hallHp = nil, starter = nil }
 	if prod.once and p.starter then
+		undo.res = Util.copy(p.res)
 		City.addRes(p, { gold = Monetization.REPEAT_GOLD })
-		return "repeat"
+		return "repeat", undo
 	end
 	if g.res then
+		undo.res = Util.copy(p.res)
 		City.addRes(p, g.res)
 	end
 	if g.troops then
+		undo.troops = Util.copy(p.home)
 		for k, v in pairs(g.troops) do
 			p.home[k] = p.home[k] + v
 		end
 	end
 	if g.xp then
+		undo.cmds = Util.copy(p.cmds)
 		Progress.addXp(p, g.xp)
 	end
 	if g.instant then
+		undo.blds = Util.copy(p.blds)
+		undo.hallHp = p.hallHp
+		undo.troops = undo.troops or Util.copy(p.home)
 		City.instant(p)
 	end
 	if prod.once then
+		undo.starter = p.starter
 		p.starter = true
 	end
-	return "granted"
+	return "granted", undo
+end
+
+local function revert(p, undo, pid)
+	if undo.res then
+		p.res = undo.res
+	end
+	if undo.troops then
+		p.home = undo.troops
+	end
+	if undo.cmds then
+		p.cmds = undo.cmds
+	end
+	if undo.blds then
+		p.blds = undo.blds
+	end
+	if undo.hallHp ~= nil then
+		p.hallHp = undo.hallHp
+	end
+	if undo.starter ~= nil then
+		p.starter = undo.starter
+	end
+	for i = #p.receipts, 1, -1 do
+		if p.receipts[i] == pid then
+			table.remove(p.receipts, i)
+			break
+		end
+	end
 end
 
 -- Обработка одного чека. Возвращает decision Roblox и текст для игрока.
 function Monetization.process(receipt)
+	if type(receipt) ~= "table" then
+		return Enum.ProductPurchaseDecision.NotProcessedYet, nil
+	end
 	local prod = byId[receipt.ProductId]
 	if not prod then
 		return Enum.ProductPurchaseDecision.NotProcessedYet, nil
@@ -4149,16 +4410,20 @@ function Monetization.process(receipt)
 			return Enum.ProductPurchaseDecision.PurchaseGranted, nil
 		end
 	end
+	if inFlight[uid] then
+		return Enum.ProductPurchaseDecision.NotProcessedYet, nil
+	end
+	inFlight[uid] = true
 
-	local backup = Util.copy(p)
-	local how = apply(p, prod)
+	local how, undo = apply(p, prod)
 	table.insert(p.receipts, pid)
-	while #p.receipts > 100 do
+	while #p.receipts > Monetization.MAX_RECEIPTS do
 		table.remove(p.receipts, 1)
 	end
-	local ok = Session.save(uid, false)
-	if not ok then
-		Session.profiles[uid] = backup
+	local okCall, okSave = pcall(Session.save, uid, false)
+	inFlight[uid] = nil
+	if not okCall or not okSave then
+		revert(p, undo, pid)
 		return Enum.ProductPurchaseDecision.NotProcessedYet, "Покупка отложена: повторим запись позже"
 	end
 	if how == "repeat" then
@@ -4178,13 +4443,16 @@ function Monetization.init(notify)
 	end
 
 	MPS.PromptGamePassPurchaseFinished:Connect(function(player, passId, purchased)
-		if not purchased or passId ~= Config.Vip.id then
+		if not purchased or type(Config.Vip.id) ~= "number" or Config.Vip.id <= 0 or passId ~= Config.Vip.id then
 			return
 		end
 		local p = Session.get(player.UserId)
 		if p and not p.vip then
 			p.vip = true
-			Session.save(player.UserId, false)
+			local saved = Session.save(player.UserId, false)
+			if not saved then
+				warn("[Blockdoms] VIP активирован для " .. tostring(player.UserId) .. ", но сохранение отложено")
+			end
 			notify(player.UserId, "VIP активирован: +25% производства, дополнительный строитель и поход", "good")
 		end
 	end)
@@ -4407,6 +4675,10 @@ return Progress
 	Профиль — чистые данные (сохраняются в DataStore). Служебные поля — в Session.rt.
 ]]
 local RS = game:GetService("ReplicatedStorage")
+local RunService = nil
+pcall(function()
+	RunService = game:GetService("RunService")
+end)
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local MapData = require(Shared:WaitForChild("MapData"))
@@ -4417,13 +4689,33 @@ local Progress = require(script.Parent:WaitForChild("Progress"))
 
 local Session = {
 	pending = {}, -- uid -> { p, tries }: профили, которые не удалось сохранить при выходе (повтор записи)
+	pendingLockRelease = {}, -- uid -> true: блокировки текущего сервера, которые не удалось снять при прерванном входе
 	profiles = {}, -- uid -> профиль
 	rt = {}, -- uid -> { plot, name, player, color, noSave }
 	plots = {}, -- участки городов: { x, z, uid, index }
 	remotes = nil,
 	ready = false,
 	vipCheck = nil, -- функция(uid) -> boolean, задаётся при запуске
+	errorRetries = 2, -- дополнительные попытки при временном сбое загрузки профиля
+	allowStudioOffline = true, -- отдельный тестовый режим в Roblox Studio без DataStore
+	isStudio = nil, -- переопределяется в тестах; nil -> проверка RunService:IsStudio()
 }
+
+local function isStudioMode()
+	if not Session.allowStudioOffline then
+		return false
+	end
+	if Session.isStudio ~= nil then
+		return Session.isStudio == true
+	end
+	if RunService and RunService.IsStudio then
+		local ok, res = pcall(function()
+			return RunService:IsStudio()
+		end)
+		return ok and res == true
+	end
+	return false
+end
 
 function Session.init(map, remotes)
 	Session.remotes = remotes
@@ -4454,6 +4746,7 @@ function Session.defaultProfile(uid)
 		tut = 1,
 		tutDone = false,
 		receipts = {},
+		claimedRewards = {}, -- rewardId -> timestamp: постоянный журнал уже начисленных наград (защита от дублей)
 		protectUntil = 0,
 		carry = { inf = 0, arc = 0, cav = 0, siege = 0 },
 		pend = { inf = 0, arc = 0, cav = 0, siege = 0 },
@@ -4519,22 +4812,25 @@ function Session.kick(player, msg)
 	end)
 end
 
--- Сохраняет профиль; release = true снимает блокировку
+-- Сохраняет профиль; release = true снимает блокировку. Возвращает (ok, status).
 function Session.save(uid, release)
 	local p = Session.profiles[uid]
 	local rt = Session.rt[uid]
-	if not p or not rt or rt.noSave then
-		return true
+	if not p or not rt then
+		return false, "offline"
+	end
+	if rt.noSave then
+		return true, "nosave"
 	end
 	local ok, status = Store.save(uid, p, release)
 	if ok then
 		Store.setScore(uid, p.score)
-		return true
+		return true, "ok"
 	end
 	if status == "lost" and rt.player then
 		Session.kick(rt.player, "Профиль открыт на другом сервере. Зайдите снова.")
 	end
-	return false
+	return false, status
 end
 
 function Session.saveAll(release)
@@ -4565,16 +4861,31 @@ local function placeCharacter(player, uid)
 	player.CharacterAdded:Connect(place)
 end
 
--- Загрузка профиля с повторами, если профиль занят другим сервером
+-- Загрузка профиля с ограниченными повторами при блокировке и временном сбое DataStore
 local function loadProfile(player)
 	local uid = player.UserId
 	local data, status
-	for _ = 1, 8 do
+	local lockTries = 0
+	local errTries = 0
+	local maxErr = math.max(1, tonumber(Session.errorRetries) or 2)
+	while true do
 		data, status = Store.load(uid)
-		if status ~= "locked" then
+		if status == "locked" then
+			lockTries = lockTries + 1
+			if lockTries >= 8 then
+				break
+			end
+			task.wait(3)
+		elseif status == "error" then
+			errTries = errTries + 1
+			if errTries >= maxErr then
+				break
+			end
+			local delay = math.min(3, 0.5 * (2 ^ (errTries - 1))) + math.random() * 0.25
+			task.wait(delay)
+		else
 			break
 		end
-		task.wait(3)
 		if not player.Parent then
 			return nil, "gone"
 		end
@@ -4591,6 +4902,34 @@ function Session.validate(p)
 			return def
 		end
 		return v
+	end
+	-- Сначала чиним здания, чтобы City.cap(p) безопасно вычислил вместимость склада
+	if type(p.blds) ~= "table" or #p.blds == 0 then
+		p.blds = { { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} } }
+		table.insert(fixes, "blds")
+	else
+		local hall = false
+		for i = #p.blds, 1, -1 do
+			local b = p.blds[i]
+			if type(b) ~= "table" or type(b.t) ~= "string" or not Config.Buildings[b.t] then
+				table.remove(p.blds, i)
+				table.insert(fixes, "blds[" .. i .. "]")
+			else
+				b.lv = math.floor(num(b.lv, 0))
+				b.to = math.floor(num(b.to, b.lv))
+				b.left = num(b.left, 0)
+				if type(b.q) ~= "table" then
+					b.q = {}
+				end
+				if b.t == "hall" then
+					hall = true
+				end
+			end
+		end
+		if not hall then
+			table.insert(p.blds, { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} })
+			table.insert(fixes, "blds.hall")
+		end
 	end
 	if type(p.res) ~= "table" then
 		p.res = {}
@@ -4620,44 +4959,27 @@ function Session.validate(p)
 			p[name][t] = v
 		end
 	end
-	if type(p.blds) ~= "table" or #p.blds == 0 then
-		p.blds = { { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} } }
-		table.insert(fixes, "blds")
-	else
-		local hall = false
-		for i = #p.blds, 1, -1 do
-			local b = p.blds[i]
-			if type(b) ~= "table" or type(b.t) ~= "string" or not Config.Buildings[b.t] then
-				table.remove(p.blds, i)
-				table.insert(fixes, "blds[" .. i .. "]")
-			else
-				b.lv = math.floor(num(b.lv, 0))
-				b.to = math.floor(num(b.to, b.lv))
-				b.left = num(b.left, 0)
-				if type(b.q) ~= "table" then
-					b.q = {}
-				end
-				if b.t == "hall" then
-					hall = true
-				end
-			end
-		end
-		if not hall then
-			table.insert(p.blds, { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} })
-			table.insert(fixes, "blds.hall")
-		end
-	end
 	p.hallHp = num(p.hallHp, Config.hallHp(City.hall(p)))
 	if p.hallHp <= 0 then
 		p.hallHp = Config.hallHp(City.hall(p))
 		table.insert(fixes, "hallHp")
 	end
 	p.wallHp = num(p.wallHp, 0)
-	if p.stats == nil or type(p.stats) ~= "table" then
-		p.stats = {}
+	local defStats = { kills = 0, dead = 0, camps = 0, forts = 0, raids = 0, gathered = 0, trained = 0, built = 0, marches = 0, cityHits = 0, cityLost = 0, warWins = 0, warLosses = 0 }
+	if type(p.stats) ~= "table" then
+		p.stats = defStats
 		table.insert(fixes, "stats")
+	else
+		for k, dv in pairs(defStats) do
+			if p.stats[k] ~= nil and (type(p.stats[k]) ~= "number" or p.stats[k] ~= p.stats[k] or p.stats[k] == math.huge or p.stats[k] < 0) then
+				p.stats[k] = dv
+				table.insert(fixes, "stats." .. k)
+			elseif p.stats[k] == nil then
+				p.stats[k] = dv
+			end
+		end
 	end
-	if p.cmds == nil or type(p.cmds) ~= "table" then
+	if type(p.cmds) ~= "table" then
 		p.cmds = {}
 		table.insert(fixes, "cmds")
 	end
@@ -4681,11 +5003,43 @@ function Session.validate(p)
 			end
 		end
 	end
-	p.quests = p.quests or { day = 0, list = {} }
-	p.login = p.login or { day = 0, streak = 0 }
+	if type(p.claimedRewards) ~= "table" then
+		p.claimedRewards = {}
+		table.insert(fixes, "claimedRewards")
+	else
+		for k, v in pairs(p.claimedRewards) do
+			if type(k) ~= "string" or k == "" then
+				p.claimedRewards[k] = nil
+			elseif v ~= true and type(v) ~= "number" then
+				p.claimedRewards[k] = true
+			end
+		end
+	end
+	if type(p.quests) ~= "table" then
+		p.quests = { day = 0, list = {} }
+		table.insert(fixes, "quests")
+	else
+		p.quests.day = math.floor(num(p.quests.day, 0))
+		if type(p.quests.list) ~= "table" then
+			p.quests.list = {}
+		end
+	end
+	if type(p.login) ~= "table" then
+		p.login = { day = 0, streak = 0 }
+		table.insert(fixes, "login")
+	else
+		p.login.day = math.floor(num(p.login.day, 0))
+		p.login.streak = math.floor(num(p.login.streak, 0))
+	end
 	p.score = math.floor(num(p.score, 0))
+	p.best = math.floor(math.max(num(p.best, 0), p.score))
 	p.healAcc = num(p.healAcc, 0)
 	p.protectUntil = math.floor(num(p.protectUntil, 0))
+	p.tut = math.floor(Util.clamp(num(p.tut, 1), 1, #Config.Tutorial + 1))
+	p.tutDone = p.tutDone == true
+	p.starter = p.starter == true
+	p.intro = p.intro == true
+	p.vip = p.vip == true
 	return fixes
 end
 
@@ -4704,17 +5058,53 @@ function Session.join(player)
 	-- профиль, не сохранённый при прошлом выходе (сбой DataStore), — самая свежая копия: берём её
 	local pend = Session.pending[uid]
 	local data, status
+	local acquiredLock = false
 	if pend then
 		Session.pending[uid] = nil
 		data, status = pend.p, "ok"
 	else
 		data, status = loadProfile(player)
+		acquiredLock = (status == "ok" or status == "new")
 	end
+
+	local function abortJoin(kickMsg)
+		if pend then
+			Session.pending[uid] = pend
+		end
+		if acquiredLock then
+			acquiredLock = false
+			local relOk, relStatus = Store.releaseLock(uid)
+			if not relOk and relStatus == "error" then
+				Session.pendingLockRelease[uid] = true
+				warn("[Blockdoms] не удалось снять блокировку профиля " .. tostring(uid) .. " — поставлено в очередь повтора")
+			end
+		end
+		if kickMsg then
+			Session.kick(player, kickMsg)
+		end
+	end
+
 	if not player.Parent then
+		abortJoin(nil)
 		return
 	end
 	if status == "locked" then
-		Session.kick(player, "Профиль открыт на другом сервере. Попробуйте через минуту.")
+		abortJoin("Профиль открыт на другом сервере. Попробуйте через минуту.")
+		return
+	end
+	if status == "corrupt" then
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: повреждённый профиль не перезаписан")
+		abortJoin("Ошибка чтения профиля. Ваш прогресс сохранён — попробуйте зайти позже или обратитесь в поддержку.")
+		return
+	end
+	if status == "error" then
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore временно недоступен")
+		abortJoin("Сервис сохранений временно недоступен. Ваш прогресс в безопасности — попробуйте зайти позже.")
+		return
+	end
+	if status == "offline" and not isStudioMode() then
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore отключён на игровом сервере")
+		abortJoin("Сервис сохранений недоступен. Попробуйте зайти позже.")
 		return
 	end
 
@@ -4726,29 +5116,46 @@ function Session.join(player)
 		end
 	end
 	if not slot then
-		Session.kick(player, "Все города заняты. Попробуйте другой сервер.")
+		abortJoin("Все города заняты. Попробуйте другой сервер.")
 		return
 	end
 
 	local p
 	local noSave = false
-	if status == "ok" then
-		p = Util.defaults(data, Session.defaultProfile(uid))
-		local fixes = Session.validate(p)
-		if #fixes > 0 then
-			warn("[Blockdoms] профиль " .. uid .. " исправлен: " .. table.concat(fixes, ", "))
+	local okInit, initErr = pcall(function()
+		if status == "ok" then
+			p = Util.defaults(data, Session.defaultProfile(uid))
+			local fixes = Session.validate(p)
+			if #fixes > 0 then
+				warn("[Blockdoms] профиль " .. uid .. " исправлен: " .. table.concat(fixes, ", "))
+			end
+		elseif status == "new" then
+			p = Session.defaultProfile(uid)
+			-- новый игрок защищён от нападений первые Config.Protect секунд
+			p.protectUntil = os.time() + Config.Protect
+		elseif status == "offline" and isStudioMode() then
+			-- отдельный тестовый режим ТОЛЬКО для Roblox Studio без DataStore
+			p = Session.defaultProfile(uid)
+			noSave = true
+		else
+			error("unexpected_status:" .. tostring(status))
 		end
-	elseif status == "new" then
-		p = Session.defaultProfile(uid)
-		-- новый игрок защищён от нападений первые Config.Protect секунд
-		p.protectUntil = os.time() + Config.Protect
-	else
-		p = Session.defaultProfile(uid)
-		noSave = true
+		p.uid = uid
+		p.vip = Session.vipCheck and Session.vipCheck(uid) or false
+	end)
+	if not okInit then
+		warn("[Blockdoms] ошибка инициализации профиля " .. tostring(uid) .. ": " .. tostring(initErr))
+		abortJoin("Не удалось загрузить профиль. Попробуйте зайти позже.")
+		return
 	end
-	p.uid = uid
-	p.vip = Session.vipCheck and Session.vipCheck(uid) or false
 
+	-- повторная проверка: игрок мог отключиться во время инициализации или уже войти параллельно
+	if not player.Parent or Session.profiles[uid] or Session.plots[slot].uid then
+		abortJoin(nil)
+		return
+	end
+
+	Session.pendingLockRelease[uid] = nil
 	Session.profiles[uid] = p
 	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
 	Session.plots[slot].uid = uid
@@ -4761,7 +5168,7 @@ function Session.join(player)
 		Session.notify(uid, msg.text, msg.kind)
 	end
 	if noSave then
-		Session.notify(uid, "Сохранения недоступны: включите Enable Studio Access to API Services (см. инструкцию)", "warn")
+		Session.notify(uid, "Тестовый режим Studio: сохранения недоступны (включите Enable Studio Access to API Services)", "warn")
 	else
 		Session.notify(uid, "Добро пожаловать в Blockdoms! Ваш город ждёт.", "good")
 	end
@@ -4793,30 +5200,56 @@ end
 function Session.retryPending()
 	local done = 0
 	for uid, e in pairs(Session.pending) do
-		local ok = Store.save(uid, e.p, true)
+		local ok, status = Store.save(uid, e.p, true)
 		if ok then
 			Session.pending[uid] = nil
 			Store.setScore(uid, e.p.score)
 			done = done + 1
+		elseif status == "lost" or status == "corrupt" then
+			Session.pending[uid] = nil
+			warn("[Blockdoms] повтор записи профиля " .. tostring(uid) .. " остановлен: " .. tostring(status))
 		else
 			e.tries = e.tries + 1
+		end
+	end
+	for uid in pairs(Session.pendingLockRelease) do
+		if Session.profiles[uid] then
+			Session.pendingLockRelease[uid] = nil
+		else
+			local ok, status = Store.releaseLock(uid)
+			if ok or status == "not_owned" or status == "missing" then
+				Session.pendingLockRelease[uid] = nil
+				done = done + 1
+			end
 		end
 	end
 	return done
 end
 
--- Награда за альянсовую войну: очки и золото (игрок онлайн на этом сервере)
+-- Награда за альянсовую войну или системная награда: очки и золото (идемпотентно по c.id)
 function Session.credit(uid, c)
 	local p = Session.get(uid)
 	if not p or type(c) ~= "table" then
-		return
+		return false, "offline"
 	end
-	if c.score then
+	local rid = (type(c.id) == "string" and c.id ~= "") and c.id or nil
+	if rid then
+		p.claimedRewards = p.claimedRewards or {}
+		if p.claimedRewards[rid] then
+			return true, "duplicate"
+		end
+	end
+	if type(c.score) == "number" and c.score == c.score and c.score ~= math.huge and c.score > 0 then
 		p.score = p.score + c.score
+		p.best = math.max(p.best or 0, p.score)
 	end
-	if c.gold then
+	if type(c.gold) == "number" and c.gold == c.gold and c.gold ~= math.huge and c.gold > 0 then
 		City.addRes(p, { gold = c.gold })
 	end
+	if rid then
+		p.claimedRewards[rid] = os.time()
+	end
+	return true, "applied"
 end
 
 return Session
@@ -4945,6 +5378,7 @@ function Snapshot.world()
 			wallMax = Config.wallHp(City.wallLv(p)),
 			tower = City.towerLv(p),
 			tag = al and al.tag or "",
+			allyId = al and al.id or 0,
 			score = round(p.score),
 			protected = os.time() < (p.protectUntil or 0),
 			enemies = enemies[p.uid] or {},
@@ -5109,11 +5543,32 @@ return Snapshot
 	• OrderedDataStore (Blockdoms_AllianceRank_v1) — межсерверный рейтинг альянсов с пагинацией без гигантского документа.
 ]]
 local DataStoreService = game:GetService("DataStoreService")
+local HttpService = nil
+pcall(function()
+	HttpService = game:GetService("HttpService")
+end)
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local Util = require(Shared:WaitForChild("Util"))
 local Session = require(script.Parent:WaitForChild("Session"))
+
+local function generateGuid(prefix)
+	if HttpService then
+		local ok, guid = pcall(function()
+			return HttpService:GenerateGUID(false)
+		end)
+		if ok and type(guid) == "string" and guid ~= "" then
+			return guid
+		end
+	end
+	return tostring(prefix or "id") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
+end
+
+local function jitterWait(attempt)
+	local base = math.min(2.5, 0.25 * (2 ^ (attempt - 1)))
+	task.wait(base + math.random() * 0.25)
+end
 
 local Social = {
 	alliances = {}, -- id -> альянс (кэш)
@@ -5124,6 +5579,16 @@ local Social = {
 	pendingIndexAdd = {}, -- ключ пары -> warId (ожидает добавления в wars_index после сбоя DataStore)
 	pendingIndexRem = {}, -- ключ пары -> true (ожидает удаления из wars_index)
 	pendingRankSync = {}, -- id -> rating (ожидает обновления в OrderedDataStore)
+	pendingRelease = {}, -- uid -> allianceId (ожидает снятия m_<uid> после сбоя DataStore)
+	pendingInviteRem = {}, -- uid -> { { id, token }... } (ожидает удаления погашенного приглашения)
+	pendingPayouts = {}, -- { aid, credit, warId } (ожидает повторной выдачи наград после сбоя DataStore)
+	pendingPayoutJournal = {}, -- intentId -> intent (кэш повтора записи в постоянный журнал war_payouts_index)
+	localPayoutJournal = {}, -- intentId -> intent (журнал выплат в офлайн-режиме без DataStore)
+	pendingCredits = {}, -- uid -> { [rewardId] = payload } (не сохранённые в pc_<uid> награды из-за сбоя DataStore)
+	pendingCreditRem = {}, -- uid -> { [rewardId] = true } (подтверждённые награды, ожидающие удаления из pc_<uid>)
+	localCredits = {}, -- uid -> { payload... } (очередь наград в офлайн-режиме без DataStore)
+	draining = {}, -- uid -> true (защита от повторного входа в drainCredits)
+	seenMsgs = {}, -- msgKey -> t (дедупликация повторно доставленных сообщений MessagingService)
 	dirCache = nil, -- короткий кэш первой страницы каталога для Snapshot
 	nextId = 1,
 	now = function()
@@ -5132,13 +5597,15 @@ local Social = {
 }
 Social.MAX_MEMBERS = 5
 Social.INVITE_TTL = Config.InviteTTL or 300
+Social.PENDING_INVITE_TTL = 60
 Social.REL_TTL = 15
 Social.ALLY_TTL = 10
 Social.DIR_TTL = 10
 Social.HISTORY_MAX = 20
 Social.INDEX_KEY = "wars_index"
+Social.PAYOUT_INDEX_KEY = "war_payouts_index"
 Social.REVALIDATE_EVERY = 30
-Social.origin = tostring(game.JobId) .. ":" .. tostring(math.random(1, 1000000000))
+Social.origin = tostring(game.JobId) .. ":" .. generateGuid("srv")
 Social.stats = {
 	published = 0,
 	publishFailed = 0,
@@ -5256,8 +5723,16 @@ end
 
 local warSeq = 0
 function Social.newWarId()
-	warSeq = (warSeq % 900) + 100
-	return math.floor(now()) * 1000 + warSeq
+	if HttpService then
+		local ok, guid = pcall(function()
+			return HttpService:GenerateGUID(false)
+		end)
+		if ok and type(guid) == "string" and guid ~= "" then
+			return guid
+		end
+	end
+	warSeq = warSeq + 1
+	return tostring(Social.origin) .. "-" .. tostring(math.floor(now())) .. "-" .. tostring(warSeq) .. "-" .. tostring(math.random(100000, 999999))
 end
 
 local function relKey(a, b)
@@ -5400,6 +5875,7 @@ local function applyDoc(doc)
 		partners = doc.partners or {},
 		warDecls = doc.warDecls or {},
 		rewardedWars = doc.rewardedWars or {},
+		warPayouts = doc.warPayouts or {},
 		fresh = now(),
 	}
 	Social.alliances[id] = a
@@ -5432,6 +5908,7 @@ local function toDoc(a)
 		partners = clone(a.partners or {}),
 		warDecls = clone(a.warDecls or {}),
 		rewardedWars = clone(a.rewardedWars or {}),
+		warPayouts = clone(a.warPayouts or {}),
 	}
 end
 
@@ -5471,29 +5948,50 @@ local function claimMember(uid, id)
 	if not Social.enabled then
 		return true, true
 	end
-	local claimed = false
-	local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
-		claimed = false
-		if old ~= nil and old ~= 0 and old ~= id then
-			return nil
+	for attempt = 1, 3 do
+		local claimed = false
+		local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
+			claimed = false
+			if old ~= nil and old ~= 0 and old ~= id then
+				return nil
+			end
+			claimed = true
+			return id
+		end)
+		if ok then
+			return true, claimed
 		end
-		claimed = true
-		return id
-	end)
-	return ok, ok and claimed
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false, false
 end
 
 local function releaseMember(uid, id)
 	if not Social.enabled then
+		Social.pendingRelease[uid] = nil
 		return true
 	end
-	local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
-		if old == id then
-			return 0
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
+			if old == id then
+				return 0
+			end
+			return nil
+		end)
+		if ok then
+			if Social.pendingRelease[uid] == id then
+				Social.pendingRelease[uid] = nil
+			end
+			return true
 		end
-		return nil
-	end)
-	return ok
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	Social.pendingRelease[uid] = id
+	return false
 end
 
 local function mutate(id, op)
@@ -5524,6 +6022,7 @@ local function mutate(id, op)
 			copy.partners = copy.partners or {}
 			copy.warDecls = copy.warDecls or {}
 			copy.rewardedWars = copy.rewardedWars or {}
+			copy.warPayouts = copy.warPayouts or {}
 			local e = op(copy)
 			if e then
 				err = e
@@ -5542,7 +6041,9 @@ local function mutate(id, op)
 			end
 			return "Альянс не найден"
 		end
-		task.wait(attempt)
+		if attempt < 4 then
+			jitterWait(attempt)
+		end
 	end
 	return "Сервер занят, попробуйте позже"
 end
@@ -5553,12 +6054,20 @@ local function takeId()
 		Social.nextId = id + 1
 		return id
 	end
-	local got = nil
-	dsCall("UpdateAsync", "counter", function(old)
-		got = (old or 0) + 1
-		return got
-	end)
-	return got
+	for attempt = 1, 3 do
+		local got = nil
+		local ok = dsCall("UpdateAsync", "counter", function(old)
+			got = (old or 0) + 1
+			return got
+		end)
+		if ok and got then
+			return got
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return nil
 end
 
 ---------------------------------------------------------------- создание, вступление, выход
@@ -5579,7 +6088,9 @@ function Social.create(uid, name)
 		return "Название альянса: от 3 до 18 символов"
 	end
 	local clean = Social.filter(uid, name)
-	if not clean or clean == "" then
+	clean = trim(clean or "")
+	local cleanLen = utf8.len(clean) or #clean
+	if clean == "" or cleanLen < 3 then
 		return "Название не прошло проверку"
 	end
 	local id = takeId()
@@ -5600,6 +6111,7 @@ function Social.create(uid, name)
 		partners = {},
 		warDecls = {},
 		rewardedWars = {},
+		warPayouts = {},
 	}
 	local okC, claimed = claimMember(uid, id)
 	if not okC then
@@ -5666,6 +6178,62 @@ function Social.join(uid, id)
 	return nil
 end
 
+-- Проверяет, есть ли незавершённые выплаты для альянса aid (в памяти и в постоянном журнале war_payouts_index).
+-- Возвращает (hasPending, checkOk). При сбое чтения DataStore возвращает (true, false) — безопасный отказ от удаления.
+local function intentMentionsAlliance(intent, aid)
+	if type(intent) ~= "table" then
+		return false
+	end
+	if intent.aid == aid or intent.winner == aid or intent.loser == aid then
+		return true
+	end
+	if type(intent.entries) == "table" then
+		for _, entry in ipairs(intent.entries) do
+			if type(entry) == "table" and entry.aid == aid then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function allianceHasPendingPayout(aid)
+	for _, job in ipairs(Social.pendingPayouts) do
+		if job.aid == aid then
+			return true, true
+		end
+	end
+	for _, intent in pairs(Social.pendingPayoutJournal) do
+		if intentMentionsAlliance(intent, aid) then
+			return true, true
+		end
+	end
+	if not Social.enabled then
+		for _, intent in pairs(Social.localPayoutJournal) do
+			if intentMentionsAlliance(intent, aid) then
+				return true, true
+			end
+		end
+		local a = Social.alliances[aid]
+		if a and a.warPayouts and next(a.warPayouts) ~= nil then
+			return true, true
+		end
+		return false, true
+	end
+	local ok, map = dsCall("GetAsync", Social.PAYOUT_INDEX_KEY)
+	if not ok then
+		return true, false
+	end
+	if type(map) == "table" then
+		for _, intent in pairs(map) do
+			if intentMentionsAlliance(intent, aid) then
+				return true, true
+			end
+		end
+	end
+	return false, true
+end
+
 function Social.leave(uid)
 	ensureLoaded(uid)
 	local id = Social.byUid[uid]
@@ -5674,6 +6242,19 @@ function Social.leave(uid)
 	end
 	local a = Social.alliances[id]
 	local tag = a and a.tag or "?"
+	-- Если уходит последний участник, сначала проверяем и не допускаем расформирования при незавершённых выплатах
+	local isLikelyLast = a and #a.members <= 1
+	if isLikelyLast then
+		local hasPend = allianceHasPendingPayout(id)
+		if hasPend then
+			Social.resumePayouts(id)
+			Social.recoverPayoutJournal()
+			local stillPend, okCheck = allianceHasPendingPayout(id)
+			if stillPend or not okCheck then
+				return "Нельзя распустить альянс: есть незавершённые выплаты за войны. Попробуйте позже."
+			end
+		end
+	end
 	local removed = false
 	local err = mutate(id, function(doc)
 		local rest = {}
@@ -5686,6 +6267,9 @@ function Social.leave(uid)
 		end
 		if not removed then
 			return "Вы не в альянсе"
+		end
+		if #rest == 0 and doc.warPayouts and next(doc.warPayouts) ~= nil then
+			return "Нельзя распустить альянс: есть незавершённые выплаты за войны. Попробуйте позже."
 		end
 		doc.members = rest
 		doc.memberInfo[tostring(uid)] = nil
@@ -5706,12 +6290,18 @@ function Social.leave(uid)
 	Social.byUid[uid] = nil
 	local after = Social.alliances[id]
 	if not after then
-		if Social.enabled then
-			dsCall("RemoveAsync", "a_" .. id)
+		-- Дополнительная защита перед удалением документа альянса: при сбое проверки или наличии выплат не удаляем!
+		local stillPend, okCheck = allianceHasPendingPayout(id)
+		if not stillPend and okCheck then
+			if Social.enabled then
+				dsCall("RemoveAsync", "a_" .. id)
+			end
+			removeRank(id)
+			Session.announce("Альянс [" .. tag .. "] распущен", "info")
+			Social.publish("ally_sync", { id = id, gone = true, uid = uid })
+		else
+			warn("[Blockdoms] документ альянса " .. tostring(id) .. " сохранён до завершения выплат за войны")
 		end
-		removeRank(id)
-		Session.announce("Альянс [" .. tag .. "] распущен", "info")
-		Social.publish("ally_sync", { id = id, gone = true, uid = uid })
 	else
 		syncRank(after)
 		Social.publish("ally_sync", { id = id, uid = uid })
@@ -5782,7 +6372,10 @@ function Social.transfer(leaderUid, targetUid)
 		return err
 	end
 	local rt = Session.rtOf(targetUid)
-	Session.announce("Новый лидер альянса: " .. (rt and rt.name or "игрок"), "info")
+	local a = Social.alliances[id]
+	local mi = a and a.memberInfo and a.memberInfo[tostring(targetUid)]
+	local tName = (rt and rt.name) or (mi and mi.name) or "игрок"
+	Session.announce("Новый лидер альянса: " .. tName, "info")
 	Social.publish("ally_sync", { id = id })
 	return nil
 end
@@ -5816,15 +6409,29 @@ local function inviteTtl()
 	return Social.INVITE_TTL or Config.InviteTTL or 300
 end
 
+local function pendingInviteTtl()
+	return Social.PENDING_INVITE_TTL or 60
+end
+
 local function pruneInvites(list, t)
 	local out = {}
 	if type(list) ~= "table" then
 		return out
 	end
+	local pTtl = pendingInviteTtl()
 	for _, inv in ipairs(list) do
 		if type(inv) == "table" and type(inv.id) == "number" then
 			local exp = inv.expiresAt or ((inv.t or 0) + inviteTtl())
 			if t < exp then
+				local pending = inv.pending == true
+				local pendingAt = tonumber(inv.pendingAt) or 0
+				local pendingBy = inv.pendingBy
+				-- автоматически сбрасываем зависшее резервирование (если другой сервер упал в середине вступления)
+				if pending and (t - pendingAt) >= pTtl then
+					pending = false
+					pendingAt = 0
+					pendingBy = nil
+				end
 				table.insert(out, {
 					token = inv.token or (tostring(inv.id) .. "_" .. tostring(exp)),
 					id = inv.id,
@@ -5833,11 +6440,106 @@ local function pruneInvites(list, t)
 					from = inv.from or 0,
 					createdAt = inv.createdAt or inv.t or t,
 					expiresAt = exp,
+					pending = pending or nil,
+					pendingAt = pending and pendingAt or nil,
+					pendingBy = pending and pendingBy or nil,
 				})
 			end
 		end
 	end
 	return out
+end
+
+local function queueInviteRemoval(uid, id, token)
+	Social.pendingInviteRem[uid] = Social.pendingInviteRem[uid] or {}
+	table.insert(Social.pendingInviteRem[uid], { id = id, token = token })
+end
+
+local function removeInviteFromStore(uid, id, token)
+	local t = now()
+	if not Social.enabled then
+		local clean = pruneInvites(Social.invites[uid] or {}, t)
+		for i, inv in ipairs(clean) do
+			if inv.id == id and (not token or inv.token == token) then
+				table.remove(clean, i)
+				break
+			end
+		end
+		Social.invites[uid] = clean
+		return true
+	end
+	for attempt = 1, 3 do
+		local afterList = nil
+		local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+			afterList = nil
+			local clean = pruneInvites(old or {}, t)
+			local rest = {}
+			local removed = false
+			for _, inv in ipairs(clean) do
+				if not removed and inv.id == id and (not token or inv.token == token) then
+					removed = true
+				else
+					table.insert(rest, inv)
+				end
+			end
+			if not removed and not (type(old) == "table" and #old ~= #clean) then
+				afterList = clean
+				return nil
+			end
+			afterList = rest
+			return rest
+		end)
+		if ok then
+			if afterList then
+				Social.invites[uid] = afterList
+			end
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	queueInviteRemoval(uid, id, token)
+	return false
+end
+
+local function unreserveInvite(uid, id, token)
+	local t = now()
+	if not Social.enabled then
+		for _, inv in ipairs(Social.invites[uid] or {}) do
+			if inv.id == id and (not token or inv.token == token) then
+				inv.pending = nil
+				inv.pendingAt = nil
+				inv.pendingBy = nil
+				break
+			end
+		end
+		return true
+	end
+	local afterList = nil
+	local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+		afterList = nil
+		local clean = pruneInvites(old or {}, t)
+		local changed = false
+		for _, inv in ipairs(clean) do
+			if inv.id == id and (not token or inv.token == token) and inv.pending then
+				inv.pending = nil
+				inv.pendingAt = nil
+				inv.pendingBy = nil
+				changed = true
+				break
+			end
+		end
+		if not changed then
+			return nil
+		end
+		afterList = clean
+		return clean
+	end)
+	if ok and afterList then
+		Social.invites[uid] = afterList
+	end
+	return ok
 end
 
 -- Загружает приглашения игрока из DataStore (при входе, переподключении, сверке и приходе события)
@@ -5853,6 +6555,23 @@ function Social.loadInvites(uid)
 		return Social.invites[uid]
 	end
 	local clean = pruneInvites(raw or {}, t)
+	-- Восстановление после сбоя удаления уже погашенного приглашения
+	local curAlly = Social.byUid[uid]
+	if curAlly then
+		local rest = {}
+		local staleFound = false
+		for _, inv in ipairs(clean) do
+			if inv.id == curAlly then
+				staleFound = true
+			else
+				table.insert(rest, inv)
+			end
+		end
+		if staleFound then
+			clean = rest
+			removeInviteFromStore(uid, curAlly, nil)
+		end
+	end
 	Social.invites[uid] = clean
 	return clean
 end
@@ -5862,7 +6581,7 @@ end
 	Хранится в DataStore (inv_<toUid>) и мгновенно оповещает через MessagingService.
 ]]
 function Social.invite(fromUid, toUid)
-	if type(toUid) ~= "number" or toUid <= 0 or math.floor(toUid) ~= toUid then
+	if type(toUid) ~= "number" or toUid ~= toUid or toUid == math.huge or toUid <= 0 or math.floor(toUid) ~= toUid then
 		return "Укажите корректный ID игрока"
 	end
 	if toUid == fromUid then
@@ -5902,7 +6621,7 @@ function Social.invite(fromUid, toUid)
 	local t = now()
 	local ttl = inviteTtl()
 	local entry = {
-		token = tostring(a.id) .. "_" .. tostring(t) .. "_" .. tostring(math.random(1000, 9999)),
+		token = generateGuid("inv"),
 		id = a.id,
 		name = a.name,
 		tag = a.tag,
@@ -5981,71 +6700,151 @@ function Social.invitesOf(uid)
 	return out
 end
 
--- Принять приглашение: одноразовое атомарное погашение в DataStore + повторная проверка мест и одного альянса
+--[[
+	Принять приглашение (безопасный 7-этапный протокол):
+	1. Проверка существующего членства игрока.
+	2. Проверка существования и срока действия приглашения (без удаления!).
+	3. Проверка альянса и свободных мест.
+	4. Резервирование приглашения (pending = true с таймаутом для восстановления после сбоев).
+	5. Атомарный захват членства m_<uid> (исключает вступление одновременно в два альянса).
+	6. Подтверждение членства в документе альянса a_<id> (UpdateAsync, повторная проверка мест).
+	7. Удаление приглашения ТОЛЬКО после подтверждённого вступления; при ошибке — откат и сохранение приглашения.
+]]
 function Social.accept(uid, id)
+	-- 1. Проверка существующего членства
 	ensureLoaded(uid)
 	if Social.info(uid) then
 		return "Сначала выйдите из текущего альянса"
 	end
 	local t = now()
+	local token = nil
+
+	-- 2. Проверка наличия и срока действия приглашения (не удаляем!)
 	if Social.enabled then
-		local consumed, afterList = false, nil
-		local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
-			consumed, afterList = false, nil
-			local clean = pruneInvites(old or {}, t)
-			local rest = {}
-			for _, inv in ipairs(clean) do
-				if not consumed and inv.id == id then
-					consumed = true
-				else
-					table.insert(rest, inv)
-				end
-			end
-			if not consumed then
-				-- если были просроченные записи — заодно очистим список, иначе не пишем зря
-				if type(old) == "table" and #old ~= #clean then
-					afterList = clean
-					return clean
-				end
-				return nil
-			end
-			afterList = rest
-			return rest
-		end)
-		if not ok then
+		local okR, raw = dsCall("GetAsync", "inv_" .. uid)
+		if not okR then
 			return "Сервер занят, попробуйте позже"
 		end
-		if afterList then
-			Social.invites[uid] = afterList
-		else
-			Social.invites[uid] = pruneInvites(Social.invites[uid] or {}, t)
+		local clean = pruneInvites(raw or {}, t)
+		Social.invites[uid] = clean
+		local foundInv = nil
+		for _, inv in ipairs(clean) do
+			if inv.id == id then
+				foundInv = inv
+				break
+			end
 		end
-		if not consumed then
+		if not foundInv then
 			return "Приглашение не найдено или истекло"
 		end
+		if foundInv.pending and foundInv.pendingBy ~= Social.origin then
+			return "Приглашение уже обрабатывается, попробуйте позже"
+		end
+		token = foundInv.token
 	else
 		local clean = pruneInvites(Social.invites[uid] or {}, t)
-		local found = nil
-		for i, inv in ipairs(clean) do
+		local foundInv = nil
+		for _, inv in ipairs(clean) do
 			if inv.id == id then
-				found = i
+				foundInv = inv
 				break
 			end
 		end
 		Social.invites[uid] = clean
-		if not found then
+		if not foundInv then
 			return "Приглашение не найдено или истекло"
 		end
-		table.remove(clean, found)
+		token = foundInv.token
 	end
 
-	local err = Social.join(uid, id)
+	-- 3. Проверка существования альянса и свободных мест
+	local a = Social.getAlliance(id, true)
+	if not a then
+		return "Альянс не найден"
+	end
+	if #a.members >= Social.MAX_MEMBERS then
+		return "В альянсе нет мест"
+	end
+
+	-- 4. Безопасное резервирование приглашения (не удаляем до подтверждения членства!)
+	if Social.enabled then
+		local resState = "missing"
+		local afterList = nil
+		local okRes = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+			resState, afterList = "missing", nil
+			local clean = pruneInvites(old or {}, t)
+			for _, inv in ipairs(clean) do
+				if inv.id == id and inv.token == token then
+					if inv.pending and inv.pendingBy ~= Social.origin then
+						resState = "busy"
+						return nil
+					end
+					inv.pending = true
+					inv.pendingAt = t
+					inv.pendingBy = Social.origin
+					resState = "ok"
+					afterList = clean
+					return clean
+				end
+			end
+			return nil
+		end)
+		if not okRes then
+			return "Сервер занят, попробуйте позже"
+		end
+		if afterList then
+			Social.invites[uid] = afterList
+		end
+		if resState == "busy" then
+			return "Приглашение уже обрабатывается, попробуйте позже"
+		end
+		if resState ~= "ok" then
+			return "Приглашение не найдено или истекло"
+		end
+	end
+
+	-- 5. Атомарный захват m_<uid> (защита от двойного членства между серверами)
+	local okClaim, claimed = claimMember(uid, id)
+	if not okClaim then
+		unreserveInvite(uid, id, token)
+		return "Сервер занят, попробуйте позже"
+	end
+	if not claimed then
+		unreserveInvite(uid, id, token)
+		return "Вы уже состоите в другом альянсе"
+	end
+
+	-- 6. Подтверждение членства в DataStore документа альянса a_<id>
+	local summaryInfo = playerSummary(uid, nil)
+	local err = mutate(id, function(doc)
+		for _, m in ipairs(doc.members) do
+			if m == uid then
+				doc.memberInfo[tostring(uid)] = summaryInfo
+				return nil
+			end
+		end
+		if #doc.members >= Social.MAX_MEMBERS then
+			return "В альянсе нет мест"
+		end
+		table.insert(doc.members, uid)
+		doc.memberInfo[tostring(uid)] = summaryInfo
+		return nil
+	end)
 	if err then
+		-- Откат резервирования: игрок НЕ теряет приглашение при сбое DataStore или заполнении альянса!
+		releaseMember(uid, id)
+		unreserveInvite(uid, id, token)
 		return err
 	end
-	local a = Social.alliances[id]
-	if a then
-		Session.announce("[" .. a.tag .. "] " .. a.name .. ": новый участник — " .. (Session.rtOf(uid) and Session.rtOf(uid).name or "игрок"), "good")
+
+	-- 7. Удаление приглашения ТОЛЬКО ПОСЛЕ подтверждённого вступления
+	removeInviteFromStore(uid, id, token)
+	syncRank(Social.alliances[id])
+	Social.publish("ally_sync", { id = id })
+
+	local joined = Social.alliances[id]
+	if joined then
+		Session.announce("[" .. joined.tag .. "] " .. joined.name .. ": новый участник — " .. (Session.rtOf(uid) and Session.rtOf(uid).name or "игрок"), "good")
 	end
 	return nil
 end
@@ -6100,8 +6899,8 @@ end
 
 -- Загрузка членства И приглашений при входе/переподключении игрока
 function Social.loadFor(uid)
-	Social.loadInvites(uid)
 	if not Social.enabled then
+		Social.loadInvites(uid)
 		return
 	end
 	if Social.byUid[uid] then
@@ -6109,12 +6908,18 @@ function Social.loadFor(uid)
 		if a and not a.roles[uid] then
 			Social.byUid[uid] = nil
 		elseif a then
+			if a.warPayouts and next(a.warPayouts) ~= nil then
+				Social.resumePayouts(a.id)
+			end
 			syncRank(a)
 		end
+		Social.recoverPayoutJournal()
+		Social.loadInvites(uid)
 		return
 	end
 	local ok, id = dsCall("GetAsync", "m_" .. uid)
 	if not ok or type(id) ~= "number" or id == 0 then
+		Social.loadInvites(uid)
 		return
 	end
 	local a = Social.getAlliance(id, true)
@@ -6125,6 +6930,7 @@ function Social.loadFor(uid)
 			end
 			return nil
 		end)
+		Social.loadInvites(uid)
 		return
 	end
 	local inside = false
@@ -6145,7 +6951,13 @@ function Social.loadFor(uid)
 				Social.pendingIndexAdd[relKey(a.id, otherId)] = true
 			end
 		end
+		-- доиграем незавершённые выплаты из постоянного журнала war_payouts_index и doc.warPayouts
+		if a.warPayouts and next(a.warPayouts) ~= nil then
+			Social.resumePayouts(a.id)
+		end
 	end
+	Social.recoverPayoutJournal()
+	Social.loadInvites(uid)
 end
 
 ---------------------------------------------------------------- дипломатия: разделение UI и боевых проверок
@@ -6327,7 +7139,9 @@ local function indexUpdate(key, add)
 			end
 			return true
 		end
-		task.wait(attempt)
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
 	end
 	if add then
 		Social.pendingIndexAdd[key] = true
@@ -6355,69 +7169,870 @@ local function linkAlliancePartner(aid, otherId, warId, addDeclAt)
 	end)
 end
 
-local function queueCredit(uid, credit)
-	dsCall("UpdateAsync", "pc_" .. uid, function(old)
-		local list = type(old) == "table" and old or {}
-		table.insert(list, credit)
-		while #list > 20 do
-			table.remove(list, 1)
-		end
-		return list
-	end)
+local function finitePos(v)
+	return type(v) == "number" and v == v and v ~= math.huge and v > 0
 end
 
--- Выдаёт награды за войну warId участникам альянса РОВНО один раз (идемпотентно через doc.rewardedWars)
-function Social.payMembers(aid, credit, warId)
-	local wKey = warId and tostring(warId) or nil
+local function normalizeCreditEntry(raw, fallbackIdx)
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local score = finitePos(raw.score) and raw.score or nil
+	local gold = finitePos(raw.gold) and raw.gold or nil
+	if not score and not gold then
+		return nil
+	end
+	local wKey = raw.warId and tostring(raw.warId) or nil
+	local createdAt = (type(raw.createdAt) == "number" and raw.createdAt == raw.createdAt) and raw.createdAt or 0
+	local id = (type(raw.id) == "string" and raw.id ~= "") and raw.id or nil
+	if not id then
+		if wKey then
+			id = "legacy:" .. wKey .. ":" .. tostring(raw.aid or 0) .. ":" .. tostring(score or 0) .. ":" .. tostring(gold or 0)
+		else
+			id = "legacy:" .. tostring(fallbackIdx or 0) .. ":" .. tostring(createdAt) .. ":" .. tostring(score or 0) .. ":" .. tostring(gold or 0)
+		end
+	end
+	return {
+		id = id,
+		warId = wKey,
+		aid = raw.aid,
+		score = score,
+		gold = gold,
+		createdAt = createdAt,
+	}
+end
+
+local function normalizeCreditList(rawList)
+	local out = {}
+	if type(rawList) ~= "table" then
+		return out
+	end
+	local seen = {}
+	for i, item in ipairs(rawList) do
+		local entry = normalizeCreditEntry(item, i)
+		if entry and not seen[entry.id] then
+			seen[entry.id] = true
+			table.insert(out, entry)
+		end
+	end
+	return out
+end
+
+local function rememberPendingCredit(uid, payload)
+	Social.pendingCredits[uid] = Social.pendingCredits[uid] or {}
+	Social.pendingCredits[uid][payload.id] = clone(payload)
+end
+
+local function clearPendingCredit(uid, rewardId)
+	local bucket = Social.pendingCredits[uid]
+	if not bucket then
+		return
+	end
+	bucket[rewardId] = nil
+	if next(bucket) == nil then
+		Social.pendingCredits[uid] = nil
+	end
+end
+
+local function rememberCreditRemoval(uid, idMap)
+	Social.pendingCreditRem[uid] = Social.pendingCreditRem[uid] or {}
+	for id in pairs(idMap) do
+		Social.pendingCreditRem[uid][id] = true
+	end
+end
+
+local function removeCreditsFromStore(uid, idMap)
+	if not idMap or next(idMap) == nil then
+		return true
+	end
+	if not Social.enabled then
+		local cur = normalizeCreditList(Social.localCredits[uid])
+		local rest = {}
+		for _, entry in ipairs(cur) do
+			if not idMap[entry.id] then
+				table.insert(rest, entry)
+			end
+		end
+		Social.localCredits[uid] = (#rest > 0) and rest or nil
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
+			local list = normalizeCreditList(old)
+			if #list == 0 then
+				return nil
+			end
+			local rest = {}
+			local changed = false
+			for _, entry in ipairs(list) do
+				if idMap[entry.id] then
+					changed = true
+				else
+					table.insert(rest, entry)
+				end
+			end
+			if not changed then
+				return nil
+			end
+			return rest
+		end)
+		if ok then
+			local pend = Social.pendingCreditRem[uid]
+			if pend then
+				for id in pairs(idMap) do
+					pend[id] = nil
+				end
+				if next(pend) == nil then
+					Social.pendingCreditRem[uid] = nil
+				end
+			end
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	rememberCreditRemoval(uid, idMap)
+	return false
+end
+
+local function queuePendingPayoutJob(aid, credit, warId)
+	local wKey = warId and tostring(warId) or ""
+	for _, job in ipairs(Social.pendingPayouts) do
+		if job.aid == aid and tostring(job.warId or "") == wKey then
+			return
+		end
+	end
+	table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId })
+end
+
+-- Надёжная постоянная очередь наград: уникальный ID, без обрезки старых невыплаченных наград.
+-- Возвращает (ok, rewardId). При ошибке DataStore награда сохраняется в Social.pendingCredits для повтора.
+function Social.queueCredit(uid, credit, warId)
+	if type(uid) ~= "number" or uid <= 0 or math.floor(uid) ~= uid or type(credit) ~= "table" then
+		return false, nil
+	end
+	local score = finitePos(credit.score) and credit.score or nil
+	local gold = finitePos(credit.gold) and credit.gold or nil
+	if not score and not gold then
+		return false, nil
+	end
+	local wKey = warId and tostring(warId) or (credit.warId and tostring(credit.warId)) or nil
+	local rewardId = (type(credit.id) == "string" and credit.id ~= "") and credit.id or nil
+	if not rewardId then
+		if wKey then
+			rewardId = "war:" .. wKey .. ":" .. tostring(credit.aid or 0) .. ":" .. tostring(uid)
+		else
+			rewardId = "r:" .. generateGuid("rew")
+		end
+	end
+	local payload = {
+		id = rewardId,
+		warId = wKey,
+		aid = credit.aid,
+		score = score,
+		gold = gold,
+		createdAt = (type(credit.createdAt) == "number" and credit.createdAt == credit.createdAt) and credit.createdAt or now(),
+	}
+	if not Social.enabled then
+		local list = normalizeCreditList(Social.localCredits[uid])
+		for _, existing in ipairs(list) do
+			if existing.id == rewardId then
+				return true, rewardId
+			end
+		end
+		table.insert(list, payload)
+		Social.localCredits[uid] = list
+		return true, rewardId
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
+			local list = normalizeCreditList(old)
+			for _, existing in ipairs(list) do
+				if existing.id == rewardId then
+					return nil
+				end
+			end
+			table.insert(list, payload)
+			if #list > 500 then
+				warn("[Blockdoms] большая очередь наград у игрока " .. tostring(uid) .. ": " .. tostring(#list) .. " записей (старые не удаляются)")
+			end
+			return list
+		end)
+		if ok then
+			clearPendingCredit(uid, rewardId)
+			return true, rewardId
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	rememberPendingCredit(uid, payload)
+	warn("[Blockdoms] не удалось записать награду " .. tostring(rewardId) .. " в pc_" .. tostring(uid) .. " — поставлена в очередь повтора")
+	return false, rewardId
+end
+
+-- Размер очереди ожидающих наград (для диагностики и тестов)
+function Social.creditQueueSize(uid)
+	if not Social.enabled then
+		return #normalizeCreditList(Social.localCredits[uid])
+	end
+	local ok, raw = dsCall("GetAsync", "pc_" .. uid)
+	if not ok then
+		return nil
+	end
+	return #normalizeCreditList(raw)
+end
+
+local function buildEntryMembersSnapshot(aid)
+	local a = Social.alliances[aid]
+	if a and type(a.members) == "table" and #a.members > 0 then
+		return clone(a.members)
+	end
+	return nil
+end
+
+-- Формирует долговечную запись намерения выплаты за войну (уникальный ID, победитель/проигравший, участники, награды).
+local function buildWarPayoutIntent(rec, key)
+	if type(rec) ~= "table" or rec.reason == "peace" then
+		return nil
+	end
+	local wKey = rec.id and tostring(rec.id) or nil
+	if not wKey or wKey == "" then
+		return nil
+	end
+	local entries = {}
+	if rec.winner then
+		local loser = (rec.winner == rec.aid) and rec.bid or rec.aid
+		if finitePos(Config.AllyWarWinScore) or finitePos(Config.AllyWarWinGold) then
+			table.insert(entries, {
+				payoutId = "wp:" .. wKey .. ":" .. tostring(rec.winner),
+				aid = rec.winner,
+				role = "winner",
+				credit = {
+					score = finitePos(Config.AllyWarWinScore) and Config.AllyWarWinScore or nil,
+					gold = finitePos(Config.AllyWarWinGold) and Config.AllyWarWinGold or nil,
+				},
+				members = buildEntryMembersSnapshot(rec.winner),
+			})
+		end
+		if finitePos(Config.AllyWarLoseScore) then
+			table.insert(entries, {
+				payoutId = "wp:" .. wKey .. ":" .. tostring(loser),
+				aid = loser,
+				role = "loser",
+				credit = { score = Config.AllyWarLoseScore },
+				members = buildEntryMembersSnapshot(loser),
+			})
+		end
+		if #entries == 0 then
+			return nil
+		end
+		return {
+			id = "wp:" .. wKey,
+			warId = wKey,
+			key = key,
+			aid = rec.aid,
+			bid = rec.bid,
+			winner = rec.winner,
+			loser = loser,
+			reason = rec.reason or "time",
+			pa = rec.pa,
+			pb = rec.pb,
+			endedAt = rec.endedAt or now(),
+			createdAt = rec.endedAt or now(),
+			entries = entries,
+		}
+	elseif finitePos(Config.AllyWarLoseScore) then
+		table.insert(entries, {
+			payoutId = "wp:" .. wKey .. ":" .. tostring(rec.aid),
+			aid = rec.aid,
+			role = "draw",
+			credit = { score = Config.AllyWarLoseScore },
+			members = buildEntryMembersSnapshot(rec.aid),
+		})
+		table.insert(entries, {
+			payoutId = "wp:" .. wKey .. ":" .. tostring(rec.bid),
+			aid = rec.bid,
+			role = "draw",
+			credit = { score = Config.AllyWarLoseScore },
+			members = buildEntryMembersSnapshot(rec.bid),
+		})
+		return {
+			id = "wp:" .. wKey,
+			warId = wKey,
+			key = key,
+			aid = rec.aid,
+			bid = rec.bid,
+			winner = nil,
+			loser = nil,
+			reason = rec.reason or "time",
+			pa = rec.pa,
+			pb = rec.pb,
+			endedAt = rec.endedAt or now(),
+			createdAt = rec.endedAt or now(),
+			entries = entries,
+		}
+	end
+	return nil
+end
+
+local function savePayoutJournal(intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" or intent.id == "" then
+		return false
+	end
+	if not Social.enabled then
+		Social.localPayoutJournal[intent.id] = clone(intent)
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", Social.PAYOUT_INDEX_KEY, function(old)
+			local map = type(old) == "table" and old or {}
+			local existing = map[intent.id]
+			if type(existing) == "table" then
+				-- Сохраняем уже накопленный прогресс/снимки участников, не перезаписывая более полную запись
+				if type(existing.entries) == "table" and #existing.entries > 0 then
+					for i, exE in ipairs(existing.entries) do
+						local newE = intent.entries and intent.entries[i]
+						if newE and type(exE.members) ~= "table" and type(newE.members) == "table" then
+							exE.members = clone(newE.members)
+						end
+					end
+					map[intent.id] = existing
+					return map
+				end
+			end
+			map[intent.id] = clone(intent)
+			return map
+		end)
+		if ok then
+			Social.pendingPayoutJournal[intent.id] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	Social.pendingPayoutJournal[intent.id] = clone(intent)
+	warn("[Blockdoms] не удалось записать журнал выплат " .. tostring(intent.id) .. " — поставлено в очередь повтора")
+	return false
+end
+
+local function removePayoutJournal(intentId)
+	if type(intentId) ~= "string" or intentId == "" then
+		return true
+	end
+	if not Social.enabled then
+		Social.localPayoutJournal[intentId] = nil
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", Social.PAYOUT_INDEX_KEY, function(old)
+			if type(old) ~= "table" or old[intentId] == nil then
+				return nil
+			end
+			old[intentId] = nil
+			return old
+		end)
+		if ok then
+			Social.pendingPayoutJournal[intentId] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false
+end
+
+local function clearRelPendingPayout(key, intentId)
+	if type(key) ~= "string" or key == "" then
+		return true
+	end
+	if not Social.enabled then
+		local c = Social.relCache[key]
+		if c and c.doc and c.doc.pendingPayout and (not intentId or c.doc.pendingPayout.id == intentId) then
+			c.doc.pendingPayout = nil
+		end
+		return true
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "r_" .. key, function(old)
+			if type(old) ~= "table" or type(old.pendingPayout) ~= "table" then
+				return nil
+			end
+			if intentId and old.pendingPayout.id ~= intentId then
+				return nil
+			end
+			old.pendingPayout = nil
+			return old
+		end)
+		if ok then
+			Social.relCache[key] = nil
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false
+end
+
+local function buildSinglePayoutIntent(aid, credit, wKey, membersSnap)
+	local pid = "wp:" .. tostring(wKey) .. ":" .. tostring(aid)
+	return {
+		id = pid,
+		warId = tostring(wKey),
+		key = nil,
+		aid = aid,
+		reason = "payout",
+		createdAt = now(),
+		entries = {
+			{
+				payoutId = pid,
+				aid = aid,
+				role = "member",
+				credit = clone(credit),
+				members = membersSnap and clone(membersSnap) or buildEntryMembersSnapshot(aid),
+			},
+		},
+	}
+end
+
+-- Резервная выплата по сохранённому снимку участников (если документ альянса уже расформирован/удалён).
+-- Использует те же детерминированные rewardId, что гарантирует отсутствие дублей и потерь.
+local function paySnapshotMembers(aid, wKey, credit, members)
+	if type(members) ~= "table" or #members == 0 then
+		return false, "not_found"
+	end
+	local allOk = true
+	local createdAt = now()
+	for _, uid in ipairs(members) do
+		local uKey = tostring(uid)
+		local rewardId = "war:" .. wKey .. ":" .. tostring(aid) .. ":" .. uKey
+		local payload = {
+			id = rewardId,
+			warId = wKey,
+			aid = aid,
+			score = credit.score,
+			gold = credit.gold,
+			createdAt = createdAt,
+		}
+		local okQ = Social.queueCredit(uid, payload, wKey)
+		if okQ then
+			local rt = Session.rtOf(uid)
+			if Session.get(uid) and rt and not rt.noSave then
+				Social.drainCredits(uid)
+			end
+		else
+			allOk = false
+		end
+	end
+	if allOk then
+		return true, "paid_snapshot"
+	end
+	return false, "error"
+end
+
+-- Двухфазная выдача наград участникам альянса:
+--   1) Сохраняем план выплаты (doc.warPayouts[wKey]) в DataStore альянса (НЕ ставя rewardedWars[wKey]!).
+--      Если даже ПЕРВАЯ запись в a_<aid> не удалась, намерение выплаты сохраняется в постоянном журнале war_payouts_index
+--      (и для завершённых войн — также атомарно в r_<key>.pendingPayout).
+--   2) Для каждого участника (онлайн и офлайн) гарантированно пишем награду с уникальным ID в pc_<uid>.
+--      Для онлайн-игроков с сохраняемым профилем сразу вызываем drainCredits (применение → save профиля → удаление из pc_<uid>).
+--   3) Помечаем doc.rewardedWars[wKey] = true ТОЛЬКО ПОСЛЕ того, как ВСЕ награды подтверждённо записаны.
+-- Возвращает (ok, status): "paid" | "already_paid" | "not_found" | "invalid" | "error".
+function Social.payMembers(aid, credit, warId, opts)
+	if type(credit) ~= "table" then
+		return false, "invalid"
+	end
+	local score = finitePos(credit.score) and credit.score or nil
+	local gold = finitePos(credit.gold) and credit.gold or nil
+	if not score and not gold then
+		return false, "invalid"
+	end
+	local wKey = warId and tostring(warId) or ("pay:" .. generateGuid("pay"))
+	local fromJournal = type(opts) == "table" and opts.fromJournal == true
+	local fallbackMembers = (type(opts) == "table" and type(opts.members) == "table" and #opts.members > 0) and clone(opts.members) or nil
 	local alreadyPaid = false
-	if wKey then
+	local payout = nil
+
+	-- Фаза 1: проверяем, не завершена ли уже выплата, и фиксируем снимок участников в doc.warPayouts[wKey]
+	if Social.enabled then
 		local err = mutate(aid, function(doc)
+			doc.rewardedWars = doc.rewardedWars or {}
+			doc.warPayouts = doc.warPayouts or {}
 			if doc.rewardedWars[wKey] then
 				alreadyPaid = true
 				return nil
 			end
-			doc.rewardedWars[wKey] = true
+			local cur = doc.warPayouts[wKey]
+			if type(cur) ~= "table" or type(cur.members) ~= "table" then
+				local snap = (type(doc.members) == "table" and #doc.members > 0) and clone(doc.members) or (fallbackMembers and clone(fallbackMembers) or {})
+				cur = {
+					warId = wKey,
+					aid = aid,
+					members = snap,
+					credit = { score = score, gold = gold },
+					queued = {},
+					createdAt = now(),
+				}
+				doc.warPayouts[wKey] = cur
+			else
+				cur.queued = type(cur.queued) == "table" and cur.queued or {}
+				cur.credit = type(cur.credit) == "table" and cur.credit or { score = score, gold = gold }
+			end
+			payout = clone(cur)
 			return nil
 		end)
-		if err or alreadyPaid then
-			return false
+		if alreadyPaid then
+			return false, "already_paid"
+		end
+		if err then
+			if err == "Альянс не найден" then
+				-- Альянс уже удалён: если есть снимок участников, гарантированно выплачиваем им через pc_<uid>!
+				if fallbackMembers then
+					local okSnap, stSnap = paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+					if not okSnap and not fromJournal then
+						local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+						savePayoutJournal(singleIntent)
+					end
+					return okSnap, stSnap
+				end
+				return false, "not_found"
+			end
+			-- Не полагаемся только на память: сохраняем одиночное намерение выплаты в постоянный журнал war_payouts_index
+			if not fromJournal then
+				local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+				savePayoutJournal(singleIntent)
+			end
+			queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
+			return false, "error"
+		end
+	else
+		local a = Social.getAlliance(aid, false)
+		if not a then
+			if fallbackMembers then
+				return paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+			end
+			return false, "not_found"
+		end
+		a.rewardedWars = a.rewardedWars or {}
+		a.warPayouts = a.warPayouts or {}
+		if a.rewardedWars[wKey] then
+			return false, "already_paid"
+		end
+		local cur = a.warPayouts[wKey]
+		if type(cur) ~= "table" or type(cur.members) ~= "table" then
+			local snap = (type(a.members) == "table" and #a.members > 0) and clone(a.members) or (fallbackMembers and clone(fallbackMembers) or {})
+			cur = {
+				warId = wKey,
+				aid = aid,
+				members = snap,
+				credit = { score = score, gold = gold },
+				queued = {},
+				createdAt = now(),
+			}
+			a.warPayouts[wKey] = cur
+		end
+		payout = clone(cur)
+	end
+
+	if not payout then
+		return false, "error"
+	end
+
+	-- Фаза 2: надёжно ставим награду каждого участника в постоянную очередь pc_<uid>
+	local queuedNow = {}
+	local allOk = true
+	for _, uid in ipairs(payout.members or {}) do
+		local uKey = tostring(uid)
+		if not payout.queued[uKey] then
+			local rewardId = "war:" .. wKey .. ":" .. tostring(aid) .. ":" .. uKey
+			local payload = {
+				id = rewardId,
+				warId = wKey,
+				aid = aid,
+				score = payout.credit.score,
+				gold = payout.credit.gold,
+				createdAt = payout.createdAt or now(),
+			}
+			local okQ = Social.queueCredit(uid, payload, wKey)
+			if okQ then
+				queuedNow[uKey] = true
+				payout.queued[uKey] = true
+				-- если игрок онлайн и его профиль сохраняем — сразу применяем с подтверждённым сохранением
+				local rt = Session.rtOf(uid)
+				if Session.get(uid) and rt and not rt.noSave then
+					Social.drainCredits(uid)
+				end
+			else
+				allOk = false
+			end
 		end
 	end
-	local a = Social.getAlliance(aid, true)
-	if not a then
-		return false
-	end
-	for _, uid in ipairs(a.members) do
-		if Session.get(uid) then
-			Session.credit(uid, credit)
-		else
-			queueCredit(uid, credit)
+
+	-- Фаза 3: сохраняем прогресс; rewardedWars[wKey] = true ставим ТОЛЬКО когда ВСЕ награды гарантированно в очереди!
+	if Social.enabled then
+		local finErr = mutate(aid, function(doc)
+			doc.rewardedWars = doc.rewardedWars or {}
+			doc.warPayouts = doc.warPayouts or {}
+			if doc.rewardedWars[wKey] then
+				return nil
+			end
+			if allOk then
+				doc.rewardedWars[wKey] = true
+				doc.warPayouts[wKey] = nil
+			else
+				local cur = doc.warPayouts[wKey] or clone(payout)
+				cur.queued = type(cur.queued) == "table" and cur.queued or {}
+				for uKey in pairs(queuedNow) do
+					cur.queued[uKey] = true
+				end
+				doc.warPayouts[wKey] = cur
+			end
+			return nil
+		end)
+		if not allOk or finErr then
+			if not fromJournal then
+				local singleIntent = buildSinglePayoutIntent(aid, payout.credit, wKey, payout.members)
+				savePayoutJournal(singleIntent)
+			end
+			queuePendingPayoutJob(aid, payout.credit, wKey)
+			return false, "error"
+		end
+	else
+		local a = Social.getAlliance(aid, false)
+		if a then
+			if allOk then
+				a.rewardedWars[wKey] = true
+				a.warPayouts[wKey] = nil
+			else
+				a.warPayouts[wKey] = payout
+			end
 		end
 	end
-	syncRank(a)
-	return true
+
+	local aFresh = Social.alliances[aid]
+	if aFresh then
+		syncRank(aFresh)
+	end
+	return true, "paid"
 end
 
-function Social.drainCredits(uid, apply)
-	if not Social.enabled then
-		return 0
+-- Выполняет одну долговечную запись журнала выплат (всех участников победителя/проигравшего или ничьей).
+-- Очищает r_<key>.pendingPayout, war_payouts_index и wars_index ТОЛЬКО ПОСЛЕ подтверждённого завершения всех частей.
+function Social.processPayoutIntent(intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" or type(intent.entries) ~= "table" then
+		return false
 	end
-	local grabbed = nil
-	local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
-		grabbed = nil
-		if type(old) ~= "table" or #old == 0 then
-			return nil
+	local allDone = true
+	for _, entry in ipairs(intent.entries) do
+		if type(entry) == "table" and entry.aid and type(entry.credit) == "table" then
+			local okPay, status = Social.payMembers(entry.aid, entry.credit, intent.warId, {
+				members = entry.members,
+				fromJournal = true,
+			})
+			-- НЕ считаем "not_found" успешным завершением: выплата завершена только при реальной постановке
+			-- (paid / paid_snapshot) либо подтверждённой прошлой выдаче (already_paid)!
+			if not (okPay or status == "already_paid") then
+				allDone = false
+				if status == "not_found" then
+					warn("[Blockdoms] альянс " .. tostring(entry.aid) .. " не найден и нет снимка участников для выплаты " .. tostring(intent.id) .. " — запись сохранена")
+				end
+			end
 		end
-		grabbed = old
-		return {}
-	end)
-	if not ok or not grabbed then
+	end
+	if not allDone then
+		-- Гарантируем, что намерение зафиксировано в постоянном журнале для восстановления после рестарта
+		savePayoutJournal(intent)
+		return false
+	end
+	local clearedRel = true
+	if intent.key then
+		clearedRel = clearRelPendingPayout(intent.key, intent.id)
+	end
+	local removedJournal = removePayoutJournal(intent.id)
+	if intent.key and clearedRel and removedJournal then
+		Social.knownWars[intent.key] = nil
+		Social.pendingIndexAdd[intent.key] = nil
+		indexUpdate(intent.key, false)
+	end
+	return clearedRel and removedJournal
+end
+
+-- Восстанавливает незавершённую выплату из r_<key>.pendingPayout (записывает в журнал и пытается завершить).
+function Social.recoverPayoutJournalEntry(key, intent)
+	if type(intent) ~= "table" or type(intent.id) ~= "string" then
+		return false
+	end
+	if not intent.key and key then
+		intent.key = key
+	end
+	savePayoutJournal(intent)
+	return Social.processPayoutIntent(intent)
+end
+
+-- Читает постоянный журнал war_payouts_index и доигрывает все незавершённые выплаты (после рестарта / сбоя).
+function Social.recoverPayoutJournal()
+	local done = 0
+	-- Сначала дописываем в DataStore намерения, которые не успели сохраниться в журнал из-за сбоя
+	if Social.enabled then
+		for _, intent in pairs(clone(Social.pendingPayoutJournal)) do
+			savePayoutJournal(intent)
+		end
+		local ok, map = dsCall("GetAsync", Social.PAYOUT_INDEX_KEY)
+		if ok and type(map) == "table" then
+			for _, intent in pairs(clone(map)) do
+				if Social.processPayoutIntent(intent) then
+					done = done + 1
+				end
+			end
+		end
+	else
+		for _, intent in pairs(clone(Social.localPayoutJournal)) do
+			if Social.processPayoutIntent(intent) then
+				done = done + 1
+			end
+		end
+	end
+	return done
+end
+
+-- Доигрывает все незавершённые выплаты в документе альянса (после сбоя/перезапуска сервера)
+function Social.resumePayouts(aid)
+	local a = Social.getAlliance(aid, true)
+	if not a or type(a.warPayouts) ~= "table" then
 		return 0
 	end
-	for _, c in ipairs(grabbed) do
-		apply(c)
+	local done = 0
+	for wKey, job in pairs(clone(a.warPayouts)) do
+		if type(job) == "table" and type(job.credit) == "table" then
+			if Social.payMembers(aid, job.credit, wKey) then
+				done = done + 1
+			end
+		end
 	end
-	return #grabbed
+	return done
+end
+
+-- Двухфазное получение наград из очереди pc_<uid>:
+--   1) Читает очередь БЕЗ удаления.
+--   2) Применяет ещё не выданные награды к профилю (с защитой через p.claimedRewards[id]).
+--   3) Сохраняет профиль в DataStore; при сбое сохранения откатывает изменения и НЕ трогает очередь!
+--   4) Удаляет из pc_<uid> ТОЛЬКО те ID, которые подтверждённо сохранены в профиле.
+-- Возвращает (appliedCount, ok).
+function Social.drainCredits(uid, apply)
+	local p = Session.get(uid)
+	local rt = Session.rtOf(uid)
+	if not p or not rt or rt.noSave then
+		return 0, false
+	end
+	if Social.draining[uid] then
+		return 0, false
+	end
+	Social.draining[uid] = true
+
+	-- Сначала дописываем в DataStore локально зависшие награды этого игрока (если раньше упал queueCredit)
+	if Social.enabled and Social.pendingCredits[uid] then
+		for _, job in pairs(clone(Social.pendingCredits[uid])) do
+			Social.queueCredit(uid, job, job.warId)
+		end
+	end
+
+	local raw = nil
+	if Social.enabled then
+		local okRead, res = dsCall("GetAsync", "pc_" .. uid)
+		if not okRead then
+			Social.draining[uid] = nil
+			return 0, false
+		end
+		raw = res
+	else
+		raw = Social.localCredits[uid]
+	end
+
+	local entries = normalizeCreditList(raw)
+	if #entries == 0 then
+		Social.draining[uid] = nil
+		return 0, true
+	end
+
+	p.claimedRewards = type(p.claimedRewards) == "table" and p.claimedRewards or {}
+	local bestBefore = p.best or 0
+	local deltaScore = 0
+	local deltaGold = 0
+	local bestAfter = bestBefore
+	local appliedIds = {}
+	local toRemove = {}
+	local applyFn = apply or function(c)
+		return Session.credit(uid, c)
+	end
+
+	-- Точный дельта-откат: вычитаем ТОЛЬКО изменения, внесённые этим вызовом drainCredits,
+	-- не затрагивая параллельные начисления игрового мира (Match.tick и др.) во время DataStore-запроса.
+	local function rollbackApplied()
+		if deltaScore ~= 0 then
+			p.score = math.max(0, (p.score or 0) - deltaScore)
+		end
+		if deltaGold ~= 0 and p.res then
+			p.res.gold = math.max(0, (p.res.gold or 0) - deltaGold)
+		end
+		local curBest = p.best or 0
+		if curBest == bestAfter or curBest == (p.score or 0) + deltaScore then
+			p.best = math.max(bestBefore, p.score or 0)
+		end
+		for _, rid in ipairs(appliedIds) do
+			p.claimedRewards[rid] = nil
+		end
+	end
+
+	for _, entry in ipairs(entries) do
+		toRemove[entry.id] = true
+		if not p.claimedRewards[entry.id] then
+			local s0 = p.score or 0
+			local g0 = p.res and p.res.gold or 0
+			local okApply, status = pcall(applyFn, entry)
+			local ds = (p.score or 0) - s0
+			local dg = (p.res and p.res.gold or 0) - g0
+			if not okApply or status == false then
+				deltaScore = deltaScore + ds
+				deltaGold = deltaGold + dg
+				bestAfter = math.max(bestAfter, p.best or 0)
+				rollbackApplied()
+				Social.draining[uid] = nil
+				warn("[Blockdoms] ошибка начисления награды игроку " .. tostring(uid) .. ": " .. tostring(status))
+				return 0, false
+			end
+			if status ~= "duplicate" then
+				deltaScore = deltaScore + ds
+				deltaGold = deltaGold + dg
+				bestAfter = math.max(bestAfter, p.best or 0)
+				p.claimedRewards[entry.id] = now()
+				table.insert(appliedIds, entry.id)
+			end
+		end
+	end
+
+	-- Подтверждённое сохранение профиля ДО удаления наград из pc_<uid>!
+	if #appliedIds > 0 and Social.enabled then
+		local okSave, saveStatus = Session.save(uid, false)
+		if not okSave then
+			rollbackApplied()
+			Social.draining[uid] = nil
+			warn("[Blockdoms] откат наград игроку " .. tostring(uid) .. ": профиль не сохранён (" .. tostring(saveStatus) .. ")")
+			return 0, false
+		end
+	end
+
+	-- Профиль подтверждённо сохранён (или все записи уже были в p.claimedRewards): удаляем ТОЛЬКО эти ID из очереди
+	local okRem = removeCreditsFromStore(uid, toRemove)
+	if not okRem then
+		warn("[Blockdoms] награды игроку " .. tostring(uid) .. " сохранены в профиле, удаление из pc_ поставлено в очередь повтора")
+	end
+
+	Social.draining[uid] = nil
+	return #appliedIds, true
 end
 
 local function addHistoryOnce(aid, entry, warId)
@@ -6438,7 +8053,7 @@ local function addHistoryOnce(aid, entry, warId)
 	end)
 end
 
-local function recordWar(rec, key)
+local function recordWar(rec, key, prebuiltIntent)
 	linkAlliancePartner(rec.aid, rec.bid, nil, nil)
 	linkAlliancePartner(rec.bid, rec.aid, nil, nil)
 	local A = Social.getAlliance(rec.aid, true)
@@ -6460,13 +8075,22 @@ local function recordWar(rec, key)
 	end
 	addHistoryOnce(rec.aid, { t = rec.endedAt, text = text, winner = winTag or "", warId = rec.id }, rec.id)
 	addHistoryOnce(rec.bid, { t = rec.endedAt, text = text, winner = winTag or "", warId = rec.id }, rec.id)
-	if rec.winner then
-		local loser = rec.winner == rec.aid and rec.bid or rec.aid
-		Social.payMembers(rec.winner, { score = Config.AllyWarWinScore, gold = Config.AllyWarWinGold }, rec.id)
-		Social.payMembers(loser, { score = Config.AllyWarLoseScore }, rec.id)
-	elseif rec.reason ~= "peace" then
-		Social.payMembers(rec.aid, { score = Config.AllyWarLoseScore }, rec.id)
-		Social.payMembers(rec.bid, { score = Config.AllyWarLoseScore }, rec.id)
+	local intent = prebuiltIntent or buildWarPayoutIntent(rec, key)
+	if intent then
+		-- Сохраняем намерение в постоянный журнал ДО попытки записи в a_<aid> и НЕ удаляем key из wars_index,
+		-- пока все награды (победитель и проигравший / ничья) не подтверждены.
+		local journalSaved = savePayoutJournal(intent)
+		local payoutDone = Social.processPayoutIntent(intent)
+		if not payoutDone and key then
+			-- если ни журнал, ни сама выплата не подтверждены — оставляем key в wars_index для восстановления по r_<key>.pendingPayout
+			if not journalSaved then
+				Social.pendingIndexAdd[key] = true
+			end
+		end
+	elseif key then
+		Social.knownWars[key] = nil
+		Social.pendingIndexAdd[key] = nil
+		indexUpdate(key, false)
 	end
 	Session.announce(text, winTag and "good" or "info")
 	Social.publish("war_end", { key = key, text = text })
@@ -6585,15 +8209,18 @@ function Social.diplomacy(uid, otherId, action)
 		end
 	end
 	local cooldown = Config.AllyWarCooldown or 120
-	local err, started, ended, expiredRec = nil, nil, nil, nil
+	local err, started, ended, expiredRec, expiredIntent = nil, nil, nil, nil, nil
 	local function applyTx(old)
-		err, started, ended, expiredRec = nil, nil, nil, nil
+		err, started, ended, expiredRec, expiredIntent = nil, nil, nil, nil, nil
 		local cur = type(old) == "table" and old or { state = "neutral" }
 		local state = cur.state or "neutral"
-		-- если прежняя война уже истекла по времени, фиксируем её завершение перед новой операцией
+		local carryPayout = cur.pendingPayout
+		-- если прежняя война уже истекла по времени, фиксируем её завершение И намерение выплаты атомарно
 		if state == "war" and cur.status == "active" and cur.endsAt and t >= cur.endsAt then
 			expiredRec = summary(cur, "time", t)
-			cur = { state = "neutral", since = cur.endsAt, last = expiredRec }
+			expiredIntent = buildWarPayoutIntent(expiredRec, key)
+			carryPayout = expiredIntent or carryPayout
+			cur = { state = "neutral", since = cur.endsAt, last = expiredRec, pendingPayout = carryPayout }
 			state = "neutral"
 		end
 		if action == "war" then
@@ -6621,6 +8248,7 @@ function Social.diplomacy(uid, otherId, action)
 				declaredBy = uid,
 				status = "active",
 				last = cur.last,
+				pendingPayout = carryPayout,
 			}
 			started = doc
 			return doc
@@ -6633,7 +8261,7 @@ function Social.diplomacy(uid, otherId, action)
 				err = "Союз уже заключён"
 				return nil
 			end
-			return { state = "allied", since = t, aid = myId, bid = otherId, last = cur.last }
+			return { state = "allied", since = t, aid = myId, bid = otherId, last = cur.last, pendingPayout = carryPayout }
 		else
 			if state == "neutral" then
 				err = "Отношения уже нейтральные"
@@ -6641,9 +8269,9 @@ function Social.diplomacy(uid, otherId, action)
 			end
 			if state == "war" then
 				ended = summary(cur, "peace", t)
-				return { state = "neutral", since = t, last = ended }
+				return { state = "neutral", since = t, last = ended, pendingPayout = carryPayout }
 			end
-			return { state = "neutral", since = t, last = cur.last }
+			return { state = "neutral", since = t, last = cur.last, pendingPayout = carryPayout }
 		end
 	end
 
@@ -6662,7 +8290,7 @@ function Social.diplomacy(uid, otherId, action)
 		return err
 	end
 	if expiredRec then
-		recordWar(expiredRec, key)
+		recordWar(expiredRec, key, expiredIntent)
 	end
 	Social.relCache[key] = { doc = finalDoc, t = t }
 	if started then
@@ -6722,18 +8350,23 @@ function Social.addPoints(winnerAid, otherAid, n)
 	return done
 end
 
--- Атомарное и идемпотентное завершение войны по сроку (несколько серверов не выдадут награду дважды)
+-- Атомарное и идемпотентное завершение войны по сроку:
+-- намерение выплаты (pendingPayout) сохраняется В ТОЙ ЖЕ транзакции UpdateAsync("r_" .. key), что и итог войны.
+-- Запись из wars_index НЕ удаляется, пока все награды не будут подтверждённо поставлены в постоянные очереди.
 function Social.finishWar(key, warId)
 	local t = now()
 	local rec = nil
+	local intent = nil
 	if Social.enabled then
 		local ok = dsCall("UpdateAsync", "r_" .. key, function(old)
 			rec = nil
+			intent = nil
 			if type(old) ~= "table" or old.state ~= "war" or old.id ~= warId or old.status ~= "active" then
 				return nil
 			end
 			rec = summary(old, "time", t)
-			return { state = "neutral", since = t, last = rec }
+			intent = buildWarPayoutIntent(rec, key)
+			return { state = "neutral", since = t, last = rec, pendingPayout = intent }
 		end)
 		if not ok or not rec then
 			return false
@@ -6745,13 +8378,16 @@ function Social.finishWar(key, warId)
 			return false
 		end
 		rec = summary(old, "time", t)
-		Social.relCache[key] = { doc = { state = "neutral", since = t, last = rec }, t = t }
+		intent = buildWarPayoutIntent(rec, key)
+		Social.relCache[key] = { doc = { state = "neutral", since = t, last = rec, pendingPayout = intent }, t = t }
 	end
 	Social.relCache[key] = nil
-	Social.knownWars[key] = nil
-	Social.pendingIndexAdd[key] = nil
-	indexUpdate(key, false)
-	recordWar(rec, key)
+	if not intent then
+		Social.knownWars[key] = nil
+		Social.pendingIndexAdd[key] = nil
+		indexUpdate(key, false)
+	end
+	recordWar(rec, key, intent)
 	Social.publish("diplo", { key = key, state = "neutral", a = "", b = "" })
 	return true
 end
@@ -6809,6 +8445,11 @@ function Social.recoverWarIndex()
 						Social.knownWars[key] = doc
 						recovered = recovered + 1
 					end
+				elseif type(doc) == "table" and type(doc.pendingPayout) == "table" then
+					if Social.recoverPayoutJournalEntry(key, doc.pendingPayout) then
+						Social.pendingIndexAdd[key] = nil
+						recovered = recovered + 1
+					end
 				else
 					Social.pendingIndexAdd[key] = nil
 					local aStr, bStr = string.match(key, "^(%d+)_(%d+)$")
@@ -6838,10 +8479,12 @@ function Social.checkWars()
 				finished = finished + 1
 			end
 		end
+		Social.recoverPayoutJournal()
 		return finished
 	end
 	local _, recFinished = Social.recoverWarIndex()
 	local finished = recFinished or 0
+	Social.recoverPayoutJournal()
 	local ok, list = dsCall("GetAsync", Social.INDEX_KEY)
 	if not ok or type(list) ~= "table" then
 		return finished
@@ -6858,6 +8501,9 @@ function Social.checkWars()
 			else
 				Social.knownWars[key] = doc
 			end
+		elseif ok2 and type(doc) == "table" and type(doc.pendingPayout) == "table" then
+			-- Не удаляем key из wars_index, пока все выплаты не завершены!
+			Social.recoverPayoutJournalEntry(key, doc.pendingPayout)
 		elseif ok2 then
 			Social.knownWars[key] = nil
 			indexUpdate(key, false)
@@ -7225,6 +8871,31 @@ function Social.resync(id)
 	end
 end
 
+local function seenMessage(key)
+	if not key or key == "" then
+		return false
+	end
+	local t = now()
+	local prev = Social.seenMsgs[key]
+	if prev and (t - prev) < 300 then
+		return true
+	end
+	Social.seenMsgs[key] = t
+	-- ограниченная очистка кэша дедупликации
+	local count = 0
+	for k, ts in pairs(Social.seenMsgs) do
+		count = count + 1
+		if (t - ts) >= 300 then
+			Social.seenMsgs[k] = nil
+			count = count - 1
+		end
+	end
+	if count > 256 then
+		Social.seenMsgs = { [key] = t }
+	end
+	return false
+end
+
 function Social.onMessage(body)
 	if type(body) ~= "table" or body.origin == Social.origin then
 		return
@@ -7238,13 +8909,19 @@ function Social.onMessage(body)
 			Social.resync(d.id)
 		end
 		if d.kicked and d.uid then
-			Session.notify(d.uid, "Вас исключили из альянса", "warn")
+			local kickKey = "kick:" .. tostring(d.id) .. ":" .. tostring(d.uid)
+			if not seenMessage(kickKey) then
+				Session.notify(d.uid, "Вас исключили из альянса", "warn")
+			end
 		end
 	elseif body.kind == "ally_invite" then
 		local toUid = tonumber(d.toUid)
 		if toUid and Session.get(toUid) then
 			Social.loadInvites(toUid)
-			Session.notify(toUid, "Приглашение в альянс [" .. tostring(d.tag or "?") .. "] " .. tostring(d.name or "") .. " — откройте «Альянс»", "good")
+			local invKey = d.token and ("inv:" .. tostring(d.token)) or ("inv:" .. tostring(d.id) .. ":" .. tostring(toUid))
+			if not seenMessage(invKey) then
+				Session.notify(toUid, "Приглашение в альянс [" .. tostring(d.tag or "?") .. "] " .. tostring(d.name or "") .. " — откройте «Альянс»", "good")
+			end
 		end
 	elseif body.kind == "diplo" then
 		if d.key then
@@ -7253,16 +8930,26 @@ function Social.onMessage(body)
 				Social.knownWars[d.key] = nil
 			end
 		end
-		Session.announce("Дипломатия: [" .. tostring(d.a) .. "] и [" .. tostring(d.b) .. "] — " .. tostring(d.state), "info")
+		local ta = trim(tostring(d.a or ""))
+		local tb = trim(tostring(d.b or ""))
+		if ta ~= "" and tb ~= "" then
+			Session.announce("Дипломатия: [" .. ta .. "] и [" .. tb .. "] — " .. tostring(d.state), "info")
+		end
 	elseif body.kind == "war_end" then
 		if d.key then
 			Social.relCache[d.key] = nil
 			Social.knownWars[d.key] = nil
 		end
-		Session.announce(tostring(d.text), "info")
+		local wKey = "wend:" .. tostring(d.key or "") .. ":" .. tostring(d.text or "")
+		if not seenMessage(wKey) and d.text and d.text ~= "" then
+			Session.announce(tostring(d.text), "info")
+		end
 	elseif body.kind == "ally_new" then
 		Social.dirCache = nil
-		Session.announce("На арене новый альянс: [" .. tostring(d.tag) .. "] " .. tostring(d.name), "info")
+		local nKey = "anew:" .. tostring(d.id or "")
+		if not seenMessage(nKey) then
+			Session.announce("На арене новый альянс: [" .. tostring(d.tag) .. "] " .. tostring(d.name), "info")
+		end
 	end
 end
 
@@ -7278,11 +8965,72 @@ function Social.init()
 	return ok
 end
 
+-- Повтор отложенных операций: снятие членства, удаление приглашений, очереди наград, незавершённые выплаты, индекс войн
+function Social.flushPending()
+	if not Social.enabled then
+		return 0
+	end
+	local done = 0
+	for uid, allyId in pairs(clone(Social.pendingRelease)) do
+		if releaseMember(uid, allyId) then
+			done = done + 1
+		end
+	end
+	for uid, list in pairs(clone(Social.pendingInviteRem)) do
+		Social.pendingInviteRem[uid] = nil
+		for _, item in ipairs(list) do
+			if removeInviteFromStore(uid, item.id, item.token) then
+				done = done + 1
+			end
+		end
+	end
+	-- повтор не записанных в pc_<uid> наград (при сбое queueCredit)
+	for uid, bucket in pairs(clone(Social.pendingCredits)) do
+		for _, job in pairs(clone(bucket)) do
+			if Social.queueCredit(uid, job, job.warId) then
+				done = done + 1
+			end
+		end
+	end
+	-- повтор удаления уже подтверждённо сохранённых наград из pc_<uid>
+	for uid, idMap in pairs(clone(Social.pendingCreditRem)) do
+		if removeCreditsFromStore(uid, idMap) then
+			done = done + 1
+		end
+	end
+	-- повтор незавершённых выплат из постоянного журнала war_payouts_index (переживает сбой первой записи в a_<aid> и рестарт!)
+	done = done + Social.recoverPayoutJournal()
+	-- повтор незавершённых выплат альянсов (включая загруженные из DataStore doc.warPayouts)
+	if #Social.pendingPayouts > 0 then
+		local batch = Social.pendingPayouts
+		Social.pendingPayouts = {}
+		for _, job in ipairs(batch) do
+			if Social.payMembers(job.aid, job.credit, job.warId) then
+				done = done + 1
+			end
+		end
+	end
+	for aid, a in pairs(clone(Social.alliances)) do
+		if a.warPayouts and next(a.warPayouts) ~= nil then
+			done = done + Social.resumePayouts(aid)
+		end
+	end
+	for id, val in pairs(clone(Social.pendingRankSync)) do
+		if rankCall("SetAsync", tostring(id), val) then
+			Social.pendingRankSync[id] = nil
+			done = done + 1
+		end
+	end
+	local rec = Social.recoverWarIndex()
+	return done + (rec or 0)
+end
+
 function Social.revalidate()
 	if not Social.enabled then
 		return 0
 	end
 	Social.stats.revalidated = Social.stats.revalidated + 1
+	Social.flushPending()
 	-- обновляем карточки и рейтинг альянсов онлайн-игроков
 	local touchedAllies = {}
 	for _, p in ipairs(Session.online()) do
@@ -7311,15 +9059,9 @@ function Social.revalidate()
 			syncRank(Social.alliances[id])
 		end
 	end
-	for id, val in pairs(clone(Social.pendingRankSync)) do
-		if rankCall("SetAsync", tostring(id), val) then
-			Social.pendingRankSync[id] = nil
-		end
-	end
 	local fixed = 0
 	for _, p in ipairs(Session.online()) do
 		local uid = p.uid
-		Social.loadInvites(uid)
 		local ok, ptr = dsCall("GetAsync", "m_" .. uid)
 		if ok then
 			local want = (type(ptr) == "number" and ptr ~= 0) and ptr or nil
@@ -7334,6 +9076,11 @@ function Social.revalidate()
 					Social.byUid[uid] = nil
 				end
 			end
+		end
+		Social.loadInvites(uid)
+		local rt = Session.rtOf(uid)
+		if rt and not rt.noSave then
+			Social.drainCredits(uid)
 		end
 	end
 	Social.relCache = {}
@@ -7366,13 +9113,35 @@ return Social
 	• Таблица рейтинга (OrderedDataStore) по суммарным очкам.
 ]]
 local DataStoreService = game:GetService("DataStoreService")
+local HttpService = nil
+pcall(function()
+	HttpService = game:GetService("HttpService")
+end)
 local RS = game:GetService("ReplicatedStorage")
 local Config = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
 
+local function makeSessionId()
+	if HttpService then
+		local ok, guid = pcall(function()
+			return HttpService:GenerateGUID(false)
+		end)
+		if ok and type(guid) == "string" and guid ~= "" then
+			return "studio-" .. guid
+		end
+	end
+	return "studio-" .. tostring(os.time()) .. "-" .. tostring(math.random(1, 1000000000))
+end
+
+local function backoff(attempt)
+	local base = math.min(4, 0.4 * (2 ^ (attempt - 1)))
+	task.wait(base + math.random() * 0.35)
+end
+
 local Store = {}
 -- Идентификатор сессии: в тестах его меняют, чтобы имитировать второй сервер
-Store.session = (game.JobId ~= "" and game.JobId) or ("studio-" .. tostring(math.random(1, 1000000000)))
+Store.session = (game.JobId ~= "" and game.JobId) or makeSessionId()
 Store.retries = 3
+Store.loadRetries = 3
 
 local profiles, board
 Store.enabled = pcall(function()
@@ -7384,36 +9153,46 @@ local function locked(old)
 	return old and old.lock and old.lock.id ~= Store.session and os.time() - old.lock.t < Config.LockStale
 end
 
+local function isCorrupt(old)
+	return old and old.data ~= nil and type(old.data) ~= "table"
+end
+
 -- Возвращает данные и статус: "ok" | "new" | "locked" | "corrupt" | "error" | "offline"
 function Store.load(uid)
 	if not Store.enabled or not profiles then
 		return nil, "offline"
 	end
 	local key = "p_" .. uid
-	local status = "ok"
-	local ok, rec = pcall(function()
-		return profiles:UpdateAsync(key, function(old)
-			if locked(old) then
-				status = "locked"
-				return nil
-			end
-			if old and old.data ~= nil and type(old.data) ~= "table" then
-				status = "corrupt"
-				return nil
-			end
-			return { data = old and old.data or nil, lock = { id = Store.session, t = os.time() } }
+	for attempt = 1, Store.loadRetries do
+		local status = "ok"
+		local ok, rec = pcall(function()
+			return profiles:UpdateAsync(key, function(old)
+				status = "ok"
+				if locked(old) then
+					status = "locked"
+					return nil
+				end
+				if isCorrupt(old) then
+					status = "corrupt"
+					return nil
+				end
+				return { data = old and old.data or nil, lock = { id = Store.session, t = os.time() } }
+			end)
 		end)
-	end)
-	if not ok then
-		return nil, "error"
+		if ok then
+			if status ~= "ok" then
+				return nil, status
+			end
+			if rec == nil or rec.data == nil then
+				return nil, "new"
+			end
+			return rec.data, "ok"
+		end
+		if attempt < Store.loadRetries then
+			backoff(attempt)
+		end
 	end
-	if status ~= "ok" then
-		return nil, status
-	end
-	if rec == nil or rec.data == nil then
-		return nil, "new"
-	end
-	return rec.data, "ok"
+	return nil, "error"
 end
 
 -- Сохраняет профиль. release = true снимает блокировку (при выходе игрока).
@@ -7424,10 +9203,17 @@ function Store.save(uid, data, release)
 	local key = "p_" .. uid
 	for attempt = 1, Store.retries do
 		local lost = false
+		local corrupt = false
 		local ok = pcall(function()
 			profiles:UpdateAsync(key, function(old)
+				lost = false
+				corrupt = false
 				if locked(old) then
 					lost = true
+					return nil
+				end
+				if isCorrupt(old) then
+					corrupt = true
 					return nil
 				end
 				return { data = data, lock = (not release) and { id = Store.session, t = os.time() } or nil }
@@ -7436,16 +9222,64 @@ function Store.save(uid, data, release)
 		if lost then
 			return false, "lost"
 		end
+		if corrupt then
+			return false, "corrupt"
+		end
 		if ok then
 			return true, "ok"
 		end
-		task.wait(attempt)
+		if attempt < Store.retries then
+			backoff(attempt)
+		end
+	end
+	return false, "error"
+end
+
+-- Безопасно снимает только блокировку текущего сервера, не затрагивая данные профиля и чужие блокировки.
+-- Возвращает (ok, status): "released" | "not_owned" | "missing" | "offline" | "error"
+function Store.releaseLock(uid)
+	if not Store.enabled or not profiles then
+		return false, "offline"
+	end
+	local key = "p_" .. uid
+	for attempt = 1, Store.retries do
+		local status = "released"
+		local ok = pcall(function()
+			profiles:UpdateAsync(key, function(old)
+				status = "released"
+				if type(old) ~= "table" then
+					status = "missing"
+					return nil
+				end
+				if not old.lock then
+					status = "released"
+					return nil
+				end
+				if old.lock.id ~= Store.session then
+					status = "not_owned"
+					return nil
+				end
+				return { data = old.data, lock = nil }
+			end)
+		end)
+		if ok then
+			if status == "not_owned" then
+				return false, "not_owned"
+			end
+			return true, status
+		end
+		if attempt < Store.retries then
+			backoff(attempt)
+		end
 	end
 	return false, "error"
 end
 
 function Store.setScore(uid, score)
 	if not Store.enabled or not board then
+		return
+	end
+	if type(score) ~= "number" or score ~= score or score == math.huge or score < 0 then
 		return
 	end
 	pcall(function()
@@ -7913,7 +9747,8 @@ function World.setup(map)
 	-- потоковая передача мира: клиент грузит только видимую часть карты (важно для слабых устройств)
 	pcall(function()
 		Workspace.StreamingEnabled = true
-		Workspace.StreamingTargetSize = 1024
+		Workspace.StreamingMinRadius = 512
+		Workspace.StreamingTargetRadius = 1024
 	end)
 	local fills = buildTerrain(map)
 	buildTrees(map)
@@ -8406,27 +10241,30 @@ end)
 ---------------------------------------------------------------- кадр
 
 RunService:BindToRenderStep("BlockdomsCamera", Enum.RenderPriority.Camera.Value + 1, function(dt)
-	local px, py = 0, 0
-	if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
-		py = py + 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
-		py = py - 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.D) or UIS:IsKeyDown(Enum.KeyCode.Right) then
-		px = px + 1
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.A) or UIS:IsKeyDown(Enum.KeyCode.Left) then
-		px = px - 1
-	end
-	if px ~= 0 or py ~= 0 then
-		Camera.pan(px * dt * 120, py * dt * 120)
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.Q) then
-		Camera.rotate(dt * 1.5)
-	end
-	if UIS:IsKeyDown(Enum.KeyCode.E) then
-		Camera.rotate(-dt * 1.5)
+	local typing = UIS:GetFocusedTextBox() ~= nil
+	if not typing then
+		local px, py = 0, 0
+		if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
+			py = py + 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
+			py = py - 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.D) or UIS:IsKeyDown(Enum.KeyCode.Right) then
+			px = px + 1
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.A) or UIS:IsKeyDown(Enum.KeyCode.Left) then
+			px = px - 1
+		end
+		if px ~= 0 or py ~= 0 then
+			Camera.pan(px * dt * 120, py * dt * 120)
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.Q) then
+			Camera.rotate(dt * 1.5)
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.E) then
+			Camera.rotate(-dt * 1.5)
+		end
 	end
 	Camera.step(dt)
 	Visuals.step(dt)
@@ -8496,9 +10334,18 @@ function Sfx.play(name, vol)
 	s.PlaybackSpeed = def.pitch * (1 + (math.random() - 0.5) * 0.12)
 	s.Parent = folder
 	active = active + 1
-	s.Ended:Connect(function()
-		active = active - 1
-	end)
+	local released = false
+	local function release()
+		if released then
+			return
+		end
+		released = true
+		active = math.max(0, active - 1)
+	end
+	s.Ended:Connect(release)
+	if s.Destroying then
+		s.Destroying:Connect(release)
+	end
 	s:Play()
 	Debris:AddItem(s, 6)
 end
@@ -8587,37 +10434,37 @@ local function buildTop(screen)
 	local bar = Kit.new("Frame", { Name = "TopBar", BackgroundColor3 = Color3.fromRGB(8, 20, 46), BackgroundTransparency = 0.1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54), ZIndex = 5 }, screen)
 	Kit.new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(14, 36, 80), Color3.fromRGB(6, 16, 36)), Rotation = 90 }, bar)
 
-	local logo = Kit.label(bar, "BLOCKDOMS", 17, { Position = UDim2.fromOffset(12, 6), Size = UDim2.fromOffset(170, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
-	R.worldLv = Kit.label(bar, "Мир ур. 1", 12, { Position = UDim2.fromOffset(12, 28), Size = UDim2.fromOffset(170, 18), TextColor3 = C.sub })
+	local logo = Kit.label(bar, "BLOCKDOMS", 15, { Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(118, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+	R.worldLv = Kit.label(bar, "Мир ур. 1", 11, { Position = UDim2.fromOffset(10, 28), Size = UDim2.fromOffset(118, 18), TextColor3 = C.sub })
 
-	local resRow = Kit.new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, -330, 0, 7), Size = UDim2.fromOffset(660, 42), ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
-	R.res = {}
-	for _, k in ipairs(Config.Res) do
-		local chip = Kit.card(resRow, { Size = UDim2.fromOffset(158, 42), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
-		Kit.stroke(chip, rgb(Config.ResColor[k]), 1.2)
-		Kit.badge(chip, Config.ResLetter[k], rgb(Config.ResColor[k]), 26).Position = UDim2.fromOffset(8, 8)
-		local amount = Kit.label(chip, "0", 15, { Position = UDim2.fromOffset(40, 3), Size = UDim2.new(1, -44, 0, 20), Font = Enum.Font.GothamBold, ZIndex = 7 })
-		local rate = Kit.label(chip, "+0/с", 11, { Position = UDim2.fromOffset(40, 22), Size = UDim2.new(1, -44, 0, 16), TextColor3 = Color3.fromRGB(150, 235, 130), ZIndex = 7 })
-		R.res[k] = { amount = amount, rate = rate, chip = chip }
-	end
-
-	local right = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(440, 38), ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
-	R.score = Kit.label(right, "Очки 0", 13, { Size = UDim2.fromOffset(120, 36), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 7 })
+	local right = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(330, 38), ZIndex = 6 }, bar)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
+	R.score = Kit.label(right, "Очки 0", 12, { Size = UDim2.fromOffset(96, 36), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 7 })
 	R.score.BackgroundTransparency = 0
 	R.score.BackgroundColor3 = Color3.fromRGB(10, 26, 60)
 	Kit.corner(R.score, 9)
 	R.allyBtn = Kit.button(right, "Альянс", function()
 		Kit.open("ally")
-	end, { Size = UDim2.fromOffset(104, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(82, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
 	Kit.button(right, "Рейтинг", function()
 		App.cmd("rank")
 		Kit.open("rank")
-	end, { Size = UDim2.fromOffset(90, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(74, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
 	Kit.button(right, "Меню", function()
 		Kit.open("settings")
-	end, { Size = UDim2.fromOffset(72, 36), TextSize = 13, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(60, 72, 100), TextColor3 = C.text })
+	end, { Size = UDim2.fromOffset(58, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(60, 72, 100), TextColor3 = C.text })
+
+	local resRow = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(132, 6), Size = UDim2.new(1, -478, 0, 42), ScrollBarThickness = 0, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ZIndex = 6 }, bar)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
+	R.res = {}
+	for _, k in ipairs(Config.Res) do
+		local chip = Kit.card(resRow, { Size = UDim2.fromOffset(118, 40), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
+		Kit.stroke(chip, rgb(Config.ResColor[k]), 1.2)
+		Kit.badge(chip, Config.ResLetter[k], rgb(Config.ResColor[k]), 24).Position = UDim2.fromOffset(6, 8)
+		local amount = Kit.label(chip, "0", 13, { Position = UDim2.fromOffset(34, 2), Size = UDim2.new(1, -38, 0, 19), Font = Enum.Font.GothamBold, ZIndex = 7 })
+		local rate = Kit.label(chip, "+0/с", 10, { Position = UDim2.fromOffset(34, 21), Size = UDim2.new(1, -38, 0, 15), TextColor3 = Color3.fromRGB(150, 235, 130), ZIndex = 7 })
+		R.res[k] = { amount = amount, rate = rate, chip = chip }
+	end
 end
 
 local function buildDock(screen)
@@ -8643,14 +10490,16 @@ local function buildPanels(screen)
 	R.trayRow = trayRow
 
 	-- баннер налёта
-	R.alert = Kit.card(screen, { Name = "Alert", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.fromOffset(520, 40), BackgroundColor3 = Color3.fromRGB(150, 30, 30), Visible = false, ZIndex = 8 })
+	R.alert = Kit.card(screen, { Name = "Alert", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0.88, 0, 0, 40), BackgroundColor3 = Color3.fromRGB(150, 30, 30), Visible = false, ZIndex = 8 })
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 40), MinSize = Vector2.new(220, 36) }, R.alert)
 	Kit.stroke(R.alert, Color3.fromRGB(255, 180, 170), 1.5)
-	R.alertText = Kit.label(R.alert, "", 14, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 9 })
+	R.alertText = Kit.label(R.alert, "", 13, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 9 })
 
 	-- баннер события
-	R.event = Kit.card(screen, { Name = "Event", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 106), Size = UDim2.fromOffset(520, 30), BackgroundColor3 = Color3.fromRGB(96, 70, 16), Visible = false, ZIndex = 8 })
+	R.event = Kit.card(screen, { Name = "Event", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 106), Size = UDim2.new(0.88, 0, 0, 30), BackgroundColor3 = Color3.fromRGB(96, 70, 16), Visible = false, ZIndex = 8 })
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 30), MinSize = Vector2.new(220, 28) }, R.event)
 	Kit.stroke(R.event, C.goldHi, 1.2)
-	R.eventText = Kit.label(R.event, "", 13, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
+	R.eventText = Kit.label(R.event, "", 12, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
 
 	-- карточка заданий слева
 	R.tasks = Kit.frame(screen, { Name = "Tasks", Position = UDim2.fromOffset(10, 64), Size = UDim2.fromOffset(250, 150), ZIndex = 6 })
@@ -8768,6 +10617,23 @@ local function describe(sel)
 			text = text .. "\nВойна: очки " .. mine .. ":" .. theirs .. " · до конца " .. fmtSec(war.left)
 			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, { text = "Мир", fn = function() App.cmd("war_peace", c.uid) end }
 		end
+		local allyWar = nil
+		local myAllyId = me.ally and me.ally.id or 0
+		if myAllyId ~= 0 and (c.allyId or 0) ~= 0 and c.allyId ~= myAllyId then
+			for _, aw in ipairs(me.allyWars or {}) do
+				if aw.other == c.allyId or aw.otherId == c.allyId then
+					allyWar = aw
+					break
+				end
+			end
+		end
+		if allyWar then
+			text = text .. "\nВойна альянсов: [" .. tostring(allyWar.tag or c.tag) .. "] · до конца " .. fmtSec(allyWar.left or 0)
+			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, nil
+		end
+		if myAllyId ~= 0 and c.allyId == myAllyId then
+			return title, text .. "\nГород вашего альянса", nil, nil
+		end
 		if c.protected then
 			return title, text .. "\nЗащита новичка: войну объявить нельзя", nil, nil
 		end
@@ -8803,15 +10669,16 @@ local function describe(sel)
 			end
 		end
 		table.insert(lines, def.desc)
+		local ownBld = sel.uid == me.uid
 		local a = nil
-		if b.lv < Config.maxLevel(sel.t, c.hall) and b.left <= 0 then
+		if ownBld and b.lv < Config.maxLevel(sel.t, c.hall) and b.left <= 0 then
 			a = { text = "Улучшить", fn = function() App.cmd("upgrade", sel.t) end }
 		end
 		local bb = nil
-		if def.trains and b.lv > 0 and b.left <= 0 then
+		if ownBld and def.trains and b.lv > 0 and b.left <= 0 then
 			bb = { text = "Обучить 50", fn = function() App.cmd("train", sel.t, def.trains, 50) end }
 		end
-		return def.name, table.concat(lines, "\n"), a, bb
+		return (ownBld and def.name or (def.name .. " (" .. c.name .. ")")), table.concat(lines, "\n"), a, bb
 	elseif sel.kind == "camp" then
 		local c = findIn(w.camps, sel.id)
 		if not c then
@@ -8819,7 +10686,20 @@ local function describe(sel)
 		end
 		local pct = c.wallMax > 0 and math.floor(100 * c.wall / c.wallMax + 0.5) or 0
 		local text = "Войск: " .. Util.fmt(c.n) .. "\nСтена: " .. pct .. "%\nДобыча: еда, дерево, камень, золото"
-		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "camp", tid = c.id }) end }, nil
+		local atk = { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "camp", tid = c.id }) end }
+		if c.post then
+			for _, r in ipairs(w.regions or {}) do
+				if r.id == c.region then
+					local myAlly = me.ally and me.ally.id or 0
+					if r.owner == me.uid or (myAlly ~= 0 and r.ally == myAlly) then
+						text = text .. "\nВаша крепость (защищает регион)"
+						atk = nil
+					end
+					break
+				end
+			end
+		end
+		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, atk, nil
 	elseif sel.kind == "fort" then
 		local f = w.fort
 		if not f or f.id ~= sel.id then
@@ -9315,6 +11195,8 @@ function Kit.open(name)
 	for k, m in pairs(modals) do
 		m.frame.Visible = (k == name)
 	end
+	local App = require(script.Parent.Parent:WaitForChild("App"))
+	App.emit("modal", name)
 end
 
 function Kit.close(name)
@@ -9371,7 +11253,9 @@ function Kit.toast(text, kind)
 		if t.Parent then
 			TweenService:Create(t, TweenInfo.new(0.4), { BackgroundTransparency = 1 }):Play()
 			task.wait(0.45)
-			t:Destroy()
+			if t.Parent then
+				t:Destroy()
+			end
 		end
 	end)
 end
@@ -9646,12 +11530,14 @@ local function rebuildTargets()
 	end
 	local list = {}
 	for _, c in ipairs(w.camps) do
-		table.insert(list, { kind = "camp", tid = c.id, text = "Лагерь ур." .. c.lv, col = C.red })
+		local label = c.post and ("Крепость рег." .. (c.region or "?")) or ("Лагерь ур." .. c.lv)
+		table.insert(list, { kind = "camp", tid = c.id, text = label, col = c.post and Color3.fromRGB(160, 68, 36) or C.red })
 	end
 	if w.fort then
 		table.insert(list, { kind = "fort", tid = w.fort.id, text = "Цитадель", col = Color3.fromRGB(150, 40, 40) })
 	end
 	local me = App.me
+	local addedFoe = {}
 	for _, x in ipairs(w.wars or {}) do
 		local foe = nil
 		if me and x.a == me.uid then
@@ -9659,7 +11545,8 @@ local function rebuildTargets()
 		elseif me and x.b == me.uid then
 			foe = x.a
 		end
-		if foe then
+		if foe and not addedFoe[foe] then
+			addedFoe[foe] = true
 			local name = "Город"
 			for _, c in ipairs(w.cities) do
 				if c.uid == foe then
@@ -9667,6 +11554,21 @@ local function rebuildTargets()
 				end
 			end
 			table.insert(list, { kind = "city", tid = foe, text = "Осада: " .. name, col = Color3.fromRGB(180, 60, 150) })
+		end
+	end
+	if me and me.ally and me.ally.id ~= 0 then
+		local warAllies = {}
+		for _, aw in ipairs(me.allyWars or {}) do
+			local oid = aw.other or aw.otherId
+			if oid then
+				warAllies[oid] = true
+			end
+		end
+		for _, c in ipairs(w.cities) do
+			if c.uid ~= me.uid and (c.allyId or 0) ~= 0 and warAllies[c.allyId] and not addedFoe[c.uid] then
+				addedFoe[c.uid] = true
+				table.insert(list, { kind = "city", tid = c.uid, text = "Враг: " .. c.name:sub(1, 8), col = Color3.fromRGB(180, 60, 150) })
+			end
 		end
 	end
 	for _, nd in ipairs(w.nodes) do
@@ -9688,7 +11590,7 @@ local function marchPanel()
 	local m = Kit.modal("march", "Поход", 680, 640)
 	marchUi.target = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 40), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	marchUi.verdict = Kit.label(m.body, "", 13, { Size = UDim2.new(1, -6, 0, 36), LayoutOrder = 2, TextWrapped = true })
-	marchUi.targetBox = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 96), LayoutOrder = 3 }, m.body)
+	marchUi.targetBox = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, -6, 0, 104), ScrollBarThickness = 4, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, m.body)
 	local grid = Kit.new("UIGridLayout", { CellSize = UDim2.fromOffset(120, 30), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, marchUi.targetBox)
 	local _ = grid
 	local cmdRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 62), LayoutOrder = 4 }, m.body)
@@ -9948,9 +11850,12 @@ local function allyPanel()
 	}, createRow)
 	Kit.corner(box, 8)
 	Kit.button(createRow, "Создать", function()
-		if #box.Text >= 3 then
+		local len = utf8.len(box.Text) or #box.Text
+		if len >= 3 then
 			App.cmd("ally_create", box.Text)
 			box.Text = ""
+		else
+			Kit.toast("Введите не менее 3 символов", "warn")
 		end
 	end, { Size = UDim2.fromOffset(146, 38), Position = UDim2.new(1, -146, 0, 0), TextSize = 14 })
 
@@ -10043,6 +11948,11 @@ local function refreshAlly()
 	local dirItems = (Panels.allyDir and Panels.allyDir.items) or me.allies or {}
 	local dirPage = (Panels.allyDir and Panels.allyDir.page) or (Panels.allyPage or 1)
 	local dirMore = Panels.allyDir and Panels.allyDir.hasMore or false
+
+	-- сбрасываем устаревшие детали при выходе или смене альянса
+	if not me.ally or (Panels.allyDetail and Panels.allyDetail.id and Panels.allyDetail.id ~= me.ally.id) then
+		Panels.allyDetail = nil
+	end
 
 	local sig = (me.ally and ("in" .. me.ally.id .. me.ally.role) or "out") .. "|p" .. dirPage .. (dirMore and "+" or "-")
 	for _, inv in ipairs(me.invites or {}) do
@@ -10154,7 +12064,13 @@ local function refreshAlly()
 		local boxCard = Kit.card(Panels.allyInspectBox, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Color3.fromRGB(22, 48, 92) })
 		Kit.pad(boxCard, 10)
 		Kit.new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, boxCard)
-		Kit.label(boxCard, "Состав [" .. ins.tag .. "] " .. ins.name .. " · очки " .. Util.fmt(ins.score or 0), 14, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi, LayoutOrder = 1 })
+		local head = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 1 }, boxCard)
+		Kit.label(head, "Состав [" .. ins.tag .. "] " .. ins.name .. " · очки " .. Util.fmt(ins.score or 0), 14, { Size = UDim2.new(1, -34, 1, 0), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+		Kit.button(head, "X", function()
+			Panels.allyInspected = nil
+			lastAllySig = ""
+			Panels.refresh()
+		end, { Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, -26, 0, 1), TextSize = 11, BackgroundColor3 = C.red, TextColor3 = C.text })
 		for idx, mm in ipairs(ins.members or {}) do
 			local rText = mm.role == "leader" and " (лидер)" or ""
 			Kit.label(boxCard, idx .. ". " .. mm.name .. rText .. " — очки " .. Util.fmt(mm.score), 12, { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 + idx })
@@ -10285,15 +12201,33 @@ end
 local function refreshShop()
 	local me = App.me
 	for key, r in pairs(Panels.shopRows or {}) do
-		local price = productPrice(r.prod.id, Enum.InfoType.Product)
+		local configured = type(r.prod.id) == "number" and r.prod.id > 0
 		local owned = key == "starter" and me and me.starter
-		r.buy.Text = owned and "Получено" or ("Купить · " .. price)
-		Kit.setEnabled(r.buy, not owned)
+		if not configured then
+			r.buy.Text = "Не настроено"
+			Kit.setEnabled(r.buy, false)
+		elseif owned then
+			r.buy.Text = "Получено"
+			Kit.setEnabled(r.buy, false)
+		else
+			local price = productPrice(r.prod.id, Enum.InfoType.Product)
+			r.buy.Text = "Купить · " .. price
+			Kit.setEnabled(r.buy, true)
+		end
 	end
 	if Panels.vipBuy then
+		local configured = type(Config.Vip.id) == "number" and Config.Vip.id > 0
 		local owned = me and me.vip
-		Panels.vipBuy.Text = owned and "VIP активен" or ("Получить · " .. productPrice(Config.Vip.id, Enum.InfoType.GamePass))
-		Kit.setEnabled(Panels.vipBuy, not owned)
+		if owned then
+			Panels.vipBuy.Text = "VIP активен"
+			Kit.setEnabled(Panels.vipBuy, false)
+		elseif not configured then
+			Panels.vipBuy.Text = "Не настроено"
+			Kit.setEnabled(Panels.vipBuy, false)
+		else
+			Panels.vipBuy.Text = "Получить · " .. productPrice(Config.Vip.id, Enum.InfoType.GamePass)
+			Kit.setEnabled(Panels.vipBuy, true)
+		end
 	end
 end
 
@@ -10357,9 +12291,11 @@ local function refreshMap()
 		Kit.label(cell, "Регион " .. i, 14, { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 20), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
 		Kit.label(cell, who, 12, { Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 18), TextWrapped = true })
 		Kit.label(cell, status, 11, { Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -20, 0, 16), TextColor3 = C.sub })
+		local myAlly = me.ally and me.ally.id or 0
 		local mineRegion = reg and reg.owner == me.uid
-		local canAttack = reg ~= nil and reg.postAlive and not mineRegion
-		local label = mineRegion and "Ваша земля" or "Атаковать крепость"
+		local allyRegion = reg and myAlly ~= 0 and reg.ally == myAlly
+		local canAttack = reg ~= nil and reg.postAlive and not mineRegion and not allyRegion
+		local label = mineRegion and "Ваша земля" or (allyRegion and "Земля альянса" or "Атаковать крепость")
 		local btn = Kit.button(cell, label, function()
 			if canAttack then
 				Kit.close("map")
@@ -10413,6 +12349,9 @@ local function settingsPanel()
 		App.emit("quality")
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14, BackgroundColor3 = Color3.fromRGB(70, 110, 180), TextColor3 = C.text })
 	qBtn.Text = "Графика: " .. qualityLabel(App.settings.quality or "high")
+	App.on("quality", function()
+		qBtn.Text = "Графика: " .. qualityLabel(App.settings.quality or "high")
+	end)
 	Kit.button(m.body, "Как играть", function()
 		Kit.open("help")
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14 })
@@ -10477,16 +12416,24 @@ function Panels.build()
 		elseif data.kind == "ally" then
 			Panels.allyDetail = data.data
 			lastAllySig = ""
+			Panels.refresh()
 		elseif data.kind == "ally_list" then
 			Panels.allyDir = data.data
 			if data.data and data.data.page then
 				Panels.allyPage = data.data.page
 			end
 			lastAllySig = ""
+			Panels.refresh()
 		elseif data.kind == "ally_inspect" then
 			Panels.allyInspected = data.data
 			lastAllySig = ""
+			Panels.refresh()
 		end
+	end)
+	App.on("me", Panels.refresh)
+	App.on("world", Panels.refresh)
+	App.on("modal", function()
+		Panels.refresh()
 	end)
 end
 
@@ -10617,6 +12564,8 @@ local selKey = nil
 local ring = nil
 local fxCount = 0
 local clock = 0
+local rebuilding = false
+local rebuildGen = 0
 
 local flags, lights, hammers, lifts = {}, {}, {}, {}
 local projectiles, debrisBits, ramHits = {}, {}, {}
@@ -10848,12 +12797,6 @@ local function clearItem(it)
 	it.model:ClearAllChildren()
 	it.swingers = nil
 	it.banner = nil
-end
-
--- Проверка для крупных декоративных блоков (зубцы стен, ворота): есть ли место под деталь
-local function roomFor(it, extra)
-	local _ = extra
-	return PB.canDecor(ledger, it)
 end
 
 ---------------------------------------------------------------- ЗДАНИЯ
@@ -11100,16 +13043,17 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 			{ CFrame.new(cx - R, h / 2 + 0.2, cz + along), Vector3.new(1.8, h, len), false },
 		}
 		for _, sd in ipairs(sides) do
-			if roomFor(it, 2 + math.floor(len / 2.6)) then
-				part(m, sd[2], sd[1], col, mat)
+			-- несущая стена (core) рисуется всегда, в том числе в режиме low; зубцы — декор по бюджету
+			part(m, sd[2], sd[1], col, mat)
+			if budgetLeft() then
 				battlement(m, sd[1].Position.X, h + 0.6, sd[1].Position.Z, sd[2].X, sd[2].Z, col, sd[3])
 			end
 		end
 	end
-	-- воротная башня по центру южной стены
-	if roomFor(it, 6) then
-		part(m, Vector3.new(6.5, h + 2.4, 3.0), CFrame.new(cx, (h + 2.4) / 2, cz + R), col, mat)
-		part(m, Vector3.new(3.0, h * 0.7, 0.4), CFrame.new(cx, h * 0.35, cz + R + 1.3), WOOD_D, Enum.Material.Wood)
+	-- воротная башня по центру южной стены (корпус и ворота — core; зубцы и факелы — декор)
+	part(m, Vector3.new(6.5, h + 2.4, 3.0), CFrame.new(cx, (h + 2.4) / 2, cz + R), col, mat)
+	part(m, Vector3.new(3.0, h * 0.7, 0.4), CFrame.new(cx, h * 0.35, cz + R + 1.3), WOOD_D, Enum.Material.Wood)
+	if budgetLeft() then
 		battlement(m, cx, h + 3.0, cz + R, 6.5, 3.0, col, true)
 		torch(m, cx - 2.4, h, cz + R + 1.6, cx)
 		torch(m, cx + 2.4, h, cz + R + 1.6, cz)
@@ -11535,17 +13479,8 @@ local function setLabel(it, text)
 	it.tl.Parent.Enabled = App.settings.labels
 end
 
-function Visuals.applyWorld(w)
+local function applyWorldInternal(w)
 	lastWorld = w
-	local wantMode = App.settings.quality or "high"
-	if wantMode ~= activeMode then
-		activeMode = wantMode
-		local wCap, pCap, opts = limitsFor(wantMode)
-		PB.configure(ledger, wCap, pCap, opts)
-		for _, it in pairs(items) do
-			it.sig = nil
-		end
-	end
 	seen = {}
 	-- сколько объектов будет в мире: под их минимальные силуэты держится резерв бюджета
 	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}))
@@ -11658,6 +13593,19 @@ function Visuals.applyWorld(w)
 		end
 	end
 	curItem = nil
+end
+
+function Visuals.applyWorld(w)
+	if rebuilding then
+		return
+	end
+	local wantMode = App.settings.quality or "high"
+	if wantMode ~= activeMode then
+		lastWorld = w
+		Visuals.setQuality(wantMode)
+		return
+	end
+	applyWorldInternal(w)
 end
 
 function Visuals.applyMoves(list)
@@ -11817,7 +13765,8 @@ function Visuals.step(dt)
 		else
 			local p = pr.a:Lerp(pr.b, pr.t)
 			local y = math.sin(pr.t * math.pi) * pr.arc
-			local dir = (pr.b - pr.a).Unit
+			local diff = pr.b - pr.a
+			local dir = diff.Magnitude > 1e-4 and diff.Unit or Vector3.new(0, 0, -1)
 			pr.part.CFrame = CFrame.lookAt(p + Vector3.new(0, y, 0), p + Vector3.new(0, y, 0) + dir)
 		end
 	end
@@ -11896,8 +13845,11 @@ local function floatText(x, y, z, text, color, size)
 	if not PB.fxAcquire(ledger) then
 		return
 	end
+	local gen = rebuildGen
 	task.delay(1.2, function()
-		PB.fxRelease(ledger)
+		if gen == rebuildGen then
+			PB.fxRelease(ledger)
+		end
 	end)
 	local anchor = anchorAt(x, y, z)
 	local bb = Instance.new("BillboardGui")
@@ -11925,8 +13877,11 @@ local function boom(e)
 	if not PB.fxAcquire(ledger) then
 		return
 	end
+	local gen = rebuildGen
 	task.delay(0.7, function()
-		PB.fxRelease(ledger)
+		if gen == rebuildGen then
+			PB.fxRelease(ledger)
+		end
 	end)
 	local p = Instance.new("Part")
 	p.Shape = Enum.PartType.Ball
@@ -11952,8 +13907,11 @@ function Visuals.fx(list)
 			return
 		end
 		fxCount = fxCount + 1
+		local gen = rebuildGen
 		task.delay(1.2, function()
-			fxCount = fxCount - 1
+			if gen == rebuildGen then
+				fxCount = math.max(0, fxCount - 1)
+			end
 		end)
 		if e.k == "arrow" and shots < 8 then
 			shots = shots + 1
@@ -11981,28 +13939,93 @@ end
 
 Visuals.floatText = floatText
 
--- Смена режима качества ("low" | "medium" | "high"): обновляет лимиты и перестраивает мир
-function Visuals.setQuality(mode)
-	if mode ~= "low" and mode ~= "medium" and mode ~= "high" then
-		mode = "high"
+-- Освобождает все модели, якоря, кольца выделения, активные эффекты и списки анимаций
+local function releaseAllVisuals()
+	if ring then
+		ring:Destroy()
+		ring = nil
+		PB.anchorRelease(ledger, ringOwner)
 	end
+	local keys = {}
+	for k in pairs(items) do
+		keys[#keys + 1] = k
+	end
+	for i = 1, #keys do
+		removeItem(keys[i])
+	end
+	for i = #projectiles, 1, -1 do
+		local pr = projectiles[i]
+		if pr.part then
+			pr.part:Destroy()
+		end
+		PB.fxRelease(ledger)
+		projectiles[i] = nil
+	end
+	for i = #debrisBits, 1, -1 do
+		local d = debrisBits[i]
+		if d.part then
+			d.part:Destroy()
+		end
+		PB.fxRelease(ledger)
+		debrisBits[i] = nil
+	end
+	flags, lights, hammers, lifts, ramHits = {}, {}, {}, {}, {}
+	rebuildGen = rebuildGen + 1
+	anonOwner.parts = 0
+	curItem = nil
+	fxCount = 0
+	ledger.fx = 0
+end
+
+local function configureMode(mode)
 	App.settings.quality = mode
 	activeMode = mode
 	local wCap, pCap, opts = limitsFor(mode)
 	PB.configure(ledger, wCap, pCap, opts)
-	for _, it in pairs(items) do
-		it.sig = nil
-		if ledger.anchors > ledger.anchorCap and it.anchor then
-			PB.anchorRelease(ledger, it)
-			it.anchor:Destroy()
-			it.anchor = nil
-			it.tl = nil
+end
+
+-- Смена режима качества ("low" | "medium" | "high"):
+-- безопасная двухфазная пересборка:
+--   1) приостановка обновлений, сохранение состояния, полное освобождение старых моделей/якорей/счётчиков;
+--   2) настройка новых лимитов PartBudget, пересборка мира в pcall и восстановление выделения (с откатом при сбое).
+function Visuals.setQuality(mode)
+	if mode ~= "low" and mode ~= "medium" and mode ~= "high" then
+		mode = "high"
+	end
+	if rebuilding then
+		return false
+	end
+	rebuilding = true
+	local prevMode = activeMode
+	local prevSel = selKey
+	local w = lastWorld or App.world
+
+	-- Фаза 1: полное освобождение перед изменением лимитов PartBudget
+	releaseAllVisuals()
+
+	-- Фаза 2: применение новых лимитов и пересборка в pcall
+	configureMode(mode)
+	local ok, err = true, nil
+	if w then
+		ok, err = pcall(applyWorldInternal, w)
+	end
+	if not ok then
+		warn("[Blockdoms] ошибка смены качества на '" .. tostring(mode) .. "', откат на '" .. tostring(prevMode) .. "': " .. tostring(err))
+		releaseAllVisuals()
+		configureMode(prevMode)
+		if w then
+			pcall(applyWorldInternal, w)
 		end
 	end
-	local w = lastWorld or App.world
-	if w then
-		Visuals.applyWorld(w)
+
+	-- Восстановление выделения (только если объект снова существует)
+	if prevSel and items[prevSel] then
+		Visuals.select(prevSel)
+	else
+		selKey = nil
 	end
+	rebuilding = false
+	return ok, err
 end
 
 App.on("quality", function()
@@ -12019,6 +14042,19 @@ function Visuals.itemModel(key)
 	return it and it.model or nil
 end
 
+function Visuals.activeQuality()
+	return activeMode
+end
+
+function Visuals.itemPartCount(key)
+	local it = items[key]
+	return it and (it.parts or 0) or 0
+end
+
+function Visuals.isRebuilding()
+	return rebuilding
+end
+
 -- Сводка бюджета деталей (для диагностики и тестов)
 function Visuals.budget()
 	local st = PB.stats(ledger)
@@ -12026,6 +14062,7 @@ function Visuals.budget()
 	st.audit = ok
 	st.anon = anonOwner.parts or 0
 	st.quality = App.settings.quality or "high"
+	st.activeQuality = activeMode
 	return st
 end
 

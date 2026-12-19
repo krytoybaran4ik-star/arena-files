@@ -437,6 +437,9 @@ local function spawnFort()
 	local wall = Config.fortWall(S.wl, n)
 	if eventOn("forge") then
 		wall = math.floor(wall * 1.5)
+		S.forgeOn = true
+	else
+		S.forgeOn = false
 	end
 	local cx, cz = MapData.cellToWorld(S.map, S.map.center.i, S.map.center.j)
 	S.fort = {
@@ -893,27 +896,41 @@ local function stepSiege(b, dt)
 	end
 	if b.kind == "city" then
 		-- война могла закончиться: атакующие без войны отступают
+		local hadAtk = #b.A > 0
+		local revoked = false
 		for i = #b.A, 1, -1 do
 			local a = b.A[i]
 			if not Match.canAttack(a.uid, b.key) then
 				table.remove(b.A, i)
 				a.battle = nil
+				revoked = true
 				retreat(a)
 			end
+		end
+		if hadAtk and revoked and #b.A == 0 then
+			endBattle(b, "cancelled")
+			return
 		end
 		S.defending[b.key] = true
 	end
 	if b.kind == "camp" and b.ent and b.ent.post then
 		-- война могла закончиться или заключён союз: незаконное нападение прекращается
+		local hadAtk = #b.A > 0
+		local revoked = false
 		for i = #b.A, 1, -1 do
 			local a = b.A[i]
 			local okPost = Match.canAttackPost(a.uid, b.ent)
 			if not okPost then
 				table.remove(b.A, i)
 				a.battle = nil
+				revoked = true
 				Session.notify(a.uid, "Штурм крепости прекращён: право на нападение утрачено", "warn")
 				retreat(a)
 			end
+		end
+		if hadAtk and revoked and #b.A == 0 then
+			endBattle(b, "cancelled")
+			return
 		end
 	end
 	-- пока по цели идёт бой, она не восстанавливает войска и стены
@@ -1094,22 +1111,29 @@ local function cityFalls(b, def, attackers)
 	for _, m in ipairs(attackers) do
 		dealtSum = dealtSum + (m.dealt or 0)
 	end
+	local defAlly = Social.allyOf(def.uid)
+	local scoredAllies = {}
 	for _, m in ipairs(attackers) do
 		local share = dealtSum > 0 and (m.dealt or 0) / dealtSum or 1 / #attackers
+		local myLoot = 0
 		for _, k in ipairs(RES) do
 			local take = avail[k] * f * share
 			m.cargo[k] = m.cargo[k] + take
 			def.res[k] = def.res[k] - take
+			myLoot = myLoot + take
 		end
+		m._lootMsg = myLoot
 		local owner = Session.get(m.uid)
 		if owner then
 			owner.stats.cityHits = owner.stats.cityHits + 1
 			owner.score = owner.score + 250 * S.wl
 		end
 		warPoints(m.uid, def.uid, Config.WarPointsWin)
-	end
-	if attackers[1] then
-		Social.addPoints(Social.allyOf(attackers[1].uid), Social.allyOf(def.uid), Config.AllyPtsWin)
+		local aa = Social.allyOf(m.uid)
+		if aa ~= 0 and defAlly ~= 0 and aa ~= defAlly and not scoredAllies[aa] then
+			scoredAllies[aa] = true
+			Social.addPoints(aa, defAlly, Config.AllyPtsWin)
+		end
 	end
 	local hallMax = Config.hallHp(City.hall(def))
 	def.hallHp = math.max(1, def.hallHp - hallMax * Config.CityHallPct)
@@ -1117,7 +1141,8 @@ local function cityFalls(b, def, attackers)
 	local got = sumRes(avail) * f
 	Session.notify(def.uid, "Ваш город разорён! Потеряно ресурсов: " .. Util.fmt(got) .. ", Ратуша повреждена", "warn")
 	for _, m in ipairs(attackers) do
-		Session.notify(m.uid, "Город «" .. (Session.rtOf(def.uid) and Session.rtOf(def.uid).name or "?") .. "» взят! Добыча в походе: " .. Util.fmt(got * (1 / #attackers)), "good")
+		Session.notify(m.uid, "Город «" .. (Session.rtOf(def.uid) and Session.rtOf(def.uid).name or "?") .. "» взят! Добыча в походе: " .. Util.fmt(m._lootMsg or 0), "good")
+		m._lootMsg = nil
 	end
 	fxPush({ k = "boom", x = b.x, z = b.z, s = 3 })
 end
@@ -1480,6 +1505,14 @@ function Match.declareWar(p, tid)
 	if relState == "allied" then
 		return "Союзников нельзя атаковать"
 	end
+	-- повторная проверка после yield DataStore (защита от одновременных запросов)
+	other = Session.get(tid)
+	if not other or Session.get(p.uid) ~= p then
+		return "Игрок сейчас не в игре"
+	end
+	if warOf(p.uid, tid) then
+		return "Вы уже воюете с этим игроком"
+	end
 	if os.time() < (other.protectUntil or 0) then
 		return "Этот город под защитой новичка"
 	end
@@ -1608,7 +1641,10 @@ function Match.tick(dt)
 	if S.allyAcc >= 10 then
 		local step = S.allyAcc
 		S.allyAcc = 0
-		Social.tick(step)
+		local okS, errS = pcall(Social.tick, step)
+		if not okS then
+			warn("[Blockdoms] ошибка Social.tick: " .. tostring(errS))
+		end
 	end
 
 	for _, m in ipairs(copyList(S.marches)) do
@@ -1680,6 +1716,9 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	if not def or not cmd then
 		return "Нет такого командира"
 	end
+	if type(req) ~= "table" then
+		return "Выберите войска"
+	end
 	if Match.busy(p.uid, cmdId) then
 		return "Командир уже в походе"
 	end
@@ -1689,7 +1728,11 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local troops = zero()
 	local total = 0
 	for _, k in ipairs(TYPES) do
-		local v = math.floor(tonumber(req[k]) or 0)
+		local raw = tonumber(req[k]) or 0
+		if type(raw) ~= "number" or raw ~= raw or raw == math.huge or raw == -math.huge then
+			return "Некорректное число войск"
+		end
+		local v = math.floor(raw)
 		if v < 0 or v > math.floor(p.home[k]) then
 			return "Недостаточно войск в городе"
 		end
@@ -1703,11 +1746,24 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		return "Слишком много войск для этого командира"
 	end
 	if kind == "city" then
-		if type(tid) ~= "number" or tid == p.uid then
+		if type(tid) ~= "number" or tid ~= tid or tid == math.huge or tid == p.uid then
 			return "Неверная цель"
 		end
-		if not Match.canAttack(p.uid, tid, true) then
-			return Match.attackRefusal(p.uid, tid, true)
+		-- одна проверка дипломатии вместо двух последовательных GetAsync
+		local okRel, relState = Social.confirmPlayers(p.uid, tid, true)
+		if not okRel then
+			return "Не удалось подтвердить дипломатию: сервер занят, попробуйте позже"
+		end
+		if relState == "allied" then
+			return "Союзников нельзя атаковать"
+		end
+		local atWar = warOf(p.uid, tid) or relState == "war"
+		if not atWar then
+			return "Нападать можно только на врага: объявите войну игроку или альянсу"
+		end
+		local targetPlayer = Session.get(tid)
+		if targetPlayer and os.time() < (targetPlayer.protectUntil or 0) then
+			return "Этот город под защитой новичка"
 		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
@@ -1722,10 +1778,6 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 			return why
 		end
 	end
-	if kind == "city" then
-		-- нападающий теряет собственную защиту новичка: нельзя атаковать и оставаться неуязвимым
-		p.protectUntil = 0
-	end
 	if kind == "node" and target.a <= 0.5 then
 		return "Ресурс уже истощён"
 	end
@@ -1739,6 +1791,26 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local path = MapData.path(S.map, pl.x, pl.z, sx, sz)
 	if not path then
 		return "Нет пути к цели"
+	end
+
+	-- повторная проверка после yield DataStore (защита от двойной отправки войск/командира)
+	if Session.get(p.uid) ~= p then
+		return "Игрок вышел из игры"
+	end
+	if Match.busy(p.uid, cmdId) then
+		return "Командир уже в походе"
+	end
+	if #marchesOf(p.uid) >= City.slots(p) then
+		return "Все походы заняты"
+	end
+	for _, k in ipairs(TYPES) do
+		if troops[k] > math.floor(p.home[k]) then
+			return "Недостаточно войск в городе"
+		end
+	end
+	if kind == "city" then
+		-- нападающий теряет собственную защиту новичка только когда поход действительно вышел
+		p.protectUntil = 0
 	end
 
 	for _, k in ipairs(TYPES) do
@@ -1804,6 +1876,10 @@ function Match.onLeave(uid)
 		if r.uid == uid then
 			r.dead = true
 		end
+	end
+	local p = Session.get(uid)
+	if p then
+		flushPending(p)
 	end
 	-- регионы одиночки без альянса освобождаются: воевать с владельцем, которого нет на сервере, нельзя
 	for _, reg in pairs(Territory.regions) do
