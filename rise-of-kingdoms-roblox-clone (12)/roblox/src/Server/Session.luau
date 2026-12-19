@@ -638,4 +638,32 @@ function Session.credit(uid, c)
 	return true, "applied"
 end
 
+-- Единая производственная последовательность выхода игрока (используется и Main.server.luau, и тестами).
+-- Каждый этап обёрнут в xpcall: сбой одного этапа НЕ пропускает следующие.
+function Session.runPlayerRemoving(player, hooks)
+	local uid = player and player.UserId
+	local h = hooks or {}
+	local stages = {
+		{ "Match.onLeave", function() if h.onMatchLeave then h.onMatchLeave(uid) end end },
+		{ "Commands.onLeave", function() if h.onCommandsLeave then h.onCommandsLeave(uid) end end },
+		{ "Session.leave", function()
+			if h.onSessionLeave then
+				h.onSessionLeave(player)
+			else
+				Session.leave(player)
+			end
+		end },
+		{ "Social.offline", function() if h.onSocialOffline then h.onSocialOffline(uid) end end },
+	}
+	local results = {}
+	for _, st in ipairs(stages) do
+		local ok, err = xpcall(st[2], debug.traceback)
+		results[#results + 1] = { name = st[1], ok = ok, err = ok and nil or tostring(err) }
+		if not ok then
+			warn(string.format("[Blockdoms] PlayerRemoving этап %s (uid=%s) завершился ошибкой: %s", st[1], tostring(uid), tostring(err)))
+		end
+	end
+	return results
+end
+
 return Session

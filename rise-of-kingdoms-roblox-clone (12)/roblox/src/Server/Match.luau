@@ -1860,6 +1860,21 @@ local function cleanup()
 	end
 end
 
+-- Единая производственная обработка отчёта полевого боя (используется и Match.tick, и тестами).
+-- Начисляет XP по Config.FieldXpPerKill пропорционально вкладу, очки, ярость и активирует навыки.
+function Match.applyFieldReport(sA, sB, rep, lossA, lossB, stepDt)
+	if not rep or rep._fieldRewarded then return false end
+	rep._fieldRewarded = true
+	local xpMul = Config.FieldXpPerKill or 0.5
+	if sA and #sA > 0 then
+		rewardSide(sA, rep.dealtA, math.max(0, lossB or 0), stepDt, "pvp", xpMul)
+	end
+	if sB and #sB > 0 then
+		rewardSide(sB, rep.dealtB, math.max(0, lossA or 0), stepDt, "pvp", xpMul)
+	end
+	return true
+end
+
 function Match.tick(dt)
 	S.t = S.t + dt
 	S.defending = {}
@@ -2025,21 +2040,7 @@ function Match.tick(dt)
 		mulFor = function(list, m)
 			return mulFor(list, m), takenMulFor(m)
 		end,
-		onReport = function(sA, sB, rep, lossA, lossB, stepDt)
-			if not rep or rep._fieldRewarded then return end
-			rep._fieldRewarded = true
-			local xpMul = Config.FieldXpPerKill or 0.5
-			if #sA > 0 and lossB > 0 then
-				rewardSide(sA, rep.dealtA, lossB, stepDt, "pvp", xpMul)
-			elseif #sA > 0 then
-				rewardSide(sA, rep.dealtA, 0, stepDt, "pvp", xpMul)
-			end
-			if #sB > 0 and lossA > 0 then
-				rewardSide(sB, rep.dealtB, lossA, stepDt, "pvp", xpMul)
-			elseif #sB > 0 then
-				rewardSide(sB, rep.dealtB, 0, stepDt, "pvp", xpMul)
-			end
-		end,
+		onReport = Match.applyFieldReport,
 		onOutcome = function(fb, winner, reason)
 			local msg = (reason == "timeout")
 				and "Полевой бой завершён по лимиту времени"

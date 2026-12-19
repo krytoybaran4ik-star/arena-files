@@ -3580,30 +3580,41 @@ local function run()
 		check("6.5.3: оставшийся участник продолжает реально наносить урон после выхода союзника",
 			hpBAfter < hpBBefore, string.format("enemy %.1f -> %.1f", hpBBefore, hpBAfter))
 
-		-- 3. Реальная проверка Session.leave (сохранение профиля + очистка сессии) и изоляции этапов PlayerRemoving
+		-- 3. РЕАЛЬНАЯ производственная проверка Session.runPlayerRemoving (сбой этапа 1 НЕ пропускает этапы 2, 3, 4!)
 		local pl1 = M.players[1]
 		p1.score = 4321
 		local ranStages = {}
-		local function runPlayerRemovingIsolated(pl, matchLeaveFn)
-			local uid = pl and pl.UserId
-			local stages = {
-				{ "Match.onLeave", function() matchLeaveFn(uid); ranStages[#ranStages + 1] = "match" end },
-				{ "Commands.onLeave", function() Cmds.onLeave(uid); ranStages[#ranStages + 1] = "commands" end },
-				{ "Session.leave", function() S.leave(pl); ranStages[#ranStages + 1] = "session" end },
-				{ "Social.offline", function() A.offline(uid); ranStages[#ranStages + 1] = "social" end },
-			}
-			for _, st in ipairs(stages) do
-				xpcall(st[2], function(e) return tostring(e) end)
-			end
-		end
-		runPlayerRemovingIsolated(pl1, function() error("искусственный сбой Match.onLeave") end)
-		check("6.5.3: сбой Match.onLeave НЕ прерывает Commands.onLeave, Session.leave и Social.offline",
-			#ranStages == 3 and ranStages[1] == "commands" and ranStages[2] == "session" and ranStages[3] == "social")
+		local leaveRes = S.runPlayerRemoving(pl1, {
+			onMatchLeave = function() error("искусственный сбой Match.onLeave") end,
+			onCommandsLeave = function(uid) Cmds.onLeave(uid); ranStages[#ranStages + 1] = "commands" end,
+			onSessionLeave = function(pl) S.leave(pl); ranStages[#ranStages + 1] = "session" end,
+			onSocialOffline = function(uid) A.offline(uid); ranStages[#ranStages + 1] = "social" end,
+		})
+		check("6.5.4: Session.runPlayerRemoving изолирует сбой Match.onLeave и выполняет этапы 2, 3, 4",
+			leaveRes[1].ok == false and leaveRes[2].ok == true and leaveRes[3].ok == true and leaveRes[4].ok == true
+			and #ranStages == 3 and ranStages[1] == "commands" and ranStages[2] == "session" and ranStages[3] == "social")
 		check("6.5.3: после выхода Session.leave очистил сессию и сохранил профиль",
 			S.get(1) == nil)
 		M.join(1)
 		check("6.5.3: при повторном входе сохранённый профиль восстановлен (score=4321)",
 			S.get(1) ~= nil and S.get(1).score == 4321, tostring(S.get(1) and S.get(1).score))
+		p1 = S.get(1)
+		p1.cmds = p1.cmds or {}
+		for _, cid in ipairs(cmdIds) do p1.cmds[cid] = { lv = 6, xp = 0, stars = 3 } end
+
+		-- Выход через Session.runPlayerRemoving во время сбора ресурсов сохраняет порядок этапов и очищает марш
+		local mGatherLeave = mkM(p1, c2, 50, 50, "gather", "node", 9, { inf = 150 })
+		mGatherLeave.cargo = { food = 250, wood = 0, stone = 0, gold = 0 }
+		local resGLeave = S.runPlayerRemoving(M.players[1], {
+			onMatchLeave = Mt.onLeave,
+			onCommandsLeave = Cmds.onLeave,
+			onSessionLeave = S.leave,
+			onSocialOffline = A.offline,
+		})
+		check("6.5.4: выход во время сбора ресурсов проходит все 4 этапа без ошибок",
+			resGLeave[1].ok and resGLeave[2].ok and resGLeave[3].ok and resGLeave[4].ok
+			and mGatherLeave.kind == nil and mGatherLeave.tid == nil and S.get(1) == nil)
+		M.join(1)
 		p1 = S.get(1)
 		p1.cmds = p1.cmds or {}
 		for _, cid in ipairs(cmdIds) do p1.cmds[cid] = { lv = 6, xp = 0, stars = 3 } end
@@ -3640,6 +3651,7 @@ local function run()
 			byId[mFree.id].free == true
 			and byId[mGather.id].free == false
 			and byId[mGather.id].redirectable == true
+			and byId[mGather.id].cargo ~= nil and byId[mGather.id].cargo.food == 123
 			and byId[mOutNode.id].free == false
 			and byId[mOutCamp.id].free == false
 			and byId[mOutAltar.id].free == false
@@ -3660,73 +3672,110 @@ local function run()
 			and mGather.cargo.stone == 6 and mGather.cargo.gold == 7,
 			tostring(eGatherOk))
 
-		-- 5. ТОЧНАЯ проверка Config.FieldXpPerKill, отсутствия дублирования на одном rep, ярости и активации навыка
+		-- 5. ТОЧНАЯ проверка РЕАЛЬНОГО производственного Match.applyFieldReport (без копирования формулы!)
 		Mt.S.marches = {}
 		FB.list = {}
-		local mX1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		-- Выбираем реального командира с навыком лечения (sk.heal > 0) для проверки восстановления войск
+		local healCmd = c1
+		for _, cd in ipairs(Cfg.Commanders) do
+			local sk = Cfg.Skills[cd.skill]
+			if sk and (sk.heal or 0) > 0 then healCmd = cd.id break end
+		end
+		local mX1 = mkM(p1, healCmd, 0, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
 		local mX2 = mkM(p2, c2, 2, 0, "wait", nil, nil, { inf = 150, arc = 100 })
 		local mXB = mkM(p3, c1, 8, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
-		p1.cmds[c1] = { lv = 6, xp = 0, stars = 3 }
+		p1.cmds[healCmd] = { lv = 6, xp = 0, stars = 3 }
 		p2.cmds[c2] = { lv = 6, xp = 0, stars = 3 }
-		local xp1_0, xp2_0 = p1.cmds[c1].xp, p2.cmds[c2].xp
+		local xp1_0, xp2_0 = p1.cmds[healCmd].xp, p2.cmds[c2].xp
 		local fbX = assert(FB.start(mX1, mXB, aidA, aidB))
 		assert(FB.reinforce(fbX.id, mX2, aidA, areAlliedAid))
 
-		local capturedRep, capturedLossB, capturedSA = nil, 0, nil
+		local capturedRep, capturedLossB, capturedSA, capturedSB, capturedLossA = nil, 0, nil, nil, 0
 		local xpMul = Cfg.FieldXpPerKill or 0.5
-		local onRepFn = function(sA, _, rep, _, lossB, stepDt)
-			if not rep or rep._fieldRewarded then return end
-			rep._fieldRewarded = true
-			capturedRep, capturedLossB, capturedSA = rep, lossB, sA
-			local dealtSum = 0
-			for _, d in ipairs(rep.dealtA or {}) do dealtSum = dealtSum + d end
-			for i, a in ipairs(sA) do
-				local ref = a.ref
-				local dealt = (rep.dealtA and rep.dealtA[i]) or 0
-				local share = dealtSum > 0 and (dealt / dealtSum) or 0
-				local owner = S.get(ref.uid)
-				if owner then
-					M.Progress.addCmdXp(owner, ref.cmd, lossB * share * xpMul)
-				end
-				if not ref.skillId then
-					ref.rage = (ref.rage or 0) + stepDt * (4 + 20 * share)
-					if ref.rage >= 100 then
-						Mt.castSkill(ref)
-					end
-				end
-			end
-		end
-		FB.tick(1, { maxDuration = 120, onReport = onRepFn })
+		FB.tick(1, {
+			maxDuration = 120,
+			onReport = function(sA, sB, rep, lossA, lossB, stepDt)
+				capturedRep, capturedLossB, capturedSA, capturedSB, capturedLossA = rep, lossB, sA, sB, lossA
+				-- Вызываем НАСТОЯЩУЮ производственную функцию Match.applyFieldReport!
+				Mt.applyFieldReport(sA, sB, rep, lossA, lossB, stepDt)
+			end,
+		})
 		assert(capturedRep and capturedLossB > 0 and capturedSA and #capturedSA == 2, "Нужен реальный шаг боя 2v1")
 		local d1, d2 = capturedRep.dealtA[1] or 0, capturedRep.dealtA[2] or 0
 		local dSum = d1 + d2
 		local expXp1 = capturedLossB * (d1 / dSum) * xpMul
 		local expXp2 = capturedLossB * (d2 / dSum) * xpMul
-		local gotXp1 = p1.cmds[c1].xp - xp1_0
+		local gotXp1 = p1.cmds[healCmd].xp - xp1_0
 		local gotXp2 = p2.cmds[c2].xp - xp2_0
-		check("6.5.3: фактический XP командира 1 ТОЧНО совпадает с FieldXpPerKill * потери * вклад",
+		check("6.5.4: РЕАЛЬНЫЙ Match.applyFieldReport — XP командира 1 ТОЧНО равен формуле",
 			math.abs(gotXp1 - expXp1) < 1e-4,
 			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp1, expXp1, capturedLossB, d1 / dSum, xpMul))
-		check("6.5.3: фактический XP командира 2 ТОЧНО совпадает с FieldXpPerKill * потери * вклад",
+		check("6.5.4: РЕАЛЬНЫЙ Match.applyFieldReport — XP командира 2 ТОЧНО равен формуле",
 			math.abs(gotXp2 - expXp2) < 1e-4,
 			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp2, expXp2, capturedLossB, d2 / dSum, xpMul))
 
-		-- Повторный вызов onReport с ТЕМ ЖЕ объектом rep не начисляет дублирующий XP
-		onRepFn(capturedSA, {}, capturedRep, 0, capturedLossB, 1)
-		check("6.5.3: повторный onReport для того же rep НЕ дублирует XP",
-			math.abs((p1.cmds[c1].xp - xp1_0) - gotXp1) < 1e-6
+		-- Повторный вызов Match.applyFieldReport с ТЕМ ЖЕ объектом rep не дублирует XP
+		local dupRet = Mt.applyFieldReport(capturedSA, capturedSB, capturedRep, capturedLossA, capturedLossB, 1)
+		check("6.5.4: повторный Match.applyFieldReport на том же rep возвращает false и НЕ дублирует XP",
+			dupRet == false
+			and math.abs((p1.cmds[healCmd].xp - xp1_0) - gotXp1) < 1e-6
 			and math.abs((p2.cmds[c2].xp - xp2_0) - gotXp2) < 1e-6)
 
-		-- Отдельная проверка накопления ярости и активации навыка с обнулением ярости
+		-- Отдельная проверка накопления ярости, активации навыка и ЛЕЧЕНИЯ войск
 		local rageAfter1 = mX1.rage
 		check("6.5.3: ярость командира накопилась пропорционально вкладу за шаг боя",
 			rageAfter1 > 4 and rageAfter1 < 30, string.format("rage=%.2f", rageAfter1))
+		-- Наносим реальную потерю до порога, чтобы проверить лечение <= init
+		mX1.troops.inf = 200
+		mX1.troops.arc = 140
+		local hpPreHeal = mX1.troops.inf + mX1.troops.arc + mX1.troops.cav
 		mX1.rage = 99
 		mX1.skillId = nil
-		FB.tick(1, { maxDuration = 120, onReport = onRepFn })
-		check("6.5.3: при ярости >= 100 навык активируется и сбрасывает ярость в 0",
-			mX1.skillId ~= nil and (mX1.skillT or 0) > 0 and mX1.rage == 0,
-			string.format("skill=%s dur=%.1f rage=%.1f", tostring(mX1.skillId), mX1.skillT or 0, mX1.rage or -1))
+		FB.tick(1, { maxDuration = 120, onReport = Mt.applyFieldReport })
+		local hpPostHeal = mX1.troops.inf + mX1.troops.arc + mX1.troops.cav
+		check("6.5.4: при ярости >= 100 навык активируется, ярость=0 и работает лечение",
+			mX1.skillId ~= nil and (mX1.skillT or 0) > 0 and mX1.rage == 0 and hpPostHeal > hpPreHeal,
+			string.format("skill=%s dur=%.1f rage=%.1f hp %.1f->%.1f", tostring(mX1.skillId), mX1.skillT or 0, mX1.rage or -1, hpPreHeal, hpPostHeal))
+
+		-- 6. Правила автоматического присоединения FieldBattles.tryJoinNearby (6.5.4)
+		Mt.S.marches = {}
+		FB.list = {}
+		local fCoreA = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200 })
+		local fCoreB = mkM(p3, c1, 6, 0, "wait", nil, nil, { inf = 200 })
+		local fbRule = assert(FB.start(fCoreA, fCoreB, aidA, aidB))
+
+		local jAltarGuard = mkM(p2, c2, 8, 2, "wait", "altar", "war", { inf = 150 })
+		jAltarGuard.altarId = "war"
+		local jGatherer = mkM(p2, c2, 8, 4, "gather", "node", 1, { inf = 150 })
+		jGatherer.cargo = { food = 88, wood = 0, stone = 0, gold = 0 }
+		local jOutNode = mkM(p2, c2, 8, 6, "out", "node", 2, { inf = 150 })
+		local jSiege = mkM(p2, c2, 8, -2, "out", nil, nil, { inf = 150 })
+		jSiege.siegeFlagId = 99
+		local jIntercept = mkM(p2, c2, 8, -4, "out", nil, nil, { inf = 150 })
+		jIntercept.interceptId = 88
+		local jWrongReinf = mkM(p2, c2, 8, -6, "out", nil, nil, { inf = 150 })
+		jWrongReinf.reinforceBattleId = fbRule.id + 500
+		local jRightReinf = mkM(p2, c2, 8, -8, "out", nil, nil, { inf = 150 })
+		jRightReinf.reinforceBattleId = fbRule.id
+
+		local okAG = FB.tryJoinNearby(jAltarGuard, aidA, areAlliedAid, Mt.S.t, {})
+		local okG = FB.tryJoinNearby(jGatherer, aidA, areAlliedAid, Mt.S.t, {})
+		local okON = FB.tryJoinNearby(jOutNode, aidA, areAlliedAid, Mt.S.t, {})
+		local okSg = FB.tryJoinNearby(jSiege, aidA, areAlliedAid, Mt.S.t, {})
+		local okIn = FB.tryJoinNearby(jIntercept, aidA, areAlliedAid, Mt.S.t, {})
+		local okWR = FB.tryJoinNearby(jWrongReinf, aidA, areAlliedAid, Mt.S.t, {})
+		local okRR = FB.tryJoinNearby(jRightReinf, aidA, areAlliedAid, Mt.S.t, {})
+		local okDup = FB.reinforce(fbRule.id, jAltarGuard, aidA, areAlliedAid)
+
+		check("6.5.4: охрана алтаря (wait+altarId) помогает своим в бою и очищает старые ссылки",
+			okAG == true and jAltarGuard.fieldBattleId == fbRule.id and jAltarGuard.altarId == nil and jAltarGuard.kind == nil)
+		check("6.5.4: сбор ресурсов, поход на узел, осада, перехват и чужое подкрепление НЕ срываются",
+			okG == false and jGatherer.cargo.food == 88
+			and okON == false and okSg == false and okIn == false and okWR == false)
+		check("6.5.4: армия подкрепления СВОЕГО боя вступает корректно",
+			okRR == true and jRightReinf.fieldBattleId == fbRule.id)
+		check("6.5.4: повторное добавление того же марша в бой отклоняется (нет дубликатов)",
+			okDup == false and #fbRule.sideA == 3 and #fbRule.sideB == 1)
 	end
 
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }

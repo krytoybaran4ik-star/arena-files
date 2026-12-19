@@ -162,6 +162,12 @@ function Snapshot.world()
 			tid = m.tid,
 			n = round(Battle.count(m.troops)),
 			tr = ints(m.troops),
+			cargo = m.cargo and {
+				food = round(m.cargo.food or 0),
+				wood = round(m.cargo.wood or 0),
+				stone = round(m.cargo.stone or 0),
+				gold = round(m.cargo.gold or 0),
+			} or nil,
 			x = m.x,
 			z = m.z,
 			skill = m.skillId,

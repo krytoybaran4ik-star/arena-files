@@ -113,12 +113,24 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	return pairsOut
 end
 
--- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою
+-- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою.
+-- Правила 6.5.4:
+--   • НИКОГДА не трогаем сбор (gather), возвращение (back), активный бой (fight/fieldBattleId/battle) и иммунитет отступления.
+--   • НИКОГДА не перехватываем армии на поход за ресурсом (kind == "node") — груз и сбор защищены.
+--   • НИКОГДА не перехватываем армии на осаде (siegeFlagId/siegeHqId) или ручном перехвате (interceptId).
+--   • Если задан reinforceBattleId — армия вступает ТОЛЬКО в свой целевой бой (bid == reinforceBattleId).
+--   • АВТОМАТИЧЕСКИ вступают: свободные ожидающие армии (wait без конфликта), охрана алтарей (wait + altarId),
+--     и незакреплённые марши out без ресурса/осады/перехвата/чужого подкрепления.
+--   • При вступлении предыдущие мягкие ссылки (kind/tid/altarId) очищаются, собранный груз (m.cargo) сохраняется.
 function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
 		return false, nil
 	end
 	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
+		return false, nil
+	end
+	-- Не срываем сбор ресурсов, поход на узел, осаду и ручной перехват
+	if m.kind == "node" or m.siegeFlagId or m.siegeHqId or m.interceptId then
 		return false, nil
 	end
 	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
@@ -127,11 +139,19 @@ function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	local joinR = Config.FieldReinforceRange or 28
 	for bid, fb in pairs(FieldBattles.list) do
 		if not fb.done and dist(m.x, m.z, fb.x, fb.z) <= joinR then
-			local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
-			if side then
-				local ok, res = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
-				if ok then
-					return true, bid
+			-- Если у армии назначено конкретное подкрепление, не уводим её в другой бой
+			if m.reinforceBattleId and m.reinforceBattleId ~= bid then
+				-- пропускаем чужой бой
+			else
+				local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
+				if side then
+					local ok = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
+					if ok then
+						m.kind = nil
+						m.tid = nil
+						m.altarId = nil
+						return true, bid
+					end
 				end
 			end
 		end
@@ -195,6 +215,13 @@ function FieldBattles.reinforce(battleId, m, allyId, isAllied)
 	end
 	if Battle.count(m.troops) <= 0 then
 		return false, "Армия пуста"
+	end
+	-- Защита от дублирования одного и того же марша в sideA/sideB
+	for _, x in ipairs(fb.sideA) do
+		if x.id == m.id then return false, "Армия уже участвует в бою" end
+	end
+	for _, x in ipairs(fb.sideB) do
+		if x.id == m.id then return false, "Армия уже участвует в бою" end
 	end
 	local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
 	if not side then

@@ -3590,12 +3590,24 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	return pairsOut
 end
 
--- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою
+-- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою.
+-- Правила 6.5.4:
+--   • НИКОГДА не трогаем сбор (gather), возвращение (back), активный бой (fight/fieldBattleId/battle) и иммунитет отступления.
+--   • НИКОГДА не перехватываем армии на поход за ресурсом (kind == "node") — груз и сбор защищены.
+--   • НИКОГДА не перехватываем армии на осаде (siegeFlagId/siegeHqId) или ручном перехвате (interceptId).
+--   • Если задан reinforceBattleId — армия вступает ТОЛЬКО в свой целевой бой (bid == reinforceBattleId).
+--   • АВТОМАТИЧЕСКИ вступают: свободные ожидающие армии (wait без конфликта), охрана алтарей (wait + altarId),
+--     и незакреплённые марши out без ресурса/осады/перехвата/чужого подкрепления.
+--   • При вступлении предыдущие мягкие ссылки (kind/tid/altarId) очищаются, собранный груз (m.cargo) сохраняется.
 function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
 		return false, nil
 	end
 	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
+		return false, nil
+	end
+	-- Не срываем сбор ресурсов, поход на узел, осаду и ручной перехват
+	if m.kind == "node" or m.siegeFlagId or m.siegeHqId or m.interceptId then
 		return false, nil
 	end
 	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
@@ -3604,11 +3616,19 @@ function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	local joinR = Config.FieldReinforceRange or 28
 	for bid, fb in pairs(FieldBattles.list) do
 		if not fb.done and dist(m.x, m.z, fb.x, fb.z) <= joinR then
-			local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
-			if side then
-				local ok, res = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
-				if ok then
-					return true, bid
+			-- Если у армии назначено конкретное подкрепление, не уводим её в другой бой
+			if m.reinforceBattleId and m.reinforceBattleId ~= bid then
+				-- пропускаем чужой бой
+			else
+				local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
+				if side then
+					local ok = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
+					if ok then
+						m.kind = nil
+						m.tid = nil
+						m.altarId = nil
+						return true, bid
+					end
 				end
 			end
 		end
@@ -3672,6 +3692,13 @@ function FieldBattles.reinforce(battleId, m, allyId, isAllied)
 	end
 	if Battle.count(m.troops) <= 0 then
 		return false, "Армия пуста"
+	end
+	-- Защита от дублирования одного и того же марша в sideA/sideB
+	for _, x in ipairs(fb.sideA) do
+		if x.id == m.id then return false, "Армия уже участвует в бою" end
+	end
+	for _, x in ipairs(fb.sideB) do
+		if x.id == m.id then return false, "Армия уже участвует в бою" end
 	end
 	local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
 	if not side then
@@ -4111,20 +4138,13 @@ for _, player in ipairs(Players:GetPlayers()) do
 end
 Players.PlayerRemoving:Connect(function(player)
 	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером.
-	-- Каждый этап защищён xpcall, чтобы сбой одного этапа гарантированно НЕ пропускал следующие.
-	local uid = player and player.UserId
-	local stages = {
-		{ "Match.onLeave", function() Match.onLeave(uid) end },
-		{ "Commands.onLeave", function() Commands.onLeave(uid) end },
-		{ "Session.leave", function() Session.leave(player) end },
-		{ "Social.offline", function() Social.offline(uid) end },
-	}
-	for _, st in ipairs(stages) do
-		local ok, err = xpcall(st[2], debug.traceback)
-		if not ok then
-			warn(string.format("[Blockdoms] PlayerRemoving этап %s (uid=%s) завершился ошибкой: %s", st[1], tostring(uid), tostring(err)))
-		end
-	end
+	-- Единая защищённая последовательность этапов в Session.runPlayerRemoving.
+	Session.runPlayerRemoving(player, {
+		onMatchLeave = Match.onLeave,
+		onCommandsLeave = Commands.onLeave,
+		onSessionLeave = Session.leave,
+		onSocialOffline = Social.offline,
+	})
 end)
 
 -- Симуляция мира с фиксированным шагом
@@ -6105,6 +6125,21 @@ local function cleanup()
 	end
 end
 
+-- Единая производственная обработка отчёта полевого боя (используется и Match.tick, и тестами).
+-- Начисляет XP по Config.FieldXpPerKill пропорционально вкладу, очки, ярость и активирует навыки.
+function Match.applyFieldReport(sA, sB, rep, lossA, lossB, stepDt)
+	if not rep or rep._fieldRewarded then return false end
+	rep._fieldRewarded = true
+	local xpMul = Config.FieldXpPerKill or 0.5
+	if sA and #sA > 0 then
+		rewardSide(sA, rep.dealtA, math.max(0, lossB or 0), stepDt, "pvp", xpMul)
+	end
+	if sB and #sB > 0 then
+		rewardSide(sB, rep.dealtB, math.max(0, lossA or 0), stepDt, "pvp", xpMul)
+	end
+	return true
+end
+
 function Match.tick(dt)
 	S.t = S.t + dt
 	S.defending = {}
@@ -6270,21 +6305,7 @@ function Match.tick(dt)
 		mulFor = function(list, m)
 			return mulFor(list, m), takenMulFor(m)
 		end,
-		onReport = function(sA, sB, rep, lossA, lossB, stepDt)
-			if not rep or rep._fieldRewarded then return end
-			rep._fieldRewarded = true
-			local xpMul = Config.FieldXpPerKill or 0.5
-			if #sA > 0 and lossB > 0 then
-				rewardSide(sA, rep.dealtA, lossB, stepDt, "pvp", xpMul)
-			elseif #sA > 0 then
-				rewardSide(sA, rep.dealtA, 0, stepDt, "pvp", xpMul)
-			end
-			if #sB > 0 and lossA > 0 then
-				rewardSide(sB, rep.dealtB, lossA, stepDt, "pvp", xpMul)
-			elseif #sB > 0 then
-				rewardSide(sB, rep.dealtB, 0, stepDt, "pvp", xpMul)
-			end
-		end,
+		onReport = Match.applyFieldReport,
 		onOutcome = function(fb, winner, reason)
 			local msg = (reason == "timeout")
 				and "Полевой бой завершён по лимиту времени"
@@ -7889,6 +7910,34 @@ function Session.credit(uid, c)
 	return true, "applied"
 end
 
+-- Единая производственная последовательность выхода игрока (используется и Main.server.luau, и тестами).
+-- Каждый этап обёрнут в xpcall: сбой одного этапа НЕ пропускает следующие.
+function Session.runPlayerRemoving(player, hooks)
+	local uid = player and player.UserId
+	local h = hooks or {}
+	local stages = {
+		{ "Match.onLeave", function() if h.onMatchLeave then h.onMatchLeave(uid) end end },
+		{ "Commands.onLeave", function() if h.onCommandsLeave then h.onCommandsLeave(uid) end end },
+		{ "Session.leave", function()
+			if h.onSessionLeave then
+				h.onSessionLeave(player)
+			else
+				Session.leave(player)
+			end
+		end },
+		{ "Social.offline", function() if h.onSocialOffline then h.onSocialOffline(uid) end end },
+	}
+	local results = {}
+	for _, st in ipairs(stages) do
+		local ok, err = xpcall(st[2], debug.traceback)
+		results[#results + 1] = { name = st[1], ok = ok, err = ok and nil or tostring(err) }
+		if not ok then
+			warn(string.format("[Blockdoms] PlayerRemoving этап %s (uid=%s) завершился ошибкой: %s", st[1], tostring(uid), tostring(err)))
+		end
+	end
+	return results
+end
+
 return Session
 ]]></ProtectedString>
         </Properties>
@@ -8060,6 +8109,12 @@ function Snapshot.world()
 			tid = m.tid,
 			n = round(Battle.count(m.troops)),
 			tr = ints(m.troops),
+			cargo = m.cargo and {
+				food = round(m.cargo.food or 0),
+				wood = round(m.cargo.wood or 0),
+				stone = round(m.cargo.stone or 0),
+				gold = round(m.cargo.gold or 0),
+			} or nil,
 			x = m.x,
 			z = m.z,
 			skill = m.skillId,
@@ -14633,6 +14688,7 @@ function Hud.getLayoutMetrics()
 end
 
 function Hud.build(screen)
+	R.screen = screen
 	buildTop(screen)
 	buildPanels(screen)
 	buildDock(screen)
@@ -14810,6 +14866,172 @@ local function cycleBtnSpec()
 			Hud.refresh()
 		end,
 	}
+end
+
+local function describeMarchTask(m)
+	if m.siegeHqId then return "Осада штаба" end
+	if m.siegeFlagId then return "Осада флага" end
+	if m.reinforceBattleId then return "Подкрепление боя #" .. tostring(m.reinforceBattleId) end
+	if m.interceptId then return "Перехват армии #" .. tostring(m.interceptId) end
+	if m.st == "gather" then return "Сбор ресурсов" end
+	if m.altarId or m.kind == "altar" then
+		return (m.st == "wait") and "Охрана алтаря" or "Поход к алтарю"
+	end
+	if m.kind == "node" then return "Поход за ресурсами" end
+	if m.kind == "camp" then return "Атака лагеря" end
+	if m.kind == "post" then return "Атака крепости" end
+	if m.kind == "fort" then return "Штурм цитадели" end
+	if m.kind == "city" then return "Осада города" end
+	if m.st == "back" then return "Возвращается домой" end
+	if m.st == "fight" or m.fieldBattleId then return "В активном бою" end
+	if m.st == "wait" then return "Ожидание" end
+	return "В пути"
+end
+
+local function formatCargo(cargo)
+	if type(cargo) ~= "table" then return nil end
+	local names = { { "food", "Еда" }, { "wood", "Дерево" }, { "stone", "Камень" }, { "gold", "Золото" } }
+	local out = {}
+	for _, pair in ipairs(names) do
+		local v = math.floor(cargo[pair[1]] or 0)
+		if v > 0 then
+			out[#out + 1] = pair[2] .. " " .. Util.fmt(v)
+		end
+	end
+	return (#out > 0) and table.concat(out, " · ") or nil
+end
+
+local function closeRedirectModal()
+	if R.redirectModal then
+		R.redirectModal:Destroy()
+		R.redirectModal = nil
+	end
+end
+
+-- Модальный выбор занятой армии с ОБЯЗАТЕЛЬНЫМ вторым шагом подтверждения перенаправления
+function Hud.openRedirect(title, onConfirmFn)
+	local list = Hud.redirectableMarches()
+	if #list == 0 then
+		App.emit("notify", { text = "Нет армий, доступных для перенаправления (все в бою или возвращаются)", kind = "warn" })
+		return
+	end
+	closeRedirectModal()
+	if not R.screen then
+		return
+	end
+	local dim = Kit.new("Frame", {
+		Name = "RedirectModal",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(4, 10, 24),
+		BackgroundTransparency = 0.45,
+		ZIndex = 40,
+		Active = true,
+	}, R.screen)
+	R.redirectModal = dim
+
+	local box = Kit.card(dim, {
+		Size = UDim2.fromOffset(360, 340),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(16, 36, 78),
+		ZIndex = 41,
+	})
+	Kit.stroke(box, C.gold, 2)
+
+	local function renderConfirm(m)
+		for _, ch in ipairs(box:GetChildren()) do
+			if not ch:IsA("UIStroke") and not ch:IsA("UICorner") then ch:Destroy() end
+		end
+		Kit.label(box, "<b>Подтвердить перенаправление</b>", 15, { Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -28, 0, 24), TextColor3 = C.goldHi, ZIndex = 42 })
+		local taskTxt = describeMarchTask(m)
+		local cargoTxt = formatCargo(m.cargo)
+		local warnLines = {
+			"Цель: " .. tostring(title or "новая боевая задача"),
+			"Армия: " .. tostring(m.cn or ("#" .. m.id)) .. " · " .. Util.fmt(m.n) .. " войск",
+			"Текущее задание: " .. taskTxt,
+			"",
+			"Предыдущее задание будет прекращено, и армия сразу выступит к новой цели.",
+		}
+		if cargoTxt then
+			warnLines[#warnLines + 1] = "Собранный груз (" .. cargoTxt .. ") сохранится на армии и будет доставлен домой после возвращения."
+		end
+		Kit.label(box, table.concat(warnLines, "\n"), 12, {
+			Position = UDim2.fromOffset(14, 46),
+			Size = UDim2.new(1, -28, 0, 210),
+			TextColor3 = C.text,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			ZIndex = 42,
+		})
+		Kit.button(box, "Назад", function()
+			closeRedirectModal()
+			Hud.openRedirect(title, onConfirmFn)
+		end, { Position = UDim2.new(0, 14, 1, -48), Size = UDim2.new(0.46, -10, 0, 34), BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+		Kit.button(box, "Подтвердить", function()
+			closeRedirectModal()
+			if onConfirmFn then
+				onConfirmFn(m)
+			end
+		end, { Position = UDim2.new(0.54, -4, 1, -48), Size = UDim2.new(0.46, -10, 0, 34), BackgroundColor3 = C.red, TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+	end
+
+	Kit.label(box, "<b>Перенаправить армию</b>", 15, { Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -60, 0, 24), TextColor3 = C.goldHi, ZIndex = 42 })
+	Kit.button(box, "✕", closeRedirectModal, { Position = UDim2.new(1, -40, 0, 10), Size = UDim2.fromOffset(28, 26), BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+	Kit.label(box, "Свободных армий нет. Выберите занятую армию для задачи «" .. tostring(title or "") .. "»:", 11, {
+		Position = UDim2.fromOffset(14, 38), Size = UDim2.new(1, -28, 0, 32), TextColor3 = C.sub, TextWrapped = true, ZIndex = 42,
+	})
+	local scroll = Kit.new("ScrollingFrame", {
+		Position = UDim2.fromOffset(12, 74),
+		Size = UDim2.new(1, -24, 1, -86),
+		CanvasSize = UDim2.fromOffset(0, #list * 66),
+		ScrollBarThickness = 5,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = 42,
+	}, box)
+	for idx, m in ipairs(list) do
+		local cargoTxt = formatCargo(m.cargo)
+		local row = Kit.card(scroll, {
+			Position = UDim2.fromOffset(0, (idx - 1) * 66),
+			Size = UDim2.new(1, -6, 0, 60),
+			BackgroundColor3 = Color3.fromRGB(24, 52, 108),
+			ZIndex = 43,
+		})
+		local line2 = describeMarchTask(m) .. (cargoTxt and (" · Груз: " .. cargoTxt) or "")
+		Kit.label(row, "<b>" .. tostring(m.cn or ("#" .. m.id)) .. "</b> · " .. Util.fmt(m.n) .. " войск", 12, {
+			Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -104, 0, 18), TextWrapped = false, ZIndex = 44,
+		})
+		Kit.label(row, line2, 10, {
+			Position = UDim2.fromOffset(8, 25), Size = UDim2.new(1, -104, 0, 30), TextColor3 = cargoTxt and C.goldHi or C.sub, TextWrapped = true, ZIndex = 44,
+		})
+		Kit.button(row, "Выбрать", function()
+			renderConfirm(m)
+		end, { Position = UDim2.new(1, -88, 0.5, -14), Size = UDim2.fromOffset(80, 28), BackgroundColor3 = C.gold, TextColor3 = Color3.fromRGB(48, 26, 0), TextSize = 11, ZIndex = 44 })
+	end
+end
+
+local function actionBtnSpec(freeLabel, title, buildCmdFn)
+	local fm = Hud.pickFreeMarch()
+	if fm then
+		return {
+			text = freeLabel,
+			fn = function() buildCmdFn(fm, false) end,
+		}, cycleBtnSpec()
+	end
+	if #Hud.redirectableMarches() > 0 then
+		return {
+			text = "Перенаправить...",
+			fn = function()
+				Hud.openRedirect(title, function(m) buildCmdFn(m, true) end)
+			end,
+		}, nil
+	end
+	return {
+		text = freeLabel,
+		fn = function()
+			App.emit("notify", { text = "Нет свободных армий (все в бою или возвращаются)", kind = "warn" })
+		end,
+	}, nil
 end
 
 local function runWithFreeMarch(fn)
@@ -14998,9 +15220,10 @@ local function describe(sel)
 		if myAlly ~= 0 and fl.ally == myAlly and (fl.hp or 0) < (fl.maxHp or 0) then
 			return "Флаг альянса", text, { text = "Починить", fn = function() App.cmd("repair_flag", fl.id) end }, nil, { frac = frac, col = hpColor(frac) }
 		elseif myAlly ~= 0 and fl.ally ~= myAlly then
-			return "Чужой флаг", text, { text = "Атаковать флаг", fn = function()
-				runWithFreeMarch(function(m) App.cmd("attack_flag", m.id, fl.id) end)
-			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
+			local b1, b2 = actionBtnSpec("Атаковать флаг", "Осада чужого флага", function(m, redir)
+				App.cmd("attack_flag", m.id, fl.id, redir and true or nil)
+			end)
+			return "Чужой флаг", text, b1, b2, { frac = frac, col = hpColor(frac) }
 		end
 		return "Флаг альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "hq" then
@@ -15014,9 +15237,10 @@ local function describe(sel)
 		if hq.burning then st = st .. " · ГОРИТ!" end
 		local text = st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1)
 		if myAlly ~= 0 and hq.ally ~= myAlly then
-			return "Штаб врага", text, { text = "Атаковать штаб", fn = function()
-				runWithFreeMarch(function(m) App.cmd("attack_hq", m.id, hq.ally) end)
-			end }, cycleBtnSpec(), { frac = frac, col = hpColor(frac) }
+			local b1, b2 = actionBtnSpec("Атаковать штаб", "Осада штаба врага", function(m, redir)
+				App.cmd("attack_hq", m.id, hq.ally, redir and true or nil)
+			end)
+			return "Штаб врага", text, b1, b2, { frac = frac, col = hpColor(frac) }
 		end
 		return "Штаб альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
 	elseif sel.kind == "fb" then
@@ -15025,9 +15249,10 @@ local function describe(sel)
 			return nil
 		end
 		local text = string.format("Сторона A: %d (%d арм.)\nСторона B: %d (%d арм.)\nВремя: %d/%d с", fb.nA or 0, fb.armiesA or 0, fb.nB or 0, fb.armiesB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120))
-		return "Полевой бой", text, { text = "Подкрепить", fn = function()
-			runWithFreeMarch(function(m) App.cmd("reinforce_battle", fb.id, m.id) end)
-		end }, cycleBtnSpec(), nil
+		local b1, b2 = actionBtnSpec("Подкрепить", "Подкрепление полевого боя #" .. tostring(fb.id), function(m, redir)
+			App.cmd("reinforce_battle", fb.id, m.id, redir and true or nil)
+		end)
+		return "Полевой бой", text, b1, b2, nil
 	elseif sel.kind == "march" then
 		local m = findIn(w.marches, sel.id)
 		if not m then
@@ -15039,9 +15264,10 @@ local function describe(sel)
 		if own and m.st ~= "back" then
 			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil, nil
 		elseif not own and m.st ~= "back" then
-			return m.cn, text, { text = "Атаковать", fn = function()
-				runWithFreeMarch(function(fm) App.cmd("attack_march", fm.id, m.id) end)
-			end }, cycleBtnSpec(), nil
+			local b1, b2 = actionBtnSpec("Атаковать", "Атака вражеского марша", function(fm, redir)
+				App.cmd("attack_march", fm.id, m.id, redir and true or nil)
+			end)
+			return m.cn, text, b1, b2, nil
 		end
 		return m.cn, text, nil, nil, nil
 	elseif sel.kind == "raid" then
@@ -16580,12 +16806,17 @@ local function refreshAlly()
 				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d/%d с · %d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120), #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
 				local fRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, stCard)
 				Kit.button(fRow, "Подкрепить", function()
-					local fm = hudRef().pickFreeMarch()
-					if not fm then
-						App.emit("notify", { text = "Нет свободных армий для подкрепления", kind = "warn" })
-						return
+					local h = hudRef()
+					local fm = h.pickFreeMarch()
+					if fm then
+						App.cmd("reinforce_battle", fb.id, fm.id)
+					elseif #h.redirectableMarches() > 0 then
+						h.openRedirect("Подкрепление полевого боя #" .. tostring(fb.id), function(rm)
+							App.cmd("reinforce_battle", fb.id, rm.id, true)
+						end)
+					else
+						App.emit("notify", { text = "Нет свободных или перенаправляемых армий", kind = "warn" })
 					end
-					App.cmd("reinforce_battle", fb.id, fm.id)
 				end, { Size = UDim2.new(0.49, -4, 0, 24), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
 				Kit.button(fRow, "Отступить", function()
 					for _, mm in ipairs((App.world and App.world.marches) or {}) do
