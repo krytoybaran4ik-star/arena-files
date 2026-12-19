@@ -658,6 +658,49 @@ function Hud.build(screen)
 	buildTop(screen)
 	buildPanels(screen)
 	buildDock(screen)
+	-- Панель режима размещения штаба / флага (работает на ПК и телефоне)
+	local pBar = Kit.card(screen, {
+		Name = "PlacementBar",
+		Size = UDim2.fromOffset(320, 44),
+		Position = UDim2.new(0.5, -160, 0, 74),
+		BackgroundColor3 = Color3.fromRGB(20, 38, 72),
+		Visible = false,
+		ZIndex = 20,
+	})
+	local pLbl = Kit.label(pBar, "Выберите место на карте", 13, {
+		Position = UDim2.fromOffset(10, 0),
+		Size = UDim2.new(1, -104, 1, 0),
+		Font = Enum.Font.GothamBold,
+		TextColor3 = C.goldHi,
+		ZIndex = 21,
+	})
+	Kit.button(pBar, "Отмена", function()
+		require(script.Parent.Parent:WaitForChild("Visuals")).cancelPlacement()
+	end, {
+		Size = UDim2.fromOffset(82, 30),
+		Position = UDim2.new(1, -90, 0.5, -15),
+		TextSize = 12,
+		BackgroundColor3 = C.red,
+		TextColor3 = C.text,
+		ZIndex = 22,
+	})
+	R.placeBar = pBar
+	R.placeLbl = pLbl
+	App.on("placement", function(st)
+		if not st then
+			pBar.Visible = false
+			return
+		end
+		pBar.Visible = true
+		local name = st.kind == "hq" and "штаба" or "флага"
+		if st.valid then
+			pLbl.Text = "Нажмите для постройки " .. name
+			pLbl.TextColor3 = C.green
+		else
+			pLbl.Text = tostring(st.reason or ("Место для " .. name .. " занято"))
+			pLbl.TextColor3 = C.red
+		end
+	end)
 	Kit.init(screen)
 	Hud.updateLayout()
 end
@@ -867,16 +910,87 @@ local function describe(sel)
 		local frac = (nd.m and nd.m > 0) and math.clamp(nd.a / nd.m, 0, 1) or nil
 		local text = rName .. ": " .. Util.fmt(nd.a) .. " из " .. Util.fmt(nd.m) .. "\nЧужой поход на этот ресурс начнёт дуэль."
 		return "Ресурс: " .. rName, text, { text = "Собирать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "node", tid = nd.id }) end }, nil, frac and { frac = frac, col = rgb(Config.ResColor[nd.t] or { 70, 170, 90 }) } or nil
+	elseif sel.kind == "altar" then
+		local al = findIn(w.altars or {}, sel.id)
+		if not al then
+			return nil
+		end
+		local pct = math.floor(100 * (al.progress or 0) / math.max(1, al.needTime or 1))
+		local stTxt = (al.guard and al.guard > 0) and ("Охрана: " .. Util.fmt(al.guard) .. "/" .. Util.fmt(al.guardMax or al.guard))
+			or (al.state == "contested" or al.contested) and "Спор (захват остановлен)"
+			or (al.ownerAlly and al.ownerAlly ~= 0) and ("Владелец: альянс #" .. tostring(al.ownerAlly))
+			or ("Свободен · прогресс " .. pct .. "%")
+		local frac = (al.guard and al.guard > 0) and math.clamp(al.guard / math.max(1, al.guardMax or 1), 0, 1) or math.clamp((al.progress or 0) / math.max(1, al.needTime or 1), 0, 1)
+		local col = (al.guard and al.guard > 0) and C.red or (al.contested and C.gold or C.green)
+		local text = stTxt .. "\nБонус: " .. tostring(al.desc or "") .. "\nДля захвата победите охрану, подведите территорию альянса и минимум " .. tostring(Config.AltarMinMembers or 2) .. " игроков."
+		local act = (me.ally ~= nil) and { text = (al.guard and al.guard > 0) and "Штурм охраны" or "К алтарю", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "altar", tid = al.id }) end } or nil
+		return tostring(al.name or al.id), text, act, nil, { frac = frac, col = col }
+	elseif sel.kind == "flag" then
+		local fl = findIn(w.flags or {}, sel.id)
+		if not fl then
+			return nil
+		end
+		local myAlly = me.ally and me.ally.id or 0
+		local frac = math.clamp((fl.hp or 0) / math.max(1, fl.maxHp or 1), 0, 1)
+		local st = (not fl.built) and ("Строится: " .. tostring(fl.buildLeft or 0) .. " с")
+			or (fl.active and "Активен (связан со штабом)" or "Отключён (нет связи со штабом)")
+		if fl.burning then st = st .. " · ГОРИТ!" end
+		local text = st .. "\nПрочность: " .. Util.fmt(fl.hp or 0) .. "/" .. Util.fmt(fl.maxHp or 1)
+		if myAlly ~= 0 and fl.ally == myAlly and (fl.hp or 0) < (fl.maxHp or 0) then
+			return "Флаг альянса", text, { text = "Починить", fn = function() App.cmd("repair_flag", fl.id) end }, nil, { frac = frac, col = hpColor(frac) }
+		elseif myAlly ~= 0 and fl.ally ~= myAlly then
+			return "Чужой флаг", text, { text = "Атаковать флаг", fn = function()
+				for _, mm in ipairs(w.marches or {}) do
+					if mm.uid == me.uid and mm.st ~= "back" then
+						App.cmd("attack_flag", mm.id, fl.id)
+						return
+					end
+				end
+			end }, nil, { frac = frac, col = hpColor(frac) }
+		end
+		return "Флаг альянса", text, nil, nil, { frac = frac, col = hpColor(frac) }
+	elseif sel.kind == "hq" then
+		local hq = findIn(w.hqs or {}, sel.id)
+		if not hq then
+			return nil
+		end
+		local frac = math.clamp((hq.hp or 0) / math.max(1, hq.maxHp or 1), 0, 1)
+		local st = (not hq.built) and ("Строится: " .. tostring(hq.buildLeft or 0) .. " с") or "Активен"
+		if hq.burning then st = st .. " · ГОРИТ!" end
+		return "Штаб альянса", st .. "\nПрочность: " .. Util.fmt(hq.hp or 0) .. "/" .. Util.fmt(hq.maxHp or 1), nil, nil, { frac = frac, col = hpColor(frac) }
+	elseif sel.kind == "fb" then
+		local fb = findIn(w.fieldBattles or {}, sel.id)
+		if not fb then
+			return nil
+		end
+		local text = string.format("Сторона A: %d (%d арм.)\nСторона B: %d (%d арм.)\nВремя: %d/%d с", fb.nA or 0, fb.armiesA or 0, fb.nB or 0, fb.armiesB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120))
+		return "Полевой бой", text, { text = "Подкрепить", fn = function()
+			for _, mm in ipairs(w.marches or {}) do
+				if mm.uid == me.uid and mm.st ~= "back" then
+					App.cmd("reinforce_battle", fb.id, mm.id)
+					return
+				end
+			end
+		end }, nil, nil
 	elseif sel.kind == "march" then
 		local m = findIn(w.marches, sel.id)
 		if not m then
 			return nil
 		end
 		local own = m.uid == me.uid
-		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор ресурсов", back = "Возвращается" })[m.st] or ""
+		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор ресурсов", back = "Возвращается", wait = "На позиции" })[m.st] or ""
 		local text = "Войск: " .. Util.fmt(m.n) .. "\nСостояние: " .. st .. "\nВладелец: " .. m.owner
 		if own and m.st ~= "back" then
 			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil, nil
+		elseif not own and m.st ~= "back" then
+			return m.cn, text, { text = "Атаковать", fn = function()
+				for _, mm in ipairs(w.marches or {}) do
+					if mm.uid == me.uid and mm.st ~= "back" then
+						App.cmd("attack_march", mm.id, m.id)
+						return
+					end
+				end
+			end }, nil, nil
 		end
 		return m.cn, text, nil, nil, nil
 	elseif sel.kind == "raid" then
@@ -953,6 +1067,26 @@ function Hud.select(sel)
 			local n = findIn(w.nodes, sel.id)
 			if n then
 				Camera.focusOn(n.x, n.z, 110)
+			end
+		elseif sel.kind == "altar" then
+			local al = findIn(w.altars or {}, sel.id)
+			if al then
+				Camera.focusOn(al.x, al.z, 128)
+			end
+		elseif sel.kind == "flag" then
+			local fl = findIn(w.flags or {}, sel.id)
+			if fl then
+				Camera.focusOn(fl.x, fl.z, 115)
+			end
+		elseif sel.kind == "hq" then
+			local hq = findIn(w.hqs or {}, sel.id)
+			if hq then
+				Camera.focusOn(hq.x, hq.z, 130)
+			end
+		elseif sel.kind == "fb" then
+			local fb = findIn(w.fieldBattles or {}, sel.id)
+			if fb then
+				Camera.focusOn(fb.x, fb.z, 115)
 			end
 		elseif sel.kind == "fort" and w.fort then
 			Camera.focusOn(w.fort.x, w.fort.z, 145)

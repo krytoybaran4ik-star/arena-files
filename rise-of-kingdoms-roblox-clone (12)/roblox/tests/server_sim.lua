@@ -3051,6 +3051,88 @@ local function run()
 	scenarioJoinProtection()
 	scenarioPayoutJournalAndLock632()
 	scenarioEdgeCases633()
+
+	-- 6.5.1: Реальная проверка 5-польной выдачи наград алтарей (онлайн, офлайн, поздний вход, дубль, сбой DataStore) и очистки офицеров
+	do
+		header("6.5.1 Полные 5-польные награды алтарей и очистка офицеров")
+		M.boot(6510)
+		local A = M.Social
+		local S = M.Session
+		M.join(1) -- онлайн лидер
+		M.join(2) -- участник (уйдёт в офлайн до выплаты)
+		M.join(3) -- поздний участник (вступит ПОСЛЕ выплаты)
+		M.join(4) -- офицер для проверки очистки
+		assert(A.create(1, "Орден Ветра") == nil)
+		local aid = A.info(1).id
+		assert(A.join(2, aid) == nil)
+		assert(A.join(4, aid) == nil)
+
+		-- Очистка офицеров при исключении и повторное назначение
+		assert(A.setOfficer(1, 4, true) == nil)
+		check("6.5.1: офицер 4 назначен", A.roleOf(4) == "officer" and #A.officersOf(aid) == 1)
+		assert(A.kick(1, 4) == nil)
+		check("6.5.1: исключённый офицер удалён из doc.officers", #A.officersOf(aid) == 0)
+
+		-- Игрок 2 уходит в офлайн перед выплатой
+		M.Session.leave(M.players[2])
+		local p1 = S.get(1)
+		local b1 = { score = p1.score, gold = p1.res.gold, food = p1.res.food, wood = p1.res.wood, stone = p1.res.stone }
+		local reward = { score = 600, gold = 700, food = 1200, wood = 1200, stone = 800 }
+		local rKey = "altar:war:" .. tostring(aid) .. ":20500"
+
+		local okPay, stPay = A.payMembers(aid, reward, rKey)
+		check("6.5.1: payMembers завершился успешно", okPay == true and stPay == "paid", tostring(stPay))
+		check("6.5.1: онлайн-участнику начислены ВСЕ 5 полей",
+			(p1.score - b1.score) == 600
+			and (p1.res.gold - b1.gold) == 700
+			and (p1.res.food - b1.food) == 1200
+			and (p1.res.wood - b1.wood) == 1200
+			and (p1.res.stone - b1.stone) == 800,
+			string.format("Δs=%d Δg=%d Δf=%d Δw=%d Δst=%d", p1.score - b1.score, p1.res.gold - b1.gold, p1.res.food - b1.food, p1.res.wood - b1.wood, p1.res.stone - b1.stone))
+
+		-- Повторный запрос с тем же ключом не дублирует
+		local okDup, stDup = A.payMembers(aid, reward, rKey)
+		check("6.5.1: повторный payMembers не дублирует награду", okDup == false and stDup == "already_paid" and (p1.res.food - b1.food) == 1200)
+
+		-- Поздний участник вступает ПОСЛЕ выплаты — старую награду не получает
+		assert(A.join(3, aid) == nil)
+		local p3 = S.get(3)
+		local b3Food = p3.res.food
+		A.drainCredits(3)
+		check("6.5.1: поздний участник не получил старую награду", p3.res.food == b3Food)
+
+		-- Офлайн-участник 2 заходит и получает ВСЕ 5 полей из pc_2
+		M.join(2)
+		local p2 = S.get(2)
+		local b2 = { score = p2.score, gold = p2.res.gold, food = p2.res.food, wood = p2.res.wood, stone = p2.res.stone }
+		A.drainCredits(2)
+		check("6.5.1: офлайн-участник получил ВСЕ 5 полей при входе",
+			(p2.score - b2.score) == 600
+			and (p2.res.gold - b2.gold) == 700
+			and (p2.res.food - b2.food) == 1200
+			and (p2.res.wood - b2.wood) == 1200
+			and (p2.res.stone - b2.stone) == 800,
+			string.format("Δs=%d Δg=%d Δf=%d Δw=%d Δst=%d", p2.score - b2.score, p2.res.gold - b2.gold, p2.res.food - b2.food, p2.res.wood - b2.wood, p2.res.stone - b2.stone))
+
+		-- Временный сбой DataStore при записи pc_1 не теряет 5-польную награду
+		local rKey2 = "altar:abundance:" .. tostring(aid) .. ":20500"
+		p1.res.food, p1.res.wood, p1.res.stone, p1.res.gold = 0, 0, 0, 0
+		local s1Before = p1.score
+		M.world().failKeyWrites["pc_1"] = 5
+		local okErr, stErr = A.payMembers(aid, reward, rKey2)
+		M.world().failKeyWrites["pc_1"] = 0
+		A.resumePayouts(aid)
+		A.drainCredits(1)
+		check("6.5.1: после сбоя DataStore все 5 полей доначислены без потерь",
+			okErr == false and stErr == "error"
+			and (p1.score - s1Before) == 600
+			and p1.res.gold == 700
+			and p1.res.food == 1200
+			and p1.res.wood == 1200
+			and p1.res.stone == 800,
+			string.format("ok=%s st=%s Δs=%d g=%d f=%d w=%d st=%d", tostring(okErr), tostring(stErr), p1.score - s1Before, p1.res.gold, p1.res.food, p1.res.wood, p1.res.stone))
+	end
+
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)

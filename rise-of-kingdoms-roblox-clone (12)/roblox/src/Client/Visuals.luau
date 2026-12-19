@@ -1291,14 +1291,16 @@ local function applyWorldInternal(w)
 	for _, al in ipairs(w.altars or {}) do
 		local key = "altar:" .. al.id
 		local it = getItem(key, "altar", al.x, al.z, 22)
-		local sig = tostring(al.ownerAlly) .. ":" .. tostring(al.contested)
+		local sig = tostring(al.ownerAlly) .. ":" .. tostring(al.contested) .. ":" .. tostring(al.state or "")
 		if it.sig ~= sig then
 			it.sig = sig
 			buildAltar(it, al)
 		end
-		local st = al.guard > 0 and ("Охрана: " .. al.guard)
-			or (al.contested and "СПОР!"
-			or (al.ownerAlly ~= 0 and "Захвачен" or ("Захват: " .. math.floor(100 * al.progress / math.max(1, al.needTime)) .. "%")))
+		local pct = math.floor(100 * (al.progress or 0) / math.max(1, al.needTime or 1))
+		local st = (al.guard and al.guard > 0) and string.format("Охрана: %d/%d", al.guard, al.guardMax or al.guard)
+			or (al.state == "contested" or al.contested) and "СПОР!"
+			or (al.ownerAlly and al.ownerAlly ~= 0) and ("Владелец #" .. tostring(al.ownerAlly))
+			or (pct > 0 and ("Захват: " .. pct .. "%") or "Свободен")
 		setLabel(it, string.format("<b>%s</b> · %s · %s", al.name, al.desc, st))
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do
@@ -1802,6 +1804,157 @@ end
 
 function Visuals.isRebuilding()
 	return rebuilding
+end
+
+---------------------------------------------------------------- 6.5.1: интерактивное размещение штаба/флага
+
+local placeState = { kind = nil, model = nil, core = nil, ring = nil, x = 0, z = 0, valid = false, reason = nil }
+
+local function checkPlaceLocal(wx, wz, kind)
+	local w = lastWorld
+	if not w then return false, "Мир ещё не загружен" end
+	local half = 740
+	if math.abs(wx) > half or math.abs(wz) > half then
+		return false, "За пределами карты"
+	end
+	local cityClear = Config.FlagPlaceCityClear or 52
+	for _, c in ipairs(w.cities or {}) do
+		local dx, dz = wx - c.x, wz - c.z
+		if dx * dx + dz * dz < cityClear * cityClear then
+			return false, "Слишком близко к городу"
+		end
+	end
+	local minSpace = Config.FlagMinSpacing or 54
+	for _, hq in ipairs(w.hqs or {}) do
+		local dx, dz = wx - hq.x, wz - hq.z
+		if dx * dx + dz * dz < minSpace * minSpace then
+			return false, "Слишком близко к штабу"
+		end
+	end
+	for _, fl in ipairs(w.flags or {}) do
+		local dx, dz = wx - fl.x, wz - fl.z
+		if dx * dx + dz * dz < minSpace * minSpace then
+			return false, "Слишком близко к флагу"
+		end
+	end
+	local altarClear = (Config.FlagPlaceObjClear or 26) + 12
+	for _, al in ipairs(w.altars or {}) do
+		local dx, dz = wx - al.x, wz - al.z
+		if dx * dx + dz * dz < altarClear * altarClear then
+			return false, "Нельзя ставить на алтарь"
+		end
+	end
+	if kind == "flag" then
+		local me = App.me
+		local myAlly = me and me.ally and me.ally.id or 0
+		local maxLink = Config.FlagMaxLinkDist or 190
+		local linked = false
+		for _, hq in ipairs(w.hqs or {}) do
+			if hq.ally == myAlly and (wx - hq.x) ^ 2 + (wz - hq.z) ^ 2 <= maxLink * maxLink then
+				linked = true
+				break
+			end
+		end
+		if not linked then
+			for _, fl in ipairs(w.flags or {}) do
+				if fl.ally == myAlly and (wx - fl.x) ^ 2 + (wz - fl.z) ^ 2 <= maxLink * maxLink then
+					linked = true
+					break
+				end
+			end
+		end
+		if not linked then
+			return false, "Нужна связь со штабом или флагом"
+		end
+	end
+	return true, nil
+end
+
+function Visuals.checkPlaceValid(wx, wz, kind)
+	return checkPlaceLocal(wx, wz, kind)
+end
+
+function Visuals.cancelPlacement()
+	if placeState.model then
+		placeState.model:Destroy()
+	end
+	placeState.kind = nil
+	placeState.model = nil
+	placeState.core = nil
+	placeState.ring = nil
+	placeState.valid = false
+	placeState.reason = nil
+	App.emit("placement", nil)
+end
+
+function Visuals.placementKind()
+	return placeState.kind
+end
+
+function Visuals.beginPlacement(kind)
+	Visuals.cancelPlacement()
+	if kind ~= "hq" and kind ~= "flag" then
+		return
+	end
+	placeState.kind = kind
+	local mdl = Instance.new("Model")
+	mdl.Name = "PlacementGhost"
+	local core = Instance.new("Part")
+	core.Anchored = true
+	core.CanCollide = false
+	core.CanQuery = false
+	core.Transparency = 0.45
+	core.Size = (kind == "hq") and Vector3.new(16, 12, 16) or Vector3.new(6, 14, 6)
+	core.Material = Enum.Material.Neon
+	core.Parent = mdl
+	local r = (kind == "hq") and (Config.HqRadius or 128) or (Config.FlagRadius or 96)
+	local ring = Instance.new("Part")
+	ring.Shape = Enum.PartType.Cylinder
+	ring.Anchored = true
+	ring.CanCollide = false
+	ring.CanQuery = false
+	ring.Transparency = 0.78
+	ring.Size = Vector3.new(0.4, r * 2, r * 2)
+	ring.Material = Enum.Material.Neon
+	ring.Parent = mdl
+	mdl.Parent = Workspace
+	placeState.model = mdl
+	placeState.core = core
+	placeState.ring = ring
+	App.emit("placement", { kind = kind, valid = false })
+end
+
+function Visuals.updatePlacement(wx, wz)
+	if not placeState.kind then return false end
+	placeState.x, placeState.z = wx, wz
+	local ok, reason = checkPlaceLocal(wx, wz, placeState.kind)
+	placeState.valid = ok
+	placeState.reason = reason
+	local col = ok and Color3.fromRGB(64, 232, 118) or Color3.fromRGB(240, 68, 68)
+	local y = (placeState.kind == "hq") and 6 or 7
+	if placeState.core then
+		placeState.core.Color = col
+		placeState.core.CFrame = CFrame.new(wx, y, wz)
+	end
+	if placeState.ring then
+		placeState.ring.Color = col
+		placeState.ring.CFrame = CFrame.new(wx, 0.35, wz) * CFrame.Angles(0, 0, math.pi / 2)
+	end
+	App.emit("placement", { kind = placeState.kind, valid = ok, reason = reason, x = wx, z = wz })
+	return ok, reason
+end
+
+function Visuals.confirmPlacement()
+	if not placeState.kind then return false end
+	local kind = placeState.kind
+	local wx, wz = placeState.x, placeState.z
+	local ok, reason = checkPlaceLocal(wx, wz, kind)
+	if not ok then
+		return false, reason
+	end
+	Visuals.cancelPlacement()
+	App.cmd(kind == "hq" and "build_hq" or "build_flag", wx, wz)
+	return true, nil
 end
 
 -- Сводка бюджета деталей (для диагностики и тестов)

@@ -1,10 +1,12 @@
 --[[
-	Blockdoms 6.5.0 — открытые полевые сражения между армиями (ServerScriptService/Server/FieldBattles).
+	Blockdoms 6.5.1 — открытые полевые сражения между армиями (ServerScriptService/Server/FieldBattles).
 	• Пространственное разбиение (grid cell = Config.FieldGridCell = 40 студов) вместо O(N²).
 	• Радиус обнаружения столкновения: Config.FieldDetectRadius = 20 студов.
-	• Многопользовательские стороны (A и B), подкрепления союзников, отступление с иммунитетом (12 с).
-	• Использует существующий Battle.step с wall = 0, tower = 0 — города не получают урон.
-	• Гарантирует, что один марш не может участвовать в двух боях одновременно.
+	• Многопользовательские стороны (A и B), подкрепления союзников с проверкой расстояния (без телепорта).
+	• Использует существующий Battle.step с wall = 0, tower = 0 и теми же боевыми множителями (командиры,
+	  уровни, академия, навыки, союзники, алтари войны и защиты).
+	• Ограничение максимальной длительности (Config.FieldMaxDuration = 120 с) — нет бесконечных ничьих.
+	• Начисление реального опыта командирам, учёта убийств и потерь через обратные вызовы opts.
 ]]
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
@@ -12,7 +14,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local Battle = require(Shared:WaitForChild("Battle"))
 
 local FieldBattles = {
-	list = {}, -- [battleId] = { id, x, z, sideA = {}, sideB = {}, allyA, allyB, ownerA, ownerB, age, log = {} }
+	list = {}, -- [battleId] = { id, x, z, sideA = {}, sideB = {}, allyA, allyB, ownerA, ownerB, age, startA, startB, done }
 	nextId = 1,
 }
 
@@ -42,6 +44,19 @@ local function keyOf(x, z, cell)
 	return math.floor(x / cell) .. ":" .. math.floor(z / cell)
 end
 
+-- Определяет, за какую сторону может воевать марш (A / B / nil). Третья сторона и неоднозначный случай отклоняются.
+function FieldBattles.sideFor(fb, uid, allyId, isAllied)
+	if not fb or fb.done then return nil end
+	local matchesA = (uid == fb.ownerA) or (allyId ~= 0 and fb.allyA ~= 0 and (allyId == fb.allyA or (isAllied and isAllied(allyId, fb.allyA))))
+	local matchesB = (uid == fb.ownerB) or (allyId ~= 0 and fb.allyB ~= 0 and (allyId == fb.allyB or (isAllied and isAllied(allyId, fb.allyB))))
+	if matchesA and not matchesB then
+		return "A"
+	elseif matchesB and not matchesA then
+		return "B"
+	end
+	return nil
+end
+
 -- Пространственный поиск пар вражеских маршей для автоматического столкновения
 function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local cell = Config.FieldGridCell or 40
@@ -49,7 +64,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local safeR = Config.FieldCitySafeRadius or 56
 	local grid = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and (m.retreatImmuneUntil or 0) <= nowT then
+		if m.st == "out" and not m.fieldBattleId and not m.battle and (m.retreatImmuneUntil or 0) <= nowT then
 			if not nearAnyCity(m.x, m.z, plots, safeR) then
 				local k = keyOf(m.x, m.z, cell)
 				local bucket = grid[k]
@@ -65,7 +80,7 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 	local pairsOut = {}
 	local paired = {}
 	for _, m in ipairs(marches) do
-		if m.st == "out" and not m.fieldBattleId and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
+		if m.st == "out" and not m.fieldBattleId and not m.battle and not paired[m.id] and (m.retreatImmuneUntil or 0) <= nowT then
 			local ci, cj = math.floor(m.x / cell), math.floor(m.z / cell)
 			local found = nil
 			for dj = -1, 1 do
@@ -102,10 +117,14 @@ function FieldBattles.start(m1, m2, ally1, ally2)
 	if not m1 or not m2 or m1.id == m2.id then
 		return nil, "Некорректные марши"
 	end
-	if m1.fieldBattleId or m2.fieldBattleId then
+	if m1.fieldBattleId or m2.fieldBattleId or m1.battle or m2.battle then
 		return nil, "Одна из армий уже в бою"
 	end
 	local id = newId()
+	local n1, n2 = Battle.count(m1.troops), Battle.count(m2.troops)
+	if n1 <= 0 or n2 <= 0 then
+		return nil, "Одна из армий пуста"
+	end
 	local fb = {
 		id = id,
 		x = (m1.x + m2.x) / 2,
@@ -116,49 +135,66 @@ function FieldBattles.start(m1, m2, ally1, ally2)
 		allyB = ally2 or 0,
 		ownerA = m1.uid,
 		ownerB = m2.uid,
+		startA = n1,
+		startB = n2,
 		age = 0,
+		done = false,
 	}
 	m1.fieldBattleId = id
 	m2.fieldBattleId = id
+	m1.interceptId = nil
+	m2.interceptId = nil
+	m1.reinforceBattleId = nil
+	m2.reinforceBattleId = nil
+	m1.siegeFlagId = nil
+	m2.siegeFlagId = nil
 	m1.st = "fight"
 	m2.st = "fight"
 	FieldBattles.list[id] = fb
 	return fb, nil
 end
 
--- Подкрепление существующего боя (строго проверяет принадлежность к одной из двух сторон; чужие третьи стороны отклоняются)
-function FieldBattles.reinforce(battleId, m, allyId)
+-- Подкрепление существующего боя с проверкой стороны, расстояния и участия в других боях.
+-- Если армия далеко от боя — возвращает (false, "too_far"), чтобы сервер построил маршрут вместо телепорта.
+function FieldBattles.reinforce(battleId, m, allyId, isAllied)
 	local fb = FieldBattles.list[battleId]
-	if not fb then
+	if not fb or fb.done then
 		return false, "Сражение уже завершено"
 	end
-	if m.fieldBattleId then
-		return false, "Эта армия уже участвует в другом бою"
+	if not m or m.fieldBattleId or m.battle or m.st == "back" then
+		return false, "Армия недоступна или уже в бою"
 	end
-	local joinA = (m.uid == fb.ownerA) or (fb.allyA ~= 0 and allyId == fb.allyA)
-	local joinB = (m.uid == fb.ownerB) or (fb.allyB ~= 0 and allyId == fb.allyB)
-	if joinA and not joinB then
+	if Battle.count(m.troops) <= 0 then
+		return false, "Армия пуста"
+	end
+	local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
+	if not side then
+		return false, "Нельзя вмешаться в чужой бой третьей стороной"
+	end
+	local maxR = Config.FieldReinforceRange or 28
+	if dist(m.x, m.z, fb.x, fb.z) > maxR then
+		return false, "too_far"
+	end
+	m.fieldBattleId = battleId
+	m.reinforceBattleId = nil
+	m.interceptId = nil
+	m.siegeFlagId = nil
+	m.st = "fight"
+	if side == "A" then
 		fb.sideA[#fb.sideA + 1] = m
-		m.fieldBattleId = battleId
-		m.st = "fight"
-		return true, "A"
-	elseif joinB and not joinA then
+		fb.startA = fb.startA + Battle.count(m.troops)
+	else
 		fb.sideB[#fb.sideB + 1] = m
-		m.fieldBattleId = battleId
-		m.st = "fight"
-		return true, "B"
+		fb.startB = fb.startB + Battle.count(m.troops)
 	end
-	return false, "Нельзя присоединиться к чужому сражению"
+	return true, side
 end
 
--- Отступление одного марша с иммунитетом от авто-столкновений
+-- Отступление одного марша из полевого боя с иммунитетом против мгновенного повторного втягивания
 function FieldBattles.retreat(m, nowT)
-	if not m then
-		return false
-	end
-	local bid = m.fieldBattleId
-	if bid and FieldBattles.list[bid] then
-		local fb = FieldBattles.list[bid]
+	if not m then return false end
+	local fb = m.fieldBattleId and FieldBattles.list[m.fieldBattleId]
+	if fb then
 		for i = #fb.sideA, 1, -1 do
 			if fb.sideA[i].id == m.id then table.remove(fb.sideA, i) end
 		end
@@ -167,6 +203,9 @@ function FieldBattles.retreat(m, nowT)
 		end
 	end
 	m.fieldBattleId = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.siegeFlagId = nil
 	m.st = "back"
 	m.fieldNeedHome = true
 	m.retreatImmuneUntil = (nowT or 0) + (Config.FieldRetreatImmunity or 12)
@@ -177,10 +216,10 @@ local function pruneDead(side)
 	local dead = {}
 	for i = #side, 1, -1 do
 		local m = side[i]
-		if Battle.count(m.troops) <= 0 or m.st == "back" or not m.online then
+		if Battle.count(m.troops) <= 0.5 or m.st == "back" or not m.online then
 			if m.fieldBattleId then
 				m.fieldBattleId = nil
-				if Battle.count(m.troops) > 0 then
+				if Battle.count(m.troops) > 0.5 then
 					m.st = "back"
 					m.fieldNeedHome = true
 				else
@@ -195,69 +234,139 @@ local function pruneDead(side)
 	return dead
 end
 
--- Один шаг всех полевых боёв (wall = 0, tower = 0 — города не задеваются)
-function FieldBattles.tick(dt, onOutcome)
-	local finished = {}
-	for id, fb in pairs(FieldBattles.list) do
-		fb.age = fb.age + dt
-		-- если у обеих сторон ещё есть живые армии — считаем шаг боя через существующий Battle.step
-		if #fb.sideA > 0 and #fb.sideB > 0 then
-			local rep = Battle.step(fb.sideA, fb.sideB, dt, { wall = 0, tower = 0 })
-			local xpPer = Config.FieldXpPerKill or 0.5
-			local killsOnB, killsOnA = 0, 0
-			for _, k in pairs(rep.killsB or {}) do killsOnB = killsOnB + k end
-			for _, k in pairs(rep.killsA or {}) do killsOnA = killsOnA + k end
-			if #fb.sideA > 0 and killsOnB > 0 then
-				local share = killsOnB * xpPer / #fb.sideA
-				for _, m in ipairs(fb.sideA) do m.gainXp = (m.gainXp or 0) + share end
-			end
-			if #fb.sideB > 0 and killsOnA > 0 then
-				local share = killsOnA * xpPer / #fb.sideB
-				for _, m in ipairs(fb.sideB) do m.gainXp = (m.gainXp or 0) + share end
-			end
+local function totalTroops(side)
+	local s = 0
+	for _, m in ipairs(side) do
+		s = s + Battle.count(m.troops)
+	end
+	return s
+end
+
+local function buildCombatSide(list, mulForFn)
+	local out = {}
+	for _, m in ipairs(list) do
+		local atk, taken = 1, (m.mulTaken or 1)
+		if mulForFn then
+			local a, tk = mulForFn(list, m)
+			if a then atk = a end
+			if tk then taken = tk end
 		end
-		pruneDead(fb.sideA)
-		pruneDead(fb.sideB)
-		if #fb.sideA == 0 or #fb.sideB == 0 then
-			local winner = (#fb.sideA > 0) and "A" or ((#fb.sideB > 0) and "B" or "draw")
-			for _, m in ipairs(fb.sideA) do
-				m.fieldBattleId = nil
-				m.st = "back"
-				m.fieldNeedHome = true
-			end
-			for _, m in ipairs(fb.sideB) do
-				m.fieldBattleId = nil
-				m.st = "back"
-				m.fieldNeedHome = true
-			end
-			finished[#finished + 1] = { id = id, winner = winner, fb = fb }
-			if onOutcome then
-				onOutcome(fb, winner)
-			end
+		out[#out + 1] = {
+			troops = m.troops,
+			mulAtk = atk,
+			mulTaken = taken,
+			wallMul = 1,
+			ref = m,
+		}
+	end
+	return out
+end
+
+-- Один шаг всех полевых боёв (wall = 0, tower = 0 — города не задеваются).
+-- opts = { mulFor(list, m) -> atk, taken; onKills(side, kills, deadCount); onOutcome(fb, winner, reason); maxDuration }
+function FieldBattles.tick(dt, opts)
+	local optsTbl = (type(opts) == "table") and opts or {}
+	local onOutcome = (type(opts) == "function") and opts or optsTbl.onOutcome
+	local onKills = optsTbl.onKills
+	local mulForFn = optsTbl.mulFor
+	local maxDur = optsTbl.maxDuration or Config.FieldMaxDuration or 120
+	local xpPer = Config.FieldXpPerKill or 0.5
+	local finished = {}
+
+	for id, fb in pairs(FieldBattles.list) do
+		if fb.done then
 			FieldBattles.list[id] = nil
+		else
+			fb.age = fb.age + dt
+			if #fb.sideA > 0 and #fb.sideB > 0 then
+				local sA = buildCombatSide(fb.sideA, mulForFn)
+				local sB = buildCombatSide(fb.sideB, mulForFn)
+				local beforeA = totalTroops(fb.sideA)
+				local beforeB = totalTroops(fb.sideB)
+				local rep = Battle.step(sA, sB, dt, { wall = 0, tower = 0 })
+				-- фиксируем реальные потери в m.lost (если передано)
+				local lossA = math.max(0, beforeA - totalTroops(fb.sideA))
+				local lossB = math.max(0, beforeB - totalTroops(fb.sideB))
+				if #fb.sideA > 0 and lossB > 0 then
+					local xpShare = (lossB * xpPer) / #fb.sideA
+					for _, m in ipairs(fb.sideA) do
+						m.gainXp = (m.gainXp or 0) + xpShare
+					end
+					if onKills then onKills(fb.sideA, lossB, rep) end
+				end
+				if #fb.sideB > 0 and lossA > 0 then
+					local xpShare = (lossA * xpPer) / #fb.sideB
+					for _, m in ipairs(fb.sideB) do
+						m.gainXp = (m.gainXp or 0) + xpShare
+					end
+					if onKills then onKills(fb.sideB, lossA, rep) end
+				end
+			end
+
+			pruneDead(fb.sideA)
+			pruneDead(fb.sideB)
+
+			local timeout = fb.age >= maxDur
+			if #fb.sideA == 0 or #fb.sideB == 0 or timeout then
+				fb.done = true
+				local reason = timeout and "timeout" or "elim"
+				local winner = "draw"
+				if #fb.sideA > 0 and #fb.sideB == 0 then
+					winner = "A"
+				elseif #fb.sideB > 0 and #fb.sideA == 0 then
+					winner = "B"
+				elseif timeout and (#fb.sideA > 0 or #fb.sideB > 0) then
+					local fracA = totalTroops(fb.sideA) / math.max(1, fb.startA or 1)
+					local fracB = totalTroops(fb.sideB) / math.max(1, fb.startB or 1)
+					if math.abs(fracA - fracB) > 0.05 then
+						winner = fracA > fracB and "A" or "B"
+					end
+				end
+				for _, m in ipairs(fb.sideA) do
+					m.fieldBattleId = nil
+					m.st = "back"
+					m.fieldNeedHome = true
+				end
+				for _, m in ipairs(fb.sideB) do
+					m.fieldBattleId = nil
+					m.st = "back"
+					m.fieldNeedHome = true
+				end
+				finished[#finished + 1] = { id = id, winner = winner, reason = reason, fb = fb }
+				if onOutcome then
+					onOutcome(fb, winner, reason)
+				end
+				FieldBattles.list[id] = nil
+			end
 		end
 	end
 	return finished
 end
 
 function FieldBattles.snapshot()
+	local maxDur = Config.FieldMaxDuration or 120
 	local out = {}
 	for _, fb in pairs(FieldBattles.list) do
-		local nA, nB = 0, 0
-		for _, m in ipairs(fb.sideA) do nA = nA + math.floor(Battle.count(m.troops) + 0.5) end
-		for _, m in ipairs(fb.sideB) do nB = nB + math.floor(Battle.count(m.troops) + 0.5) end
-		out[#out + 1] = {
-			id = fb.id,
-			x = fb.x,
-			z = fb.z,
-			allyA = fb.allyA,
-			allyB = fb.allyB,
-			armiesA = #fb.sideA,
-			armiesB = #fb.sideB,
-			troopsA = nA,
-			troopsB = nB,
-			age = math.floor(fb.age + 0.5),
-		}
+		if not fb.done then
+			local nA, nB = 0, 0
+			for _, m in ipairs(fb.sideA) do nA = nA + math.floor(Battle.count(m.troops) + 0.5) end
+			for _, m in ipairs(fb.sideB) do nB = nB + math.floor(Battle.count(m.troops) + 0.5) end
+			out[#out + 1] = {
+				id = fb.id,
+				x = fb.x,
+				z = fb.z,
+				allyA = fb.allyA,
+				allyB = fb.allyB,
+				ownerA = fb.ownerA,
+				ownerB = fb.ownerB,
+				armiesA = #fb.sideA,
+				armiesB = #fb.sideB,
+				nA = nA,
+				nB = nB,
+				age = math.floor(fb.age + 0.5),
+				maxDur = maxDur,
+			}
+		end
 	end
 	return out
 end

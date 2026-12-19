@@ -27,7 +27,7 @@ Config.FxRate = 0.5
 Config.SaveEvery = 60
 Config.LockStale = 120
 Config.MarchSpeed = 8
-Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20 }
+Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20, altar = 18 }
 Config.Remotes = { "Cmd", "Me", "World", "Moves", "Fx", "Notify", "Rank" }
 
 -- Бой
@@ -35,7 +35,7 @@ Config.BattleK = 0.06 -- общий множитель урона (подобр�
 Config.SiegeWall = 2.5 -- осадные орудия бьют по стенам сильнее
 Config.WallSplit = 0.5 -- доля урона обычных войск, уходящая в стену
 Config.WallDefMul = 1.15 -- бонус защиты, пока стена цела
-Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150 } -- секунды до отступления
+Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150, altar = 120 } -- секунды до отступления
 
 -- Войны между игроками
 Config.WarDur = 900 -- сек. игрового времени, сколько длится объявленная война
@@ -483,12 +483,19 @@ Config.FlagRepairCost = { wood = 150, stone = 120 }
 Config.FlagRepairAmt = 400
 Config.FlagPlaceCityClear = 52
 Config.FlagPlaceObjClear = 26
+Config.FlagAttackRange = 42
+Config.FlagAttackCooldown = 3.0 -- сек между осадными ударами по флагу (защита от спама)
+Config.FlagSiegeDmgPerTroop = 0.35
+Config.FlagSiegeBonus = 2.4 -- бонус осадных орудий по флагам/штабам
 
 -- 4 стратегических алтаря по сторонам света
 Config.AltarCaptureTime = 180 -- секунд непрерывного неспорного контроля
+Config.AltarCaptureDecay = 0.5 -- скорость сброса прогресса при отсутствии захватчиков
+Config.AltarMinMembers = 2 -- мин. число разных игроков альянса для совместного захвата
 Config.AltarTouchRadius = 68 -- касание активной территории альянса
 Config.AltarGuardLv = 6
 Config.AltarGuardTroops = 1400
+Config.AltarGuardMix = { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
 Config.AltarMaxBonusCap = 0.25 -- общий предел усиления, чтобы один альянс не становился непобедимым
 Config.AltarDailySec = 86400 -- глобальный суточный цикл полной награды на пару (алтарь, альянс)
 Config.AltarReward = { score = 600, gold = 700, food = 1200, wood = 1200, stone = 800 }
@@ -501,9 +508,12 @@ Config.Altars = {
 
 -- Открытые полевые сражения (пространственная сетка O(N))
 Config.FieldDetectRadius = 20
+Config.FieldInterceptRange = 22 -- радиус прямого вступления в перехват
+Config.FieldReinforceRange = 28 -- радиус прямого подкрепления (дальше армия идёт маршрутом)
 Config.FieldGridCell = 40
 Config.FieldCitySafeRadius = 56 -- защита от авто-боя вплотную к городам
 Config.FieldRetreatImmunity = 12 -- секунд иммунитета от авто-столкновения после отступления
+Config.FieldMaxDuration = 120 -- макс. длительность полевого боя, сек (исключает бесконечные ничьи)
 Config.FieldXpPerKill = 0.5
 
 return Config

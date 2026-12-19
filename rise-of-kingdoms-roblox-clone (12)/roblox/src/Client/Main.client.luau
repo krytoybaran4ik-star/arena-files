@@ -158,6 +158,21 @@ end)
 local function pick(pos)
 	local cam = workspace.CurrentCamera
 	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	-- В режиме размещения штаба/флага клик или касание ставит объект в точку земли (сервер всё перепроверяет)
+	if Visuals.placementKind() then
+		if math.abs(ray.Direction.Y) > 1e-4 then
+			local t = -ray.Origin.Y / ray.Direction.Y
+			if t > 0 then
+				local gp = ray.Origin + ray.Direction * t
+				Visuals.updatePlacement(gp.X, gp.Z)
+				local ok, err = Visuals.confirmPlacement()
+				if not ok and err then
+					App.emit("notify", { text = err, kind = "warn" })
+				end
+			end
+		end
+		return
+	end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = CharacterHider.getCharacters()
@@ -170,12 +185,12 @@ local function pick(pos)
 		Hud.select(nil)
 		return
 	end
-	local kind, idText = key:match("^(%a+):(%d+)$")
+	local kind, idText = key:match("^(%a+):([%w_]+)$")
 	if not kind then
 		Hud.select(nil)
 		return
 	end
-	local id = tonumber(idText)
+	local id = tonumber(idText) or idText
 	if bt then
 		Hud.select({ kind = "bld", t = bt, uid = id })
 	elseif kind == "city" then
@@ -218,7 +233,9 @@ local function onKey(code)
 	elseif code == Enum.KeyCode.F1 then
 		Hud.open("help")
 	elseif code == Enum.KeyCode.Escape then
-		if Kit.anyOpen() then
+		if Visuals.placementKind() then
+			Visuals.cancelPlacement()
+		elseif Kit.anyOpen() then
 			Kit.closeAll()
 		else
 			Hud.select(nil)
@@ -277,6 +294,19 @@ local function movePointer(key, delta, pos)
 	end
 	if p.moved and not p.ui then
 		Camera.pan(-delta.X, -delta.Y)
+	end
+	if Visuals.placementKind() then
+		local cam = workspace.CurrentCamera
+		if cam then
+			local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+			if math.abs(ray.Direction.Y) > 1e-4 then
+				local t = -ray.Origin.Y / ray.Direction.Y
+				if t > 0 then
+					local gp = ray.Origin + ray.Direction * t
+					Visuals.updatePlacement(gp.X, gp.Z)
+				end
+			end
+		end
 	end
 end
 

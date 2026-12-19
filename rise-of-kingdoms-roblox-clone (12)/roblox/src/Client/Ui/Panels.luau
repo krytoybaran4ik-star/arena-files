@@ -246,6 +246,12 @@ local function targetInfo()
 				return { name = "Ресурс: " .. Config.ResName[nd.t] .. " (" .. Util.fmt(nd.a) .. ")", node = true, troops = nil, wall = 0, tower = 0, x = nd.x, z = nd.z }
 			end
 		end
+	elseif d.kind == "altar" then
+		for _, al in ipairs(w.altars or {}) do
+			if al.id == d.tid then
+				return { name = tostring(al.name or al.id) .. (al.guard and al.guard > 0 and (" · охрана " .. Util.fmt(al.guard)) or ""), troops = al.guard and al.guard > 0 and { inf = al.guard, arc = 0, cav = 0, siege = 0 } or nil, wall = 0, tower = 0, x = al.x, z = al.z }
+			end
+		end
 	end
 	return nil
 end
@@ -783,7 +789,7 @@ local function refreshAlly()
 			local stCard = Kit.card(Panels.allyMine, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 60, BackgroundColor3 = Color3.fromRGB(22, 48, 88) })
 			Kit.pad(stCard, 8)
 			Kit.vlist(stCard, 5)
-			Kit.label(stCard, string.format("Казна сервера: Еда %s · Дерево %s · Камень %s · Золото %s", Util.fmt(tr.food or 0), Util.fmt(tr.wood or 0), Util.fmt(tr.stone or 0), Util.fmt(tr.gold or 0)), 12, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, TextWrapped = true })
+			Kit.label(stCard, string.format("Казна текущего сервера: Еда %s · Дерево %s · Камень %s · Золото %s", Util.fmt(tr.food or 0), Util.fmt(tr.wood or 0), Util.fmt(tr.stone or 0), Util.fmt(tr.gold or 0)), 12, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, TextWrapped = true })
 			local dRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
 			local dKeys = { { "food", "+100 Еда" }, { "wood", "+100 Дер." }, { "stone", "+100 Кам." }, { "gold", "+100 Зол." } }
 			for idx, pair in ipairs(dKeys) do
@@ -791,22 +797,24 @@ local function refreshAlly()
 					App.cmd("donate_ally", pair[1], 100)
 				end, { Size = UDim2.new(0.24, -4, 0, 26), Position = UDim2.new((idx - 1) * 0.25, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
 			end
-			Kit.label(stCard, string.format("Территория: флаги %d/%d · Алтари: Сбор +%d%% · Атака +%d%% · Защита +%d%% · Произв. +%d%%", strat.flags or 0, strat.flagLimit or 0, alB.gather or 0, alB.atk or 0, alB.def or 0, alB.prod or 0), 11, { Size = UDim2.new(1, 0, 0, 20), TextColor3 = C.text, TextWrapped = true })
+			Kit.label(stCard, string.format("Территория (текущий сервер): флаги %d/%d · Алтари: Сбор +%d%% · Атака +%d%% · Защита +%d%% · Произв. +%d%%", strat.flags or 0, strat.flagLimit or 0, alB.gather or 0, alB.atk or 0, alB.def or 0, alB.prod or 0), 11, { Size = UDim2.new(1, 0, 0, 24), TextColor3 = C.text, TextWrapped = true })
 			local canBuild = (me.ally.role == "leader" or me.ally.role == "officer")
 			if canBuild then
 				local bRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
 				Kit.button(bRow, "Поставить штаб", function()
-					local cam = App.world and App.world.cities
-					local myCity
-					for _, c in ipairs(cam or {}) do if c.uid == me.uid then myCity = c break end end
-					if myCity then App.cmd("build_hq", myCity.x + 28, myCity.z) end
-				end, { Size = UDim2.new(0.49, -4, 0, 26), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Kit.closeAll()
+					Vis.beginPlacement("hq")
+				end, { Size = UDim2.new(0.35, -4, 0, 26), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
 				Kit.button(bRow, "Поставить флаг", function()
-					local cam = App.world and App.world.cities
-					local myCity
-					for _, c in ipairs(cam or {}) do if c.uid == me.uid then myCity = c break end end
-					if myCity then App.cmd("build_flag", myCity.x + 48, myCity.z + 18) end
-				end, { Size = UDim2.new(0.49, -4, 0, 26), Position = UDim2.new(0.51, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Kit.closeAll()
+					Vis.beginPlacement("flag")
+				end, { Size = UDim2.new(0.35, -4, 0, 26), Position = UDim2.new(0.36, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+				Kit.button(bRow, "Отмена", function()
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Vis.cancelPlacement()
+				end, { Size = UDim2.new(0.28, -2, 0, 26), Position = UDim2.new(0.72, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.btnOff, TextColor3 = C.text })
 			end
 			if #(strat.log or {}) > 0 then
 				local last = strat.log[#strat.log]
@@ -816,16 +824,28 @@ local function refreshAlly()
 			if #wAlts > 0 then
 				local parts = {}
 				for _, al in ipairs(wAlts) do
-					local pct = math.floor((al.progress or 0) * 100 + 0.5)
-					local st = al.owner and al.owner ~= 0 and ("занят") or (al.contested and "спор!" or (pct > 0 and (pct .. "%") or "свободен"))
-					parts[#parts + 1] = tostring(al.name or al.id) .. ": " .. st
+					local pct = math.floor(100 * (al.progress or 0) / math.max(1, al.needTime or 1))
+					local st
+					if al.guard and al.guard > 0 then
+						st = string.format("охрана %d/%d", al.guard, al.guardMax or al.guard)
+					elseif al.state == "contested" or al.contested then
+						st = "спор!"
+					elseif al.ownerAlly and al.ownerAlly ~= 0 then
+						st = "владелец #" .. tostring(al.ownerAlly)
+					elseif pct > 0 then
+						st = "захват " .. pct .. "%"
+					else
+						st = "свободен"
+					end
+					local bon = al.bonus and math.floor(al.bonus * 100 + 0.5) or 0
+					parts[#parts + 1] = string.format("%s (+%d%%): %s", tostring(al.name or al.id), bon, st)
 				end
-				Kit.label(stCard, "Алтари мира: " .. table.concat(parts, " · "), 11, { Size = UDim2.new(1, 0, 0, 28), TextColor3 = C.goldHi, TextWrapped = true })
+				Kit.label(stCard, "Алтари мира: " .. table.concat(parts, " · "), 11, { Size = UDim2.new(1, 0, 0, 42), TextColor3 = C.goldHi, TextWrapped = true })
 			end
 			local fbs = (App.world and App.world.fieldBattles) or {}
 			if #fbs > 0 then
 				local fb = fbs[1]
-				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
+				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d/%d с · %d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120), #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
 				local fRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, stCard)
 				Kit.button(fRow, "Подкрепить", function()
 					for _, mm in ipairs((App.world and App.world.marches) or {}) do

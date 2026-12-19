@@ -49,7 +49,7 @@ local function ensureTreasury(aid)
 	return tr
 end
 
-function AllianceTerritory.init(map, rng, plots, altarsRef)
+function AllianceTerritory.reset(map, rng, plots, altarsRef)
 	AllianceTerritory.map = map
 	AllianceTerritory.plots = plots or {}
 	AllianceTerritory.altarsRef = altarsRef
@@ -58,6 +58,22 @@ function AllianceTerritory.init(map, rng, plots, altarsRef)
 	AllianceTerritory.treasury = {}
 	AllianceTerritory.allyNodes = {}
 	AllianceTerritory.nextId = 1
+	AllianceTerritory._populateAllyNodes(map)
+end
+
+-- Повторный вызов init на той же активной карте НЕ очищает уже накопленную казну/штабы/флаги текущего сервера.
+-- Территория и казна намеренно локальны для текущего игрового сервера (см. заголовок модуля).
+function AllianceTerritory.init(map, rng, plots, altarsRef)
+	if AllianceTerritory.map == map and (next(AllianceTerritory.hqs) ~= nil or next(AllianceTerritory.flags) ~= nil or next(AllianceTerritory.treasury) ~= nil) then
+		AllianceTerritory.plots = plots or AllianceTerritory.plots
+		AllianceTerritory.altarsRef = altarsRef or AllianceTerritory.altarsRef
+		return
+	end
+	AllianceTerritory.reset(map, rng, plots, altarsRef)
+end
+
+function AllianceTerritory._populateAllyNodes(map)
+	AllianceTerritory.allyNodes = {}
 
 	-- 8 особых ресурсных точек альянсов (по Config.AllyNodePerType = 2 на каждый ресурс)
 	local mr = map.n * map.tile / 2
@@ -247,20 +263,30 @@ function AllianceTerritory.covers(aid, x, z, extraR)
 	return false
 end
 
--- Определяет владельца точки (первый альянс с активной территорией, покрывающей точку)
+-- Детерминированное определение владельца точки при пересечении зон влияния:
+-- побеждает ближайший активный центр (HQ или флаг); при равенстве расстояний — меньший allyId.
 function AllianceTerritory.ownerAt(x, z, extraR)
+	local pad = extraR or 0
+	local hqR = (Config.HqRadius or 128) + pad
+	local flR = (Config.FlagRadius or 96) + pad
+	local bestAid, bestD = 0, math.huge
 	for aid, hq in pairs(AllianceTerritory.hqs) do
-		if hq.active and hq.hp > 0 and dist(hq.x, hq.z, x, z) <= (Config.HqRadius or 128) + (extraR or 0) then
-			return aid
+		if hq.active and hq.hp > 0 then
+			local d = dist(hq.x, hq.z, x, z)
+			if d <= hqR and (d < bestD - 1e-4 or (math.abs(d - bestD) <= 1e-4 and aid < bestAid)) then
+				bestAid, bestD = aid, d
+			end
 		end
 	end
-	local fr = Config.FlagRadius or 96
 	for _, fl in pairs(AllianceTerritory.flags) do
-		if fl.active and fl.hp > 0 and dist(fl.x, fl.z, x, z) <= fr + (extraR or 0) then
-			return fl.ally
+		if fl.active and fl.hp > 0 then
+			local d = dist(fl.x, fl.z, x, z)
+			if d <= flR and (d < bestD - 1e-4 or (math.abs(d - bestD) <= 1e-4 and fl.ally < bestAid)) then
+				bestAid, bestD = fl.ally, d
+			end
 		end
 	end
-	return 0
+	return bestAid
 end
 
 ---------------------------------------------------------------- РАЗМЕЩЕНИЕ ШТАБА И ФЛАГОВ
@@ -334,6 +360,10 @@ local function validateSpot(x, z, isFlag)
 		end
 	end
 	return nil
+end
+
+function AllianceTerritory.validateSpot(x, z, isFlag)
+	return validateSpot(x, z, isFlag)
 end
 
 function AllianceTerritory.buildHq(aid, x, z, color, instant)
@@ -450,7 +480,7 @@ end
 
 function AllianceTerritory.damageFlag(flagId, dmg, attackerAlly, isWarring)
 	local fl = AllianceTerritory.flags[flagId]
-	if not fl then
+	if not fl or fl.destroyed then
 		return false, "Флаг не найден"
 	end
 	if fl.ally == attackerAlly then
@@ -459,9 +489,13 @@ function AllianceTerritory.damageFlag(flagId, dmg, attackerAlly, isWarring)
 	if not isWarring then
 		return false, "Между альянсами нет войны"
 	end
-	fl.hp = math.max(0, fl.hp - math.max(0, dmg))
+	if type(dmg) ~= "number" or dmg ~= dmg or dmg <= 0 then
+		return false, "Некорректный урон"
+	end
+	fl.hp = math.max(0, fl.hp - dmg)
 	fl.burning = fl.hp > 0 and fl.hp < fl.maxHp * (Config.FlagBurnPct or 0.45)
 	if fl.hp <= 0 then
+		fl.destroyed = true
 		local aid = fl.ally
 		AllianceTerritory.flags[flagId] = nil
 		AllianceTerritory.recompute(aid)
@@ -472,7 +506,7 @@ end
 
 function AllianceTerritory.damageHq(allyId, dmg, attackerAlly, isWarring)
 	local hq = AllianceTerritory.hqs[allyId]
-	if not hq then
+	if not hq or hq.destroyed then
 		return false, "Штаб не найден"
 	end
 	if allyId == attackerAlly then
@@ -481,9 +515,13 @@ function AllianceTerritory.damageHq(allyId, dmg, attackerAlly, isWarring)
 	if not isWarring then
 		return false, "Между альянсами нет войны"
 	end
-	hq.hp = math.max(0, hq.hp - math.max(0, dmg))
+	if type(dmg) ~= "number" or dmg ~= dmg or dmg <= 0 then
+		return false, "Некорректный урон"
+	end
+	hq.hp = math.max(0, hq.hp - dmg)
 	hq.burning = hq.hp > 0 and hq.hp < hq.maxHp * (Config.FlagBurnPct or 0.45)
 	if hq.hp <= 0 then
+		hq.destroyed = true
 		AllianceTerritory.hqs[allyId] = nil
 		AllianceTerritory.recompute(allyId)
 		return true, "destroyed"

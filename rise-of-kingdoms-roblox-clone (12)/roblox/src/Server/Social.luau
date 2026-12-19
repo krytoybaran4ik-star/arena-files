@@ -314,10 +314,23 @@ local function applyDoc(doc)
 			end
 		end
 	end
+	local memberSet = {}
+	for _, u in ipairs(members) do
+		memberSet[u] = true
+	end
+	local officers, officerSet = {}, {}
+	if type(doc.officers) == "table" then
+		for _, oid in ipairs(doc.officers) do
+			if memberSet[oid] and oid ~= doc.leader and not officerSet[oid] then
+				officerSet[oid] = true
+				officers[#officers + 1] = oid
+			end
+		end
+	end
 	local roles = {}
 	local memberInfo = clone(doc.memberInfo or {})
 	for _, u in ipairs(members) do
-		roles[u] = (u == doc.leader) and "leader" or "member"
+		roles[u] = (u == doc.leader) and "leader" or (officerSet[u] and "officer" or "member")
 		Social.byUid[u] = id
 		local key = tostring(u)
 		if Session.get(u) or not memberInfo[key] then
@@ -336,6 +349,7 @@ local function applyDoc(doc)
 		name = doc.name,
 		tag = doc.tag,
 		leader = doc.leader,
+		officers = officers,
 		members = members,
 		memberInfo = memberInfo,
 		roles = roles,
@@ -2335,14 +2349,14 @@ function Social.payMembers(aid, credit, warId, opts)
 				local singleIntent = buildSinglePayoutIntent(aid, clone(creditCopy), wKey, fallbackMembers)
 				savePayoutJournal(singleIntent)
 			end
-			queuePendingPayoutJob(aid, { score = score, gold = gold }, wKey)
+			queuePendingPayoutJob(aid, clone(creditCopy), wKey)
 			return false, "error"
 		end
 	else
 		local a = Social.getAlliance(aid, false)
 		if not a then
 			if fallbackMembers then
-				return paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+				return paySnapshotMembers(aid, wKey, clone(creditCopy), fallbackMembers)
 			end
 			return false, "not_found"
 		end
@@ -2358,7 +2372,7 @@ function Social.payMembers(aid, credit, warId, opts)
 				warId = wKey,
 				aid = aid,
 				members = snap,
-				credit = { score = score, gold = gold },
+				credit = clone(creditCopy),
 				queued = {},
 				createdAt = now(),
 			}
@@ -2371,7 +2385,7 @@ function Social.payMembers(aid, credit, warId, opts)
 		return false, "error"
 	end
 
-	-- Фаза 2: надёжно ставим награду каждого участника в постоянную очередь pc_<uid>
+	-- Фаза 2: надёжно ставим награду каждого участника в постоянную очередь pc_<uid> со всеми 5 полями
 	local queuedNow = {}
 	local allOk = true
 	for _, uid in ipairs(payout.members or {}) do
@@ -2384,6 +2398,9 @@ function Social.payMembers(aid, credit, warId, opts)
 				aid = aid,
 				score = payout.credit.score,
 				gold = payout.credit.gold,
+				food = payout.credit.food,
+				wood = payout.credit.wood,
+				stone = payout.credit.stone,
 				createdAt = payout.createdAt or now(),
 			}
 			local okQ = Social.queueCredit(uid, payload, wKey)
@@ -2591,6 +2608,9 @@ function Social.drainCredits(uid, apply)
 	local bestBefore = p.best or 0
 	local deltaScore = 0
 	local deltaGold = 0
+	local deltaFood = 0
+	local deltaWood = 0
+	local deltaStone = 0
 	local bestAfter = bestBefore
 	local appliedIds = {}
 	local toRemove = {}
@@ -2604,8 +2624,11 @@ function Social.drainCredits(uid, apply)
 		if deltaScore ~= 0 then
 			p.score = math.max(0, (p.score or 0) - deltaScore)
 		end
-		if deltaGold ~= 0 and p.res then
-			p.res.gold = math.max(0, (p.res.gold or 0) - deltaGold)
+		if p.res then
+			if deltaGold ~= 0 then p.res.gold = math.max(0, (p.res.gold or 0) - deltaGold) end
+			if deltaFood ~= 0 then p.res.food = math.max(0, (p.res.food or 0) - deltaFood) end
+			if deltaWood ~= 0 then p.res.wood = math.max(0, (p.res.wood or 0) - deltaWood) end
+			if deltaStone ~= 0 then p.res.stone = math.max(0, (p.res.stone or 0) - deltaStone) end
 		end
 		local curBest = p.best or 0
 		if curBest == bestAfter or curBest == (p.score or 0) + deltaScore then
@@ -2621,12 +2644,21 @@ function Social.drainCredits(uid, apply)
 		if not p.claimedRewards[entry.id] then
 			local s0 = p.score or 0
 			local g0 = p.res and p.res.gold or 0
+			local f0 = p.res and p.res.food or 0
+			local w0 = p.res and p.res.wood or 0
+			local st0 = p.res and p.res.stone or 0
 			local okApply, status = pcall(applyFn, entry)
 			local ds = (p.score or 0) - s0
 			local dg = (p.res and p.res.gold or 0) - g0
+			local df = (p.res and p.res.food or 0) - f0
+			local dw = (p.res and p.res.wood or 0) - w0
+			local dst = (p.res and p.res.stone or 0) - st0
 			if not okApply or status == false then
 				deltaScore = deltaScore + ds
 				deltaGold = deltaGold + dg
+				deltaFood = deltaFood + df
+				deltaWood = deltaWood + dw
+				deltaStone = deltaStone + dst
 				bestAfter = math.max(bestAfter, p.best or 0)
 				rollbackApplied()
 				Social.draining[uid] = nil
@@ -2636,6 +2668,9 @@ function Social.drainCredits(uid, apply)
 			if status ~= "duplicate" then
 				deltaScore = deltaScore + ds
 				deltaGold = deltaGold + dg
+				deltaFood = deltaFood + df
+				deltaWood = deltaWood + dw
+				deltaStone = deltaStone + dst
 				bestAfter = math.max(bestAfter, p.best or 0)
 				p.claimedRewards[entry.id] = now()
 				table.insert(appliedIds, entry.id)

@@ -400,13 +400,24 @@ local function mulFor(list, e)
 	return e.mulAtk or 1
 end
 
+local function takenMulFor(e)
+	local base = e.mulTaken or 1
+	if e.uid then
+		local defB = Altars.bonusFor(Social.allyOf(e.uid)).def or 0
+		if defB > 0 then
+			return base / (1 + defB)
+		end
+	end
+	return base
+end
+
 -- Участники для Battle.step: { troops, mulAtk, mulTaken, wallMul, ref }
 local function sideOf(list)
 	local out = {}
 	for _, e in ipairs(list) do
 		local tr = e.troops or e.home
 		if tr and (count(tr) > 0.5 or (e.wall or 0) > 0.5) then
-			out[#out + 1] = { troops = tr, mulAtk = mulFor(list, e), mulTaken = e.mulTaken or 1, wallMul = e.wallMul or 1, ref = e }
+			out[#out + 1] = { troops = tr, mulAtk = mulFor(list, e), mulTaken = takenMulFor(e), wallMul = e.wallMul or 1, ref = e }
 		end
 	end
 	return out
@@ -832,6 +843,10 @@ end
 retreat = function(m)
 	m.st = "back"
 	m.battle = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.siegeFlagId = nil
+	m.altarId = nil
 	local pl = homeOf(m.uid)
 	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z)
 	if not path then
@@ -853,21 +868,21 @@ end
 
 -- Цель боя: лагерь/цитадель — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -875,7 +890,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -925,13 +940,13 @@ local function evaluate(b, def)
 	local defN = count(defTroops(def))
 	local wall = wallOf(b, def)
 	if defN <= 0.5 and wall <= 0.5 then
-		if b.kind == "camp" or b.kind == "fort" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 			return "destroyed"
 		end
 		return "breached"
 	end
 	if #b.A == 0 then
-		if b.kind == "camp" or b.kind == "fort" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
 			return "failed"
 		end
 		return "repelled"
@@ -1055,6 +1070,9 @@ local function stepSiege(b, dt)
 			preB[i] = copyCounts(d.troops)
 		end
 		local r = Battle.step(A, B, dt, { wall = wall0, tower = tower })
+		if b.kind == "altar" then
+			Altars.syncGuard(def)
+		end
 		setWall(b, def, r.wall)
 		if wall0 > 0.5 and r.wall <= 0.5 then
 			fxPush({ k = "boom", x = b.x, z = b.z, s = 2 })
@@ -1404,6 +1422,22 @@ endBattle = function(b, reason)
 		if reason == "destroyed" and def then
 			destroyFort(def, b)
 		end
+	elseif b.kind == "altar" then
+		if def then
+			Altars.syncGuard(def)
+			if reason == "destroyed" then
+				def.guard = 0
+				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
+				Session.announce("Охрана алтаря повержена: " .. tostring(def.name) .. "! Можно начинать захват.", "good")
+				-- Победившие армии остаются дежурить на алтаре для начала захвата!
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.altarId = def.id
+				end
+				return
+			end
+		end
 	elseif b.kind == "city" then
 		if def then
 			flushPending(def)
@@ -1471,6 +1505,56 @@ arrive = function(m)
 	if m.st ~= "out" then
 		return
 	end
+	if m.interceptId then
+		local target = nil
+		for _, o in ipairs(S.marches) do
+			if o.id == m.interceptId then target = o break end
+		end
+		if not target or target.st == "back" or target.fieldBattleId or not Match.canAttack(m.uid, target.uid, false) then
+			m.interceptId = nil
+			Session.notify(m.uid, "Перехват отменён: цель ушла или стала недоступной", "info")
+			retreat(m)
+			return
+		end
+		local rng = Config.FieldInterceptRange or 22
+		if dist(m.x, m.z, target.x, target.z) <= rng then
+			m.interceptId = nil
+			FieldBattles.start(m, target, Social.allyOf(m.uid), Social.allyOf(target.uid))
+		else
+			local np = MapData.path(S.map, m.x, m.z, target.x, target.z)
+			if np then m.path, m.pi = np, 2 else m.interceptId = nil; retreat(m) end
+		end
+		return
+	end
+	if m.reinforceBattleId then
+		local okR, resR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), Social.allied)
+		if okR then
+			Session.notify(m.uid, "Подкрепление вступило в полевой бой", "good")
+			return
+		elseif resR == "too_far" then
+			local fb = FieldBattles.list[m.reinforceBattleId]
+			if fb and not fb.done then
+				local np = MapData.path(S.map, m.x, m.z, fb.x, fb.z)
+				if np then m.path, m.pi = np, 2 return end
+			end
+		end
+		m.reinforceBattleId = nil
+		Session.notify(m.uid, "Подкрепление отменено: " .. tostring(resR), "info")
+		retreat(m)
+		return
+	end
+	if m.siegeFlagId then
+		local fl = AllianceTerritory.flags[m.siegeFlagId]
+		local aid = Social.allyOf(m.uid)
+		if fl and not fl.destroyed and aid ~= 0 and fl.ally ~= aid and Social.warring(aid, fl.ally) then
+			m.st = "wait"
+			m.flagHitAt = S.t - (Config.FlagAttackCooldown or 3.0)
+			return
+		end
+		m.siegeFlagId = nil
+		retreat(m)
+		return
+	end
 	if m.kind == "camp" then
 		local c = findById(S.camps, m.tid)
 		local okPost, why = Match.canAttackPost(m.uid, c, true)
@@ -1487,6 +1571,25 @@ arrive = function(m)
 			joinOrStart("fort", S.fort.id, S.fort, m, S.fort)
 		else
 			retreat(m)
+		end
+	elseif m.kind == "altar" then
+		local al = Altars.find(m.tid)
+		if not al then
+			retreat(m)
+			return
+		end
+		local aid = Social.allyOf(m.uid)
+		if aid == 0 then
+			Session.notify(m.uid, "Захват алтаря доступен только альянсам", "warn")
+			retreat(m)
+			return
+		end
+		Altars.syncGuard(al)
+		if al.guard > 0 then
+			joinOrStart("altar", al.id, al, m, al)
+		else
+			m.st = "wait"
+			m.altarId = al.id
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -1773,21 +1876,78 @@ function Match.tick(dt)
 		end
 	end
 
-	-- 6.5.0: локальная территория альянсов (флаги/штабы/особые точки), алтари и открытые полевые бои
-	AllianceTerritory.tick(dt)
-	local altarPresence = {}
-	for _, m in ipairs(S.marches) do
-		local aid = Social.allyOf(m.uid)
-		if aid ~= 0 and Battle.count(m.troops) > 0 and (m.st == "wait" or m.st == "out" or m.st == "fight") then
-			for _, al in ipairs(Altars.list) do
-				if dist(m.x, m.z, al.x, al.z) <= (Config.AltarTouchRadius or 68) then
-					altarPresence[al.id] = altarPresence[al.id] or {}
-					altarPresence[al.id][aid] = (altarPresence[al.id][aid] or 0) + Battle.count(m.troops)
+	-- 6.5.1: перехват, подкрепление в пути и временная осада флагов
+	for _, m in ipairs(copyList(S.marches)) do
+		if m.st == "out" and m.interceptId then
+			local target = nil
+			for _, o in ipairs(S.marches) do
+				if o.id == m.interceptId then target = o break end
+			end
+			if not target or target.st == "back" or target.fieldBattleId or not Match.canAttack(m.uid, target.uid, false) then
+				m.interceptId = nil
+				retreat(m)
+			elseif dist(m.x, m.z, target.x, target.z) <= (Config.FieldInterceptRange or 22) then
+				m.interceptId = nil
+				FieldBattles.start(m, target, Social.allyOf(m.uid), Social.allyOf(target.uid))
+			end
+		elseif m.st == "out" and m.reinforceBattleId then
+			local fb = FieldBattles.list[m.reinforceBattleId]
+			if not fb or fb.done then
+				m.reinforceBattleId = nil
+				retreat(m)
+			elseif dist(m.x, m.z, fb.x, fb.z) <= (Config.FieldReinforceRange or 28) then
+				local okR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), Social.allied)
+				if not okR then
+					m.reinforceBattleId = nil
+					retreat(m)
+				end
+			end
+		elseif m.siegeFlagId and (m.st == "wait" or m.st == "out") and not m.fieldBattleId and not m.battle then
+			local fl = AllianceTerritory.flags[m.siegeFlagId]
+			local aid = Social.allyOf(m.uid)
+			if not fl or fl.destroyed or aid == 0 or fl.ally == aid or not Social.warring(aid, fl.ally) then
+				m.siegeFlagId = nil
+				if m.st == "wait" then retreat(m) end
+			elseif dist(m.x, m.z, fl.x, fl.z) <= (Config.FlagAttackRange or 42) then
+				local cd = Config.FlagAttackCooldown or 3.0
+				if S.t - (m.flagHitAt or -cd) >= cd then
+					m.flagHitAt = S.t
+					local total = count(m.troops)
+					local siege = m.troops and (m.troops.siege or 0) or 0
+					local per = Config.FlagSiegeDmgPerTroop or 0.35
+					local sBon = Config.FlagSiegeBonus or 2.4
+					local dmg = math.max(5, total * per + siege * sBon)
+					local okD, status = AllianceTerritory.damageFlag(fl.id, dmg, aid, true)
+					if okD and status == "destroyed" then
+						m.siegeFlagId = nil
+						Session.notify(m.uid, "Вражеский флаг разрушен!", "good")
+						retreat(m)
+					elseif okD and status == "burning" then
+						fxPush({ k = "boom", x = fl.x, z = fl.z, s = 1 })
+					end
 				end
 			end
 		end
 	end
-	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social)
+
+	-- 6.5.1: локальная территория альянсов (флаги/штабы/особые точки), алтари и открытые полевые бои
+	AllianceTerritory.tick(dt)
+	local altarPresence, altarUids = {}, {}
+	for _, m in ipairs(S.marches) do
+		local aid = Social.allyOf(m.uid)
+		if aid ~= 0 and count(m.troops) > 0 and (m.st == "wait" or m.st == "out" or m.st == "fight") then
+			for _, al in ipairs(Altars.list) do
+				if dist(m.x, m.z, al.x, al.z) <= (Config.AltarTouchRadius or 68) then
+					altarPresence[al.id] = altarPresence[al.id] or {}
+					altarPresence[al.id][aid] = (altarPresence[al.id][aid] or 0) + count(m.troops)
+					altarUids[al.id] = altarUids[al.id] or {}
+					altarUids[al.id][aid] = altarUids[al.id][aid] or {}
+					altarUids[al.id][aid][m.uid] = true
+				end
+			end
+		end
+	end
+	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social, nil, altarUids, Social.allied)
 	for _, ev in ipairs(altarEvents) do
 		if ev.kind == "captured" then
 			Session.announce("Алтарь захвачен: " .. ev.name .. "!", "good")
@@ -1808,7 +1968,32 @@ function Match.tick(dt)
 	for _, m in ipairs(S.marches) do
 		m.online = Session.get(m.uid) ~= nil
 	end
-	FieldBattles.tick(dt)
+	FieldBattles.tick(dt, {
+		maxDuration = Config.FieldMaxDuration or 120,
+		mulFor = function(list, m)
+			return mulFor(list, m), takenMulFor(m)
+		end,
+		onKills = function(side, killsTotal)
+			if #side == 0 or killsTotal <= 0 then return end
+			local share = killsTotal / #side
+			for _, m in ipairs(side) do
+				local owner = Session.get(m.uid)
+				m.kills = (m.kills or 0) + share
+				if owner then
+					owner.stats.kills = (owner.stats.kills or 0) + share
+					owner.score = owner.score + share * weight("pvp")
+					Progress.addCmdXp(owner, m.cmd, share)
+				end
+			end
+		end,
+		onOutcome = function(fb, winner, reason)
+			local msg = (reason == "timeout")
+				and "Полевой бой завершён по лимиту времени"
+				or (winner == "draw" and "Полевой бой завершился ничьей" or "Полевой бой завершён")
+			Session.notify(fb.ownerA, msg, "info")
+			Session.notify(fb.ownerB, msg, "info")
+		end,
+	})
 	for _, m in ipairs(copyList(S.marches)) do
 		if m.fieldDead then
 			m.fieldDead = nil
@@ -1854,6 +2039,8 @@ local function targetFor(p, kind, tid)
 		return S.fort, Config.ArriveRange.fort
 	elseif kind == "node" then
 		return findById(S.nodes, tid), Config.ArriveRange.node
+	elseif kind == "altar" then
+		return Altars.find(tid), Config.ArriveRange.altar or 18
 	elseif kind == "city" then
 		local pl = homeOf(tid)
 		if pl and Session.get(tid) and tid ~= p.uid then
@@ -1918,6 +2105,14 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		local targetPlayer = Session.get(tid)
 		if targetPlayer and os.time() < (targetPlayer.protectUntil or 0) then
 			return "Этот город под защитой новичка"
+		end
+	elseif kind == "altar" then
+		if Social.allyOf(p.uid) == 0 then
+			return "Захват алтаря доступен только альянсам"
+		end
+		local al = Altars.find(tid)
+		if not al then
+			return "Алтарь не найден"
 		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
@@ -2072,6 +2267,163 @@ end
 
 function Match.raidEta()
 	return math.max(0, math.floor(S.nextRaid - S.t))
+end
+
+---------------------------------------------------------------- 6.5.1: ПЕРЕХВАТ, ПОДКРЕПЛЕНИЕ, ОСАДА ФЛАГОВ
+
+-- Ручной перехват вражеского марша (без телепорта — строит маршрут MapData.path и бьёт при сближении)
+function Match.interceptMarch(p, myMarchId, targetMarchId)
+	local m1, m2 = nil, nil
+	for _, m in ipairs(S.marches) do
+		if m.id == myMarchId and m.uid == p.uid then m1 = m end
+		if m.id == targetMarchId then m2 = m end
+	end
+	if not m1 or not m2 then
+		return "Цель не найдена или уже вернулась"
+	end
+	if m1.fieldBattleId or m1.battle or m1.st == "back" then
+		return "Ваша армия занята или возвращается"
+	end
+	if m2.fieldBattleId or m2.st == "back" then
+		return "Цель уже в бою или возвращается"
+	end
+	if m1.uid == m2.uid or (Social.allyOf(m1.uid) ~= 0 and Social.allyOf(m1.uid) == Social.allyOf(m2.uid)) then
+		return "Нельзя атаковать союзников"
+	end
+	if not Match.canAttack(m1.uid, m2.uid, false) then
+		return "Нужно состояние войны для атаки"
+	end
+	local rng = Config.FieldInterceptRange or 22
+	if dist(m1.x, m1.z, m2.x, m2.z) <= rng then
+		local fb, err = FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
+		if not fb then return err end
+		return nil, "Полевой бой начат!"
+	end
+	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z)
+	if not path then
+		return "Нет маршрута к вражеской армии"
+	end
+	m1.interceptId = m2.id
+	m1.reinforceBattleId = nil
+	m1.siegeFlagId = nil
+	m1.altarId = nil
+	m1.st = "out"
+	m1.path = path
+	m1.pi = 2
+	return nil, "Армия идёт на перехват цели"
+end
+
+-- Подкрепление существующего полевого боя: рядом вступает сразу, далеко — идёт маршрутом MapData.path
+function Match.reinforceFieldBattle(p, battleId, marchId)
+	local fb = FieldBattles.list[battleId]
+	if not fb or fb.done then
+		return "Сражение уже завершено"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not m then
+		return "Армия не найдена"
+	end
+	if m.fieldBattleId or m.battle or m.st == "back" then
+		return "Армия занята или возвращается"
+	end
+	local ok, res = FieldBattles.reinforce(battleId, m, Social.allyOf(p.uid), Social.allied)
+	if ok then
+		return nil, "Подкрепление вступило в бой"
+	end
+	if res == "too_far" then
+		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z)
+		if not path then
+			return "Нет маршрута к месту боя"
+		end
+		m.reinforceBattleId = battleId
+		m.interceptId = nil
+		m.siegeFlagId = nil
+		m.altarId = nil
+		m.st = "out"
+		m.path = path
+		m.pi = 2
+		return nil, "Подкрепление движется к полю боя"
+	end
+	return res
+end
+
+-- Временная осада вражеского флага: армия подходит, встаёт рядом и бьёт по таймеру Config.FlagAttackCooldown
+function Match.siegeFlag(p, marchId, flagId)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс для атаки на флаг"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not m or m.fieldBattleId or m.battle or m.st == "back" then
+		return "Свободная армия не найдена"
+	end
+	local fl = AllianceTerritory.flags[flagId]
+	if not fl or fl.destroyed then
+		return "Флаг не найден"
+	end
+	if fl.ally == aid then
+		return "Нельзя атаковать флаг своего альянса"
+	end
+	if not Social.warring(aid, fl.ally) then
+		return "Между альянсами нет войны"
+	end
+	-- Проверяем наличие живых войск по правильному списку Config.TroopOrder
+	local total = 0
+	if m.troops then
+		for _, k in ipairs(Config.TroopOrder) do
+			total = total + (m.troops[k] or 0)
+		end
+	end
+	if total <= 0 then
+		return "Армия пуста"
+	end
+	local cd = Config.FlagAttackCooldown or 3.0
+	local reach = Config.FlagAttackRange or 42
+	if dist(m.x, m.z, fl.x, fl.z) <= reach then
+		if m.siegeFlagId == flagId and S.t - (m.flagHitAt or -cd) < cd then
+			return "Орудия перезаряжаются, следующая атака через несколько секунд"
+		end
+		m.siegeFlagId = flagId
+		m.interceptId = nil
+		m.reinforceBattleId = nil
+		m.altarId = nil
+		m.st = "wait"
+		m.flagHitAt = S.t
+		local siege = m.troops.siege or 0
+		local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+		local okD, status = AllianceTerritory.damageFlag(flagId, dmg, aid, true)
+		if not okD then return status end
+		if status == "destroyed" then
+			m.siegeFlagId = nil
+			retreat(m)
+			return nil, "Вражеский флаг разрушен!"
+		end
+		return nil, status == "burning" and "Вражеский флаг горит! Осада продолжается" or "Осада флага начата!"
+	end
+	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z)
+	if not path then
+		return "Нет маршрута к вражескому флагу"
+	end
+	m.siegeFlagId = flagId
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.altarId = nil
+	m.st = "out"
+	m.path = path
+	m.pi = 2
+	return nil, "Армия движется на осаду флага"
 end
 
 function Match.drainFx()

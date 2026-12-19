@@ -273,9 +273,41 @@ AT.tick(60)
 local after = AT.getTreasury(1)[an.t]
 check("2. Особая точка на активной территории пополняет казну", after > before, string.format("%d -> %d", before, after))
 
--- 4. Алтари: охрана, отсутствие альянса, спор, захват, суточный ключ и бонусы
+-- Повторный init на той же карте НЕ обнуляет локальную казну и штаб
+local trBeforeInit = AT.getTreasury(1)[an.t]
+AT.init(map, rng, plots, Altars)
+check("2. Повторный AllianceTerritory.init не теряет казну и штаб", AT.getTreasury(1)[an.t] == trBeforeInit and AT.hqs[1] ~= nil)
+
+-- Детерминированное определение владельца точки при перекрытии зон влияния
+local oldOwner = AT.ownerAt(hq.x, hq.z, 0)
+AT.hqs[2] = { id = 999, ally = 2, x = hq.x + 12, z = hq.z, hp = 3200, maxHp = 3200, buildLeft = 0, built = true, active = true, burning = false, color = 2 }
+check("2. При перекрытии зон ownerAt выбирает ближайший активный штаб", oldOwner == 1 and AT.ownerAt(hq.x + 1, hq.z, 0) == 1 and AT.ownerAt(hq.x + 11, hq.z, 0) == 2)
+AT.hqs[2] = nil
+
+-- Проверка валидации размещения (нельзя ставить рядом с городом, включая старые багованные смещения +28 и +48/+18)
+local badCity1 = AT.validateSpot(plots[1].x + 28, plots[1].z, false)
+local badCity2 = AT.validateSpot(plots[1].x + 48, plots[1].z + 18, true)
+check("2. validateSpot отклоняет запрещённые смещения +28 и +48/+18 у города", badCity1 ~= nil and badCity2 ~= nil)
+
+-- Защита от повторного уничтожения флага
+AT.flags[8888] = { id = 8888, ally = 9, x = hq.x, z = hq.z, hp = 100, maxHp = 1200, built = true, active = true, burning = true }
+local okD1, stD1 = AT.damageFlag(8888, 500, 1, true)
+local okD2 = AT.damageFlag(8888, 500, 1, true)
+check("2. Защита от двойного уничтожения флага", okD1 and stD1 == "destroyed" and okD2 == false)
+
+-- Проверка урона флага с Config.TroopOrder: осадные орудия дают ощутимое преимущество
+local trInf = { inf = 100, arc = 0, cav = 0, siege = 0 }
+local trSiege = { inf = 50, arc = 0, cav = 0, siege = 50 }
+local function calcFlagDmg(tr)
+	local tot = 0
+	for _, k in ipairs(Config.TroopOrder) do tot = tot + (tr[k] or 0) end
+	return math.max(5, tot * (Config.FlagSiegeDmgPerTroop or 0.35) + (tr.siege or 0) * (Config.FlagSiegeBonus or 2.4))
+end
+check("2. Config.TroopOrder считает ненулевой урон и осадные орудия сильнее", calcFlagDmg(trInf) > 0 and calcFlagDmg(trSiege) > calcFlagDmg(trInf) * 2)
+
+-- 4. Алтари: реальный бой с охраной (без al.guard=0!), decay при пустоте, союзники, мин. участников, спор, бонусы
 local al = Altars.list[1]
-local mockTerritory = { covers = function(aid) return aid == 10 or aid == 20 end }
+local mockTerritory = { covers = function(aid) return aid == 10 or aid == 11 or aid == 20 end }
 local paidLog = {}
 local mockSocial = {
 	payMembers = function(aid, reward, key)
@@ -283,35 +315,70 @@ local mockSocial = {
 		return true, "ok"
 	end,
 }
+local function areAllied(a, b)
+	return (a == 10 and b == 11) or (a == 11 and b == 10)
+end
+
+check("3. Охрана алтаря имеет реальный состав войск (1400)", al.troops ~= nil and Battle.count(al.troops) == 1400 and al.state == "guard")
+-- Нельзя захватить, пока охрана жива
+Altars.tick(200, mockTerritory, { [al.id] = { [10] = 2000 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true, [2] = true } } }, areAllied)
+check("3. Нельзя захватить алтарь, пока жива охрана", al.ownerAlly == 0 and al.progress == 0 and al.state == "guard")
+
+-- Реальный бой двух армий альянса 10 против охраны алтаря через Battle.step!
+local atk1 = { troops = { inf = 1500, arc = 500, cav = 400, siege = 0 }, mulAtk = 1.4, mulTaken = 1, wallMul = 1 }
+local atk2 = { troops = { inf = 1500, arc = 500, cav = 400, siege = 0 }, mulAtk = 1.4, mulTaken = 1, wallMul = 1 }
+local guardBefore = Battle.count(al.troops)
+for _ = 1, 60 do
+	if Battle.count(al.troops) <= 0.5 then break end
+	Battle.step({ atk1, atk2 }, { { troops = al.troops, mulAtk = al.mulAtk, mulTaken = 1, wallMul = 1 } }, 2, { wall = 0, tower = 0 })
+	Altars.syncGuard(al)
+end
+check("3. Совместный бой через Battle.step снижает и уничтожает охрану", guardBefore == 1400 and al.guard == 0)
 
 -- Одиночка (ally 0) не захватывает
-al.guard = 0
-Altars.tick(200, mockTerritory, { [al.id] = { [0] = 500 } }, mockSocial, 1700000000)
-check("3. Одиночка без альянса не может захватить алтарь", al.ownerAlly == 0)
+Altars.tick(200, mockTerritory, { [al.id] = { [0] = 500 } }, mockSocial, 1700000000, { [al.id] = { [0] = { [9] = true } } }, areAllied)
+check("3. Одиночка без альянса не может захватить алтарь", al.ownerAlly == 0 and al.state == "free")
 
--- Спор: два альянса одновременно — прогресс не растёт
-Altars.tick(100, mockTerritory, { [al.id] = { [10] = 500, [20] = 500 } }, mockSocial, 1700000000)
-check("3. Присутствие врага ставит алтарь в спор (прогресс == 0)", al.contested == true and al.progress == 0)
+-- Один игрок альянса (даже с большой армией!) не подменяет коллективный захват (minMembers = 2)
+Altars.tick(200, mockTerritory, { [al.id] = { [10] = 5000 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true } } }, areAllied)
+check("3. Один участник альянса не может захватить в одиночку (minMembers=2)", al.ownerAlly == 0 and al.progress == 0)
 
--- Захват альянсом 10 после 180с
-local evs = Altars.tick(180, mockTerritory, { [al.id] = { [10] = 500 } }, mockSocial, 1700000000)
-check("3. Захват алтаря после 180с + выдача награды", al.ownerAlly == 10 and #evs == 1 and #paidLog == 1)
+-- 2 разных участника начинают захват
+Altars.tick(60, mockTerritory, { [al.id] = { [10] = 600 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true, [2] = true } } }, areAllied)
+check("3. Двое участников двигают захват (state=capturing, progress=60)", al.state == "capturing" and al.progress == 60)
+
+-- Дипломатический союзник (11) НЕ блокирует альянс 10!
+Altars.tick(20, mockTerritory, { [al.id] = { [10] = 600, [11] = 300 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true, [2] = true }, [11] = { [3] = true } } }, areAllied)
+check("3. Союзник не блокирует захват и не вызывает спор", al.contested == false and al.progress == 80)
+
+-- Присутствие врага (20) ставит алтарь в спор и замораживает прогресс
+Altars.tick(40, mockTerritory, { [al.id] = { [10] = 600, [20] = 500 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true, [2] = true }, [20] = { [4] = true } } }, areAllied)
+check("3. Присутствие врага ставит алтарь в спор (прогресс не растёт)", al.contested == true and al.state == "contested" and al.progress == 80)
+
+-- Отсутствие ВСЕХ войск (present == nil) сбрасывает/уменьшает прогресс (непрерывный контроль!)
+Altars.tick(40, mockTerritory, nil, mockSocial, 1700000000, nil, areAllied)
+check("3. При отсутствии войск прогресс захвата убывает", al.progress == 60 and al.contested == false)
+
+-- Завершение захвата альянсом 10 (оставшиеся 120с)
+local evs = Altars.tick(120, mockTerritory, { [al.id] = { [10] = 600 } }, mockSocial, 1700000000, { [al.id] = { [10] = { [1] = true, [2] = true } } }, areAllied)
+check("3. Захват алтаря после 180с + выдача награды со всеми 5 полями", al.ownerAlly == 10 and #evs == 1 and #paidLog == 1 and paidLog[1].reward.food > 0 and paidLog[1].reward.wood > 0 and paidLog[1].reward.stone > 0 and paidLog[1].reward.gold > 0 and paidLog[1].reward.score > 0)
 check("3. Бонус алтаря применяется владельцу", Altars.bonusFor(10).gather == 0.15 and Altars.bonusFor(20).gather == 0)
 
 -- Повторный захват тем же альянсом в те же сутки НЕ дублирует полную награду
 al.ownerAlly = 20
 al.progress = 0
-Altars.tick(180, mockTerritory, { [al.id] = { [10] = 500 } }, mockSocial, 1700000100)
+Altars.tick(180, mockTerritory, { [al.id] = { [10] = 600 } }, mockSocial, 1700000100, { [al.id] = { [10] = { [1] = true, [2] = true } } }, areAllied)
 check("3. Суточный лимит не даёт повторную полную награду в тот же день", #paidLog == 1)
 check("3. Потеря алтаря снимает бонус у предыдущего владельца", Altars.bonusFor(20).gather == 0)
 
--- 5. Открытые полевые сражения (O(N) spatial hash, Battle.step, подкрепление, отступление)
+-- 5. Открытые полевые сражения (O(N) spatial hash, дистанция подкрепления, боевые множители, XP, тайм-аут)
 local function mkMarch(id, uid, x, z, inf)
 	return { id = id, uid = uid, x = x, z = z, st = "out", online = true, troops = { inf = inf, arc = 0, cav = 0, siege = 0 } }
 end
 local m1 = mkMarch(1, 101, 220, 220, 200)
 local m2 = mkMarch(2, 102, 232, 224, 150)
-local m3 = mkMarch(3, 103, 225, 225, 100) -- союзник m1 (ally 10)
+local m3 = mkMarch(3, 103, 225, 225, 100) -- союзник рядом (dist < 28)
+local mFar = mkMarch(5, 105, 600, 600, 100) -- союзник далеко (dist > 28)
 local m4 = mkMarch(4, 104, 225, 225, 100) -- третья сторона (ally 99)
 
 local pairsHit = FB.detectPairs({ m1, m2 }, plots, function() return true end, 0)
@@ -322,19 +389,39 @@ check("4. Полевой бой запущен (оба марша в бою)", f
 local okDup = FB.start(m1, m3, 10, 10)
 check("4. Нельзя втянуть марш в два боя одновременно", okDup == nil)
 
+local okFar, resFar = FB.reinforce(fb.id, mFar, 10)
+check("4. Нельзя мгновенно подкрепить бой с другого конца карты (too_far)", okFar == false and resFar == "too_far")
+
 local okReinf = FB.reinforce(fb.id, m3, 10)
-check("4. Союзник успешно присоединился подкреплением", okReinf == true and #fb.sideA == 2)
+check("4. Союзник рядом успешно присоединился подкреплением", okReinf == true and #fb.sideA == 2)
 local okThird = FB.reinforce(fb.id, m4, 99)
 check("4. Третья сторона не может присоединиться к чужому бою", okThird == false)
 
--- Шаг боя через реальный Battle.step
+-- Шаг боя с боевыми множителями и начислением убийств/опыта через opts.onKills
 local hpBefore = Battle.count(m2.troops)
-FB.tick(5)
-check("4. Battle.step наносит реальный урон в полевом бою", Battle.count(m2.troops) < hpBefore)
+local xpCredited = 0
+FB.tick(5, {
+	mulFor = function(_, m) return (m.uid == 101) and 1.5 or 1.0, 1.0 end,
+	onKills = function(side, killsTotal)
+		if #side > 0 then xpCredited = xpCredited + killsTotal end
+	end,
+})
+check("4. Battle.step с множителями наносит урон и вызывает onKills (XP)", Battle.count(m2.troops) < hpBefore and xpCredited > 0)
 
 -- Отступление с иммунитетом
 FB.retreat(m3, 10)
 check("4. Отступление даёт иммунитет 12с и освобождает марш", m3.fieldBattleId == nil and m3.st == "back" and m3.retreatImmuneUntil == 22)
+
+-- Тайм-аут при затяжном равном бое (исключает бесконечное состояние fight)
+local t1 = mkMarch(31, 401, 700, 700, 50000)
+local t2 = mkMarch(32, 402, 705, 700, 50000)
+local tfb = FB.start(t1, t2, 70, 80)
+local finOut = nil
+FB.tick(Config.FieldMaxDuration or 120, {
+	maxDuration = Config.FieldMaxDuration or 120,
+	onOutcome = function(_, winner, reason) finOut = { winner = winner, reason = reason } end,
+})
+check("4. Затяжной бой завершается по тайм-ауту и освобождает оба марша", finOut ~= nil and finOut.reason == "timeout" and FB.list[tfb.id] == nil and t1.fieldBattleId == nil and t2.fieldBattleId == nil and t1.fieldNeedHome == true and t2.fieldNeedHome == true)
 
 -- Гибель армии в полевом бою: нет зомби-марша в st=="fight" без battleId
 local w1 = mkMarch(11, 201, 400, 400, 2000)

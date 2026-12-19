@@ -109,7 +109,7 @@ handlers.march = function(p, _, cmdId, req, kind, tid)
 	if not isStr(cmdId) or type(req) ~= "table" or not isStr(kind) then
 		return "Неверный приказ похода"
 	end
-	local id = finiteInt(tid)
+	local id = (kind == "altar") and (isStr(tid) and tid or nil) or finiteInt(tid)
 	local err = Match.dispatch(p, cmdId, req, kind, id)
 	if err then
 		return err
@@ -488,21 +488,11 @@ handlers.reinforce_battle = function(p, _, battleId, marchId)
 	if not bid or not mid then
 		return "Неверные данные подкрепления"
 	end
-	local found = nil
-	for _, m in ipairs(Match.S.marches) do
-		if m.id == mid and m.uid == p.uid then
-			found = m
-			break
-		end
+	local err, msg = Match.reinforceFieldBattle(p, bid, mid)
+	if err then
+		return err
 	end
-	if not found then
-		return "Армия не найдена"
-	end
-	local ok, res = Match.FieldBattles.reinforce(bid, found, Social.allyOf(p.uid))
-	if not ok then
-		return res
-	end
-	return nil, "Подкрепление вступило в бой"
+	return nil, msg or "Подкрепление направлено к бою"
 end
 
 handlers.retreat_march = function(p, _, marchId)
@@ -524,33 +514,11 @@ handlers.attack_march = function(p, _, myMarchId, targetMarchId)
 	if not mid or not tid or mid == tid then
 		return "Неверные армии"
 	end
-	local m1, m2 = nil, nil
-	for _, m in ipairs(Match.S.marches) do
-		if m.id == mid and m.uid == p.uid then m1 = m end
-		if m.id == tid then m2 = m end
-	end
-	if not m1 or not m2 then
-		return "Цель не найдена или уже вернулась"
-	end
-	if m1.fieldBattleId or m2.fieldBattleId then
-		return "Одна из армий уже в бою"
-	end
-	if m1.uid == m2.uid or (Social.allyOf(m1.uid) ~= 0 and Social.allyOf(m1.uid) == Social.allyOf(m2.uid)) then
-		return "Нельзя атаковать союзников"
-	end
-	if not Match.canAttack(m1.uid, m2.uid, false) then
-		return "Нужно состояние войны для атаки"
-	end
-	local dx, dz = m1.x - m2.x, m1.z - m2.z
-	local maxRange = (Config.FieldAttackOrderRange or ((Config.FieldDetectRadius or 20) * 3))
-	if dx * dx + dz * dz > maxRange * maxRange then
-		return "Вражеская армия слишком далеко для перехвата"
-	end
-	local fb, err = Match.FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
-	if not fb then
+	local err, msg = Match.interceptMarch(p, mid, tid)
+	if err then
 		return err
 	end
-	return nil, "Полевой бой начат!"
+	return nil, msg or "Армия направлена на перехват!"
 end
 
 handlers.attack_flag = function(p, _, marchId, flagId)
@@ -558,51 +526,12 @@ handlers.attack_flag = function(p, _, marchId, flagId)
 	if not mid or not fid then
 		return "Неверные данные атаки на флаг"
 	end
-	local aid = Social.allyOf(p.uid)
-	if aid == 0 then
-		return "Нужен альянс для атаки на флаг"
+	-- Серверная проверка прав, войны, маршрута, частоты ударов и подсчёт урона через Config.TroopOrder
+	local err, msg = Match.siegeFlag(p, mid, fid)
+	if err then
+		return err
 	end
-	local m = nil
-	for _, x in ipairs(Match.S.marches) do
-		if x.id == mid and x.uid == p.uid then
-			m = x
-			break
-		end
-	end
-	if not m or m.fieldBattleId or m.battle or m.st == "back" then
-		return "Свободная армия не найдена"
-	end
-	local fl = Match.AllianceTerritory.flags[fid]
-	if not fl then
-		return "Флаг не найден"
-	end
-	if fl.ally == aid then
-		return "Нельзя атаковать флаг своего альянса"
-	end
-	local isWarring = Social.warring and Social.warring(aid, fl.ally) or false
-	if not isWarring then
-		return "Между альянсами нет войны"
-	end
-	local dx, dz = m.x - fl.x, m.z - fl.z
-	local reach = Config.FlagAttackRange or 42
-	if dx * dx + dz * dz > reach * reach then
-		return "Армия слишком далеко от флага"
-	end
-	-- Урон считается строго на сервере (с учётом осадных орудий), никаких значений урона от клиента
-	local siege = m.troops and (m.troops.siege or 0) or 0
-	local total = 0
-	if m.troops then
-		for _, k in ipairs(Config.Troops) do total = total + (m.troops[k] or 0) end
-	end
-	if total <= 0 then
-		return "Армия пуста"
-	end
-	local dmg = math.max(5, total * 0.4 + siege * 2.5)
-	local ok, status = Match.AllianceTerritory.damageFlag(fid, dmg, aid, isWarring)
-	if not ok then
-		return status
-	end
-	return nil, (status == "destroyed" and "Вражеский флаг разрушен!") or (status == "burning" and "Вражеский флаг горит!") or "Вражеский флаг атакован"
+	return nil, msg or "Осада флага начата!"
 end
 
 function Commands.init(remotes)
