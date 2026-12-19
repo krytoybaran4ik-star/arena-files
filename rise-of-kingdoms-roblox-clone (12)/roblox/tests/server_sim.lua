@@ -2824,6 +2824,182 @@ local function scenarioPayoutJournalAndLock632()
 			and M.Session.pendingLockRelease[50] == nil and cloudDoc("p_50").lock == nil)
 end
 
+-- Blockdoms 6.3.3: расформирование альянса при незавершённых выплатах + защита drainCredits от конкурентных изменений
+local function scenarioEdgeCases633()
+	header("6.3.3 Расформирование альянса с выплатами и конкурентные изменения во время drainCredits")
+
+	-- ЧАСТЬ A: Запрет расформирования при незавершённой выплате + выплата по snapshot даже после удаления a_<aid>
+	M.boot(6331, { jobId = "srv-633-a" })
+	local S = M.Social
+	M.join(1)
+	M.join(2)
+	assert(S.create(1, "Феникс") == nil)
+	assert(S.create(2, "Дракон") == nil)
+	local aidA = S.info(1).id
+	local aidB = S.info(2).id
+	local p1 = M.Session.get(1)
+	local p2 = M.Session.get(2)
+	local s1, g1 = p1.score, p1.res.gold
+	local s2, g2 = p2.score, p2.res.gold
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+
+	-- Объявляем и завершаем войну при сбое записи в a_<aidA> и a_<aidB> (выплата сохранена в war_payouts_index)
+	assert(S.diplomacy(1, aidB, "war") == nil)
+	local relKey = aidA < aidB and (aidA .. "_" .. aidB) or (aidB .. "_" .. aidA)
+	local warId = cloudDoc("r_" .. relKey).id
+	assert(S.addPoints(aidA, aidB, 10) == true)
+	M.S.t = M.S.t + M.Config.AllyWarDur + 5
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["a_" .. aidB] = 20
+	assert(S.finishWar(relKey, warId) == true)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["a_" .. aidB] = 0
+	check("до расформирования намерение выплаты сохранено в war_payouts_index",
+		(cloudDoc("war_payouts_index") or {})["wp:" .. warId] ~= nil)
+
+	-- 1. Последний участник пытается распустить альянс при незавершённой выплате — сначала восстанавливается или запрещается
+	-- Чтобы проверить именно блокировку при недоступном DataStore, временно заблокируем запись в a_<aidA>
+	M.world().failKeyWrites["a_" .. aidA] = 20
+	M.world().failKeyWrites["pc_1"] = 20
+	local leaveErr = S.leave(1)
+	M.world().failKeyWrites["a_" .. aidA] = 0
+	M.world().failKeyWrites["pc_1"] = 0
+	check("последний участник не может распустить альянс при незавершённой выплате",
+		type(leaveErr) == "string" and leaveErr:find("выплат", 1, true) ~= nil and cloudDoc("a_" .. aidA) ~= nil)
+
+	-- 2. Имитация сценария: документ альянса a_<aidA> УЖЕ удалён (расформирован) до восстановления, сервер перезапущен!
+	-- Записываем свежее намерение с двумя участниками в war_payouts_index, удаляем a_<aidA> и перезапускаем сервер
+	local s1Pre, g1Pre = p1.score, p1.res.gold
+	local s2Pre, g2Pre = p2.score, p2.res.gold
+	local ghostWarId = S.newWarId()
+	local ghostIntent = {
+		id = "wp:" .. ghostWarId,
+		warId = ghostWarId,
+		key = nil,
+		aid = aidA,
+		bid = aidB,
+		winner = aidA,
+		loser = aidB,
+		reason = "time",
+		createdAt = 1700000000,
+		entries = {
+			{
+				payoutId = "wp:" .. ghostWarId .. ":" .. aidA,
+				aid = aidA,
+				role = "winner",
+				credit = { score = 300, gold = 400 },
+				members = { 1, 2 }, -- сохранённый снимок участников
+			},
+		},
+	}
+	local curJournal = cloudDoc("war_payouts_index") or {}
+	curJournal[ghostIntent.id] = ghostIntent
+	M.world().ds["war_payouts_index"] = { value = curJournal }
+	-- Удаляем документ альянса (имитация расформирования до восстановления)
+	M.world().ds["a_" .. aidA] = nil
+
+	-- Жёсткий перезапуск сервера
+	assert(M.Session.save(1, true) == true)
+	assert(M.Session.save(2, true) == true)
+	M.boot(6332, { keep = true, jobId = "srv-633-b" })
+	M.Social.recoverPayoutJournal()
+	M.join(1)
+	M.join(2)
+	M.Social.drainCredits(1)
+	M.Social.drainCredits(2)
+	local p1R = M.Session.get(1)
+	local p2R = M.Session.get(2)
+	check("после удаления альянса и рестарта все участники из snapshot получили награду ровно один раз",
+		p1R.score >= s1Pre + 300 and p1R.res.gold >= g1Pre + 400
+			and p2R.score >= s2Pre + 300 and p2R.res.gold >= g2Pre + 400,
+		string.format("p1 +%d/+%d p2 +%d/+%d", p1R.score - s1Pre, p1R.res.gold - g1Pre, p2R.score - s2Pre, p2R.res.gold - g2Pre))
+	local s1After, g1After = p1R.score, p1R.res.gold
+	local s2After, g2After = p2R.score, p2R.res.gold
+	-- Повторное восстановление не дублирует награду
+	M.Social.recoverPayoutJournal()
+	M.Social.drainCredits(1)
+	M.Social.drainCredits(2)
+	check("повторное восстановление выплаты удалённого альянса не создаёт дубликатов",
+		p1R.score == s1After and p1R.res.gold == g1After and p2R.score == s2After and p2R.res.gold == g2After)
+	check("намерение удалённого альянса очищено из журнала только после выдачи всем участникам",
+		(cloudDoc("war_payouts_index") or {})[ghostIntent.id] == nil)
+
+	-- 3. not_found БЕЗ снимка участников НЕ считается успешным завершением и не удаляет намерение
+	local orphanId = "wp:orphan-" .. M.Social.newWarId()
+	local orphanIntent = {
+		id = orphanId,
+		warId = orphanId,
+		entries = {
+			{ payoutId = orphanId .. ":9999", aid = 9999, role = "winner", credit = { score = 50, gold = 50 }, members = nil },
+		},
+	}
+	local j2 = cloudDoc("war_payouts_index") or {}
+	j2[orphanId] = orphanIntent
+	M.world().ds["war_payouts_index"] = { value = j2 }
+	local okOrphan = M.Social.processPayoutIntent(orphanIntent)
+	check("not_found без снимка участников не считается успехом и сохраняет запись в журнале",
+		okOrphan == false and (cloudDoc("war_payouts_index") or {})[orphanId] ~= nil)
+
+	-- ЧАСТЬ B: Защита drainCredits от конкурентных изменений профиля во время Session.save()
+	M.boot(6333, { jobId = "srv-633-c" })
+	M.join(60)
+	local p60 = M.Session.get(60)
+	p60.score = 100
+	p60.best = 100
+	p60.res.gold = 500
+	p60.res.food = 200
+	assert(M.Session.save(60, false) == true)
+
+	-- 1. Ставим награду (+200 score, +300 gold) в постоянную очередь pc_60
+	local okQ, rid = M.Social.queueCredit(60, { score = 200, gold = 300 })
+	assert(okQ and rid)
+
+	-- 2–3. Во время сохранения Session.save() имитируем конкурентные игровые начисления (Match.tick) + сбой DataStore
+	local origSave = M.Session.save
+	M.Session.save = function(uid, release)
+		if uid == 60 then
+			-- Игровой мир начисляет +50 score, +120 gold, +40 food параллельно с DataStore-запросом!
+			p60.score = p60.score + 50
+			p60.best = math.max(p60.best, p60.score)
+			p60.res.gold = p60.res.gold + 120
+			p60.res.food = p60.res.food + 40
+			return false, "error"
+		end
+		return origSave(uid, release)
+	end
+	local cntFail, okFail = M.Social.drainCredits(60)
+	M.Session.save = origSave
+
+	-- 4–5. Награда откатилась, но ВСЕ независимые игровые начисления сохранились!
+	check("при сбое save награда откатывается и не помечается в claimedRewards",
+		cntFail == 0 and okFail == false and not (p60.claimedRewards and p60.claimedRewards[rid])
+			and #(cloudDoc("pc_60") or {}) == 1)
+	check("при откате награды независимые игровые начисления (score, gold, food, best) сохранены",
+		p60.score == 150 and p60.best == 150 and p60.res.gold == 620 and p60.res.food == 240,
+		string.format("score=%d best=%d gold=%d food=%d", p60.score, p60.best, p60.res.gold, p60.res.food))
+
+	-- Дополнительно: если сторонний код отдельно поднял p.best = 999, откат не сбрасывает его
+	local origSave2 = M.Session.save
+	M.Session.save = function(uid, release)
+		if uid == 60 then
+			p60.best = 999
+			return false, "error"
+		end
+		return origSave2(uid, release)
+	end
+	M.Social.drainCredits(60)
+	M.Session.save = origSave2
+	check("независимо повышенный рекорд best=999 не сбрасывается при откате награды",
+		p60.best == 999 and p60.score == 150 and p60.res.gold == 620)
+
+	-- Повторный успешный drainCredits начисляет награду поверх сохранённых игровых начислений ровно один раз
+	local cntOk, okOk = M.Social.drainCredits(60)
+	check("после восстановления награда начисляется поверх игрового прогресса ровно один раз",
+		cntOk == 1 and okOk == true and p60.score == 350 and p60.res.gold == 920 and p60.res.food == 240
+			and #(cloudDoc("pc_60") or {}) == 0)
+end
+
 local function run()
 	print("Серверные тесты Blockdoms (эмуляция Roblox, реальные модули сервера)")
 	local realCheck = check
@@ -2869,6 +3045,7 @@ local function run()
 	scenarioRewardReliability()
 	scenarioJoinProtection()
 	scenarioPayoutJournalAndLock632()
+	scenarioEdgeCases633()
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)

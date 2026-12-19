@@ -6178,6 +6178,62 @@ function Social.join(uid, id)
 	return nil
 end
 
+-- Проверяет, есть ли незавершённые выплаты для альянса aid (в памяти и в постоянном журнале war_payouts_index).
+-- Возвращает (hasPending, checkOk). При сбое чтения DataStore возвращает (true, false) — безопасный отказ от удаления.
+local function intentMentionsAlliance(intent, aid)
+	if type(intent) ~= "table" then
+		return false
+	end
+	if intent.aid == aid or intent.winner == aid or intent.loser == aid then
+		return true
+	end
+	if type(intent.entries) == "table" then
+		for _, entry in ipairs(intent.entries) do
+			if type(entry) == "table" and entry.aid == aid then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function allianceHasPendingPayout(aid)
+	for _, job in ipairs(Social.pendingPayouts) do
+		if job.aid == aid then
+			return true, true
+		end
+	end
+	for _, intent in pairs(Social.pendingPayoutJournal) do
+		if intentMentionsAlliance(intent, aid) then
+			return true, true
+		end
+	end
+	if not Social.enabled then
+		for _, intent in pairs(Social.localPayoutJournal) do
+			if intentMentionsAlliance(intent, aid) then
+				return true, true
+			end
+		end
+		local a = Social.alliances[aid]
+		if a and a.warPayouts and next(a.warPayouts) ~= nil then
+			return true, true
+		end
+		return false, true
+	end
+	local ok, map = dsCall("GetAsync", Social.PAYOUT_INDEX_KEY)
+	if not ok then
+		return true, false
+	end
+	if type(map) == "table" then
+		for _, intent in pairs(map) do
+			if intentMentionsAlliance(intent, aid) then
+				return true, true
+			end
+		end
+	end
+	return false, true
+end
+
 function Social.leave(uid)
 	ensureLoaded(uid)
 	local id = Social.byUid[uid]
@@ -6186,6 +6242,19 @@ function Social.leave(uid)
 	end
 	local a = Social.alliances[id]
 	local tag = a and a.tag or "?"
+	-- Если уходит последний участник, сначала проверяем и не допускаем расформирования при незавершённых выплатах
+	local isLikelyLast = a and #a.members <= 1
+	if isLikelyLast then
+		local hasPend = allianceHasPendingPayout(id)
+		if hasPend then
+			Social.resumePayouts(id)
+			Social.recoverPayoutJournal()
+			local stillPend, okCheck = allianceHasPendingPayout(id)
+			if stillPend or not okCheck then
+				return "Нельзя распустить альянс: есть незавершённые выплаты за войны. Попробуйте позже."
+			end
+		end
+	end
 	local removed = false
 	local err = mutate(id, function(doc)
 		local rest = {}
@@ -6198,6 +6267,9 @@ function Social.leave(uid)
 		end
 		if not removed then
 			return "Вы не в альянсе"
+		end
+		if #rest == 0 and doc.warPayouts and next(doc.warPayouts) ~= nil then
+			return "Нельзя распустить альянс: есть незавершённые выплаты за войны. Попробуйте позже."
 		end
 		doc.members = rest
 		doc.memberInfo[tostring(uid)] = nil
@@ -6218,12 +6290,18 @@ function Social.leave(uid)
 	Social.byUid[uid] = nil
 	local after = Social.alliances[id]
 	if not after then
-		if Social.enabled then
-			dsCall("RemoveAsync", "a_" .. id)
+		-- Дополнительная защита перед удалением документа альянса: при сбое проверки или наличии выплат не удаляем!
+		local stillPend, okCheck = allianceHasPendingPayout(id)
+		if not stillPend and okCheck then
+			if Social.enabled then
+				dsCall("RemoveAsync", "a_" .. id)
+			end
+			removeRank(id)
+			Session.announce("Альянс [" .. tag .. "] распущен", "info")
+			Social.publish("ally_sync", { id = id, gone = true, uid = uid })
+		else
+			warn("[Blockdoms] документ альянса " .. tostring(id) .. " сохранён до завершения выплат за войны")
 		end
-		removeRank(id)
-		Session.announce("Альянс [" .. tag .. "] распущен", "info")
-		Social.publish("ally_sync", { id = id, gone = true, uid = uid })
 	else
 		syncRank(after)
 		Social.publish("ally_sync", { id = id, uid = uid })
@@ -7521,6 +7599,41 @@ local function buildSinglePayoutIntent(aid, credit, wKey, membersSnap)
 	}
 end
 
+-- Резервная выплата по сохранённому снимку участников (если документ альянса уже расформирован/удалён).
+-- Использует те же детерминированные rewardId, что гарантирует отсутствие дублей и потерь.
+local function paySnapshotMembers(aid, wKey, credit, members)
+	if type(members) ~= "table" or #members == 0 then
+		return false, "not_found"
+	end
+	local allOk = true
+	local createdAt = now()
+	for _, uid in ipairs(members) do
+		local uKey = tostring(uid)
+		local rewardId = "war:" .. wKey .. ":" .. tostring(aid) .. ":" .. uKey
+		local payload = {
+			id = rewardId,
+			warId = wKey,
+			aid = aid,
+			score = credit.score,
+			gold = credit.gold,
+			createdAt = createdAt,
+		}
+		local okQ = Social.queueCredit(uid, payload, wKey)
+		if okQ then
+			local rt = Session.rtOf(uid)
+			if Session.get(uid) and rt and not rt.noSave then
+				Social.drainCredits(uid)
+			end
+		else
+			allOk = false
+		end
+	end
+	if allOk then
+		return true, "paid_snapshot"
+	end
+	return false, "error"
+end
+
 -- Двухфазная выдача наград участникам альянса:
 --   1) Сохраняем план выплаты (doc.warPayouts[wKey]) в DataStore альянса (НЕ ставя rewardedWars[wKey]!).
 --      Если даже ПЕРВАЯ запись в a_<aid> не удалась, намерение выплаты сохраняется в постоянном журнале war_payouts_index
@@ -7577,6 +7690,15 @@ function Social.payMembers(aid, credit, warId, opts)
 		end
 		if err then
 			if err == "Альянс не найден" then
+				-- Альянс уже удалён: если есть снимок участников, гарантированно выплачиваем им через pc_<uid>!
+				if fallbackMembers then
+					local okSnap, stSnap = paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+					if not okSnap and not fromJournal then
+						local singleIntent = buildSinglePayoutIntent(aid, { score = score, gold = gold }, wKey, fallbackMembers)
+						savePayoutJournal(singleIntent)
+					end
+					return okSnap, stSnap
+				end
 				return false, "not_found"
 			end
 			-- Не полагаемся только на память: сохраняем одиночное намерение выплаты в постоянный журнал war_payouts_index
@@ -7590,6 +7712,9 @@ function Social.payMembers(aid, credit, warId, opts)
 	else
 		local a = Social.getAlliance(aid, false)
 		if not a then
+			if fallbackMembers then
+				return paySnapshotMembers(aid, wKey, { score = score, gold = gold }, fallbackMembers)
+			end
 			return false, "not_found"
 		end
 		a.rewardedWars = a.rewardedWars or {}
@@ -7708,8 +7833,13 @@ function Social.processPayoutIntent(intent)
 				members = entry.members,
 				fromJournal = true,
 			})
-			if not (okPay or status == "already_paid" or status == "not_found") then
+			-- НЕ считаем "not_found" успешным завершением: выплата завершена только при реальной постановке
+			-- (paid / paid_snapshot) либо подтверждённой прошлой выдаче (already_paid)!
+			if not (okPay or status == "already_paid") then
 				allDone = false
+				if status == "not_found" then
+					warn("[Blockdoms] альянс " .. tostring(entry.aid) .. " не найден и нет снимка участников для выплаты " .. tostring(intent.id) .. " — запись сохранена")
+				end
 			end
 		end
 	end
@@ -7829,34 +7959,55 @@ function Social.drainCredits(uid, apply)
 	end
 
 	p.claimedRewards = type(p.claimedRewards) == "table" and p.claimedRewards or {}
-	local prevScore = p.score
-	local prevBest = p.best
-	local prevGold = p.res and p.res.gold or 0
+	local bestBefore = p.best or 0
+	local deltaScore = 0
+	local deltaGold = 0
+	local bestAfter = bestBefore
 	local appliedIds = {}
 	local toRemove = {}
 	local applyFn = apply or function(c)
 		return Session.credit(uid, c)
 	end
 
+	-- Точный дельта-откат: вычитаем ТОЛЬКО изменения, внесённые этим вызовом drainCredits,
+	-- не затрагивая параллельные начисления игрового мира (Match.tick и др.) во время DataStore-запроса.
+	local function rollbackApplied()
+		if deltaScore ~= 0 then
+			p.score = math.max(0, (p.score or 0) - deltaScore)
+		end
+		if deltaGold ~= 0 and p.res then
+			p.res.gold = math.max(0, (p.res.gold or 0) - deltaGold)
+		end
+		local curBest = p.best or 0
+		if curBest == bestAfter or curBest == (p.score or 0) + deltaScore then
+			p.best = math.max(bestBefore, p.score or 0)
+		end
+		for _, rid in ipairs(appliedIds) do
+			p.claimedRewards[rid] = nil
+		end
+	end
+
 	for _, entry in ipairs(entries) do
 		toRemove[entry.id] = true
 		if not p.claimedRewards[entry.id] then
+			local s0 = p.score or 0
+			local g0 = p.res and p.res.gold or 0
 			local okApply, status = pcall(applyFn, entry)
+			local ds = (p.score or 0) - s0
+			local dg = (p.res and p.res.gold or 0) - g0
 			if not okApply or status == false then
-				-- Откатываем все незафиксированные изменения и оставляем очередь нетронутой!
-				p.score = prevScore
-				p.best = prevBest
-				if p.res then
-					p.res.gold = prevGold
-				end
-				for _, rid in ipairs(appliedIds) do
-					p.claimedRewards[rid] = nil
-				end
+				deltaScore = deltaScore + ds
+				deltaGold = deltaGold + dg
+				bestAfter = math.max(bestAfter, p.best or 0)
+				rollbackApplied()
 				Social.draining[uid] = nil
 				warn("[Blockdoms] ошибка начисления награды игроку " .. tostring(uid) .. ": " .. tostring(status))
 				return 0, false
 			end
 			if status ~= "duplicate" then
+				deltaScore = deltaScore + ds
+				deltaGold = deltaGold + dg
+				bestAfter = math.max(bestAfter, p.best or 0)
 				p.claimedRewards[entry.id] = now()
 				table.insert(appliedIds, entry.id)
 			end
@@ -7867,14 +8018,7 @@ function Social.drainCredits(uid, apply)
 	if #appliedIds > 0 and Social.enabled then
 		local okSave, saveStatus = Session.save(uid, false)
 		if not okSave then
-			p.score = prevScore
-			p.best = prevBest
-			if p.res then
-				p.res.gold = prevGold
-			end
-			for _, rid in ipairs(appliedIds) do
-				p.claimedRewards[rid] = nil
-			end
+			rollbackApplied()
 			Social.draining[uid] = nil
 			warn("[Blockdoms] откат наград игроку " .. tostring(uid) .. ": профиль не сохранён (" .. tostring(saveStatus) .. ")")
 			return 0, false
