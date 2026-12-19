@@ -249,6 +249,14 @@ local function makeServices()
 			return { GetNonChatStringForBroadcastAsync = function() return text end }
 		end,
 	}
+	local guidSeq = 0
+	local httpSvc = {
+		GenerateGUID = function(_, wrap)
+			guidSeq = guidSeq + 1
+			local s = string.format("00000000-0000-4000-8000-%012x", guidSeq)
+			return wrap and ("{" .. s .. "}") or s
+		end,
+	}
 	services = {
 		ReplicatedStorage = node("src"),
 		DataStoreService = {
@@ -260,6 +268,7 @@ local function makeServices()
 		MarketplaceService = mps,
 		MessagingService = msgSvc,
 		TextService = textSvc,
+		HttpService = httpSvc,
 	}
 	return services
 end
@@ -2211,6 +2220,182 @@ local function scenarioCrossServerInvites()
 		eFull == "В альянсе нет мест" and #allyMembers(X) == 5 and B2.info(11) == nil, tostring(eFull))
 end
 
+-- 6.3.1: GUID warId, совместимость со старыми числовыми warId, безопасный accept(), восстановление, откат Monetization, дедуп
+local function scenarioWarIdGuid631()
+	header("6.3.1 Уникальные GUID warId (межсерверно) и защита от дублей")
+	M.boot(3601)
+	local B = secondServer({})
+	local nowT = 500000
+	M.Social.now = function() return nowT end
+	B.now = function() return nowT end
+
+	local seen = {}
+	local dup = 0
+	for _ = 1, 500 do
+		local idA = M.Social.newWarId()
+		local idB = B.newWarId()
+		if seen[idA] then dup = dup + 1 end
+		seen[idA] = true
+		if seen[idB] then dup = dup + 1 end
+		seen[idB] = true
+	end
+	check("1000 warId с двух серверов при одном os.time() полностью уникальны", dup == 0, "дублей: " .. dup)
+	local sample = M.Social.newWarId()
+	check("формат warId — строка GUID", type(sample) == "string" and #sample >= 32, tostring(sample))
+
+	-- совместимость: награда по старому числовому warId также идемпотентна
+	M.join(1)
+	assert(M.Social.create(1, "Старый Орден") == nil)
+	local aid = M.Social.info(1).id
+	local beforeGold = M.Session.get(1).res.gold
+	local first = M.Social.payMembers(aid, { gold = 123 }, 1700000101)
+	local second = M.Social.payMembers(aid, { gold = 123 }, 1700000101)
+	check("старый числовой warId защищён от повторной выдачи",
+		first == true and second == false and M.Session.get(1).res.gold == beforeGold + 123)
+end
+
+local function scenarioSafeInvite631()
+	header("6.3.1 Безопасный Social.accept(): сбой DataStore, восстановление pending, конкурентное вступление")
+	M.boot(3602)
+	local clockT = 600000
+	M.Social.now = function() return clockT end
+	for uid = 1, 8 do
+		M.join(uid)
+	end
+	local B = secondServer({ [2] = 100, [3] = 100, [4] = 100, [5] = 100, [6] = 100, [7] = 100, [8] = 100 })
+	B.now = function() return clockT end
+
+	assert(M.Social.create(1, "Цитадель А") == nil)
+	assert(B.create(2, "Цитадель Б") == nil)
+	local X = M.Social.info(1).id
+	local Y = B.info(2).id
+
+	-- 1. Сбой DataStore при обновлении a_<id> НЕ должен удалять приглашение!
+	assert(M.Social.invite(1, 3) == nil)
+	B.loadInvites(3)
+	M.world().failKeyWrites["a_" .. X] = 5
+	local eFail = B.accept(3, X)
+	M.world().failKeyWrites["a_" .. X] = 0
+	local rawAfterFail = cloudDoc("inv_3")
+	check("при сбое DataStore вступление отклонено", eFail ~= nil, tostring(eFail))
+	check("приглашение СОХРАНЕНО после сбоя DataStore",
+		type(rawAfterFail) == "table" and #rawAfterFail == 1 and rawAfterFail[1].id == X and B.info(3) == nil)
+	-- повтор после восстановления DataStore проходит успешно!
+	local eRetry = B.accept(3, X)
+	check("после восстановления DataStore повторный accept() успешен",
+		eRetry == nil and B.info(3) ~= nil and B.info(3).id == X, tostring(eRetry))
+	check("после подтверждённого вступления приглашение удалено",
+		type(cloudDoc("inv_3")) == "table" and #cloudDoc("inv_3") == 0)
+
+	-- 2. Повторное принятие возвращает отказ о текущем альянсе
+	local eDup = B.accept(3, X)
+	check("повторный accept() после вступления отклоняется",
+		eDup == "Сначала выйдите из текущего альянса", tostring(eDup))
+
+	-- 3. Зависшее резервирование (упавший сервер) автоматически сбрасывается по таймауту
+	assert(M.Social.invite(1, 4) == nil)
+	local inv4 = cloudDoc("inv_4")[1]
+	inv4.pending = true
+	inv4.pendingAt = clockT
+	inv4.pendingBy = "dead-server-origin"
+	M.world().ds["inv_4"].value[1] = inv4
+	local eBusy = B.accept(4, X)
+	check("активное чужое резервирование блокирует гонку",
+		eBusy == "Приглашение уже обрабатывается, попробуйте позже", tostring(eBusy))
+	clockT = clockT + (B.PENDING_INVITE_TTL or 60) + 5
+	local eRecovered = B.accept(4, X)
+	check("после таймаута зависшее приглашение восстанавливается и принимается",
+		eRecovered == nil and B.info(4) ~= nil and B.info(4).id == X, tostring(eRecovered))
+
+	-- 4. При заполнении альянса приглашение НЕ теряется и работает после освобождения места
+	assert(M.Social.invite(1, 5) == nil)
+	assert(M.Social.invite(1, 6) == nil)
+	assert(M.Social.invite(1, 7) == nil)
+	assert(B.accept(5, X) == nil)
+	assert(B.accept(6, X) == nil)
+	local eFull = B.accept(7, X)
+	check("полный альянс отклоняет 6-го участника, но сохраняет приглашение",
+		eFull == "В альянсе нет мест" and type(cloudDoc("inv_7")) == "table" and #cloudDoc("inv_7") == 1,
+		tostring(eFull))
+	assert(B.leave(6) == nil)
+	local eAfterSlot = B.accept(7, X)
+	check("после освобождения слота сохранённое приглашение позволяет вступить",
+		eAfterSlot == nil and B.info(7) ~= nil and B.info(7).id == X, tostring(eAfterSlot))
+
+	-- 5. Игрок с двумя приглашениями не может вступить в оба альянса
+	assert(B.leave(5) == nil)
+	assert(M.Social.invite(1, 8) == nil)
+	assert(B.invite(2, 8) == nil)
+	assert(B.accept(8, Y) == nil)
+	local eSecond = B.accept(8, X)
+	check("один игрок не попадает одновременно в два альянса",
+		eSecond == "Сначала выйдите из текущего альянса" and B.info(8).id == Y, tostring(eSecond))
+end
+
+local function scenarioHardening631()
+	header("6.3.1 Откат Monetization, дедуп MessagingService, валидация Commands/City/Session")
+	M.boot(3603)
+	M.join(1)
+	local p = M.Session.get(1)
+	p.home.inf = 100
+	p.score = 500
+	-- 1. Откат покупки не затирает параллельные поля (score/stats)
+	local origScore = p.score
+	local prod = M.Config.Products[1]
+	local prevId = prod.id
+	prod.id = 999001
+	M.Monetization.index()
+	local beforeGold = p.res.gold
+	M.setFailWrites(10)
+	local decision = M.Monetization.process({ PlayerId = 1, ProductId = 999001, PurchaseId = "tx-rb-1" })
+	M.setFailWrites(0)
+	prod.id = prevId
+	M.Monetization.index()
+	check("при сбое DataStore покупка откатывает ресурсы и не сохраняет чек",
+		decision == "NotProcessedYet" and p.res.gold == beforeGold and #p.receipts == 0 and p.score == origScore,
+		tostring(decision))
+
+	-- 2. Дедупликация MessagingService и пустой тег
+	local warns0 = #M.world().warn
+	local annCount = 0
+	local origAnn = M.Session.announce
+	M.Session.announce = function(text, kind)
+		if text == "Конец войны X" then annCount = annCount + 1 end
+		return origAnn(text, kind)
+	end
+	M.Social.onMessage({ origin = "srv-other", kind = "diplo", data = { a = "", b = "", state = "war" } })
+	M.Social.onMessage({ origin = "srv-other", kind = "war_end", data = { key = "1:2", text = "Конец войны X" } })
+	M.Social.onMessage({ origin = "srv-other", kind = "war_end", data = { key = "1:2", text = "Конец войны X" } })
+	M.Session.announce = origAnn
+	check("onMessage не падает на пустых тегах и дедуплицирует повторную доставку",
+		#M.world().warn == warns0 and annCount == 1, "delivered=" .. annCount)
+
+	-- 3. Защита от NaN/Inf в City.trainWhy и Battle.killsA при пустом гарнизоне
+	local CityMod = M.loadModule("src/Shared/City")
+	local BattleMod = M.loadModule("src/Shared/Battle")
+	local nanWhy = CityMod.trainWhy(p, "barracks", "inf", 0 / 0)
+	local infWhy = CityMod.trainWhy(p, "barracks", "inf", math.huge)
+	check("City.trainWhy отклоняет NaN и Inf", nanWhy ~= nil and infWhy ~= nil)
+
+	local bA = { { troops = { inf = 100, arc = 0, cav = 0, siege = 0 } } }
+	local bRes = BattleMod.step(bA, {}, 10, { tower = 20, wall = 500 })
+	check("Battle.step считает killsA при пустом защитнике и работающей башне",
+		bRes.killsA[1] > 0 and bRes.wall < 500, tostring(bRes.killsA[1]))
+
+	-- 4. Session.validate чинит битый список зданий и сохраняет best
+	p.blds = "corrupt"
+	p.best = -10
+	M.Session.validate(p)
+	check("Session.validate восстанавливает повреждённый p.blds и p.best",
+		type(p.blds) == "table" and #p.blds >= 1 and p.best >= 0)
+
+	-- 5. Commands валидирует NaN/Inf и некорректный статус дипломатии
+	local err0 = #M.errlog
+	M.cmd(1, "train", "barracks", "inf", 0 / 0)
+	M.cmd(1, "diplo", 5, "invalid_state")
+	check("Commands отклоняет некорректный train и diplo без ошибок", #M.errlog == err0)
+end
+
 local function run()
 	print("Серверные тесты Blockdoms (эмуляция Roblox, реальные модули сервера)")
 	local realCheck = check
@@ -2250,6 +2435,9 @@ local function run()
 	scenarioWarBalanceLimits()
 	scenarioCrossServerDirectory()
 	scenarioCrossServerInvites()
+	scenarioWarIdGuid631()
+	scenarioSafeInvite631()
+	scenarioHardening631()
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)
