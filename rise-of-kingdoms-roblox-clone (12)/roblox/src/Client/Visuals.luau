@@ -92,15 +92,15 @@ local rebuildGen = 0
 local flags, lights, hammers, lifts = {}, {}, {}, {}
 local projectiles, debrisBits, ramHits = {}, {}, {}
 
-local SKIN = Color3.fromRGB(241, 194, 125)
-local STONE = Color3.fromRGB(150, 146, 140)
-local STONE_D = Color3.fromRGB(104, 100, 110)
-local SAND = Color3.fromRGB(205, 186, 135)
-local WOOD = Color3.fromRGB(128, 88, 50)
-local WOOD_D = Color3.fromRGB(88, 60, 34)
-local IRON = Color3.fromRGB(196, 202, 214)
-local GLOW = Color3.fromRGB(255, 214, 140)
-local ROPE = Color3.fromRGB(190, 168, 120)
+local SKIN = Color3.fromRGB(246, 204, 146)
+local STONE = Color3.fromRGB(224, 218, 206)
+local STONE_D = Color3.fromRGB(168, 162, 174)
+local SAND = Color3.fromRGB(242, 216, 148)
+local WOOD = Color3.fromRGB(168, 112, 62)
+local WOOD_D = Color3.fromRGB(116, 76, 42)
+local IRON = Color3.fromRGB(206, 216, 232)
+local GLOW = Color3.fromRGB(255, 224, 124)
+local ROPE = Color3.fromRGB(224, 198, 138)
 
 local function rgb(c)
 	return Color3.fromRGB(c[1], c[2], c[3])
@@ -362,28 +362,28 @@ end
 local BUILDERS = {}
 
 BUILDERS.hall = function(m, x, z, lv, team)
-	local body = Color3.fromRGB(235, 235, 235)
-	local roof = Color3.fromRGB(47, 111, 237)
+	local body = Color3.fromRGB(248, 244, 236)
+	local roof = rgb(team):Lerp(Color3.fromRGB(48, 122, 246), 0.35)
 	local h = 3.2 + lv * 0.35
-	-- донжон: главный корпус с башнями по углам
-	part(m, Vector3.new(6.4, 0.7, 6.4), CFrame.new(x, 0.75, z), STONE_D, Enum.Material.Slate)
-	part(m, Vector3.new(5.0, h, 5.0), CFrame.new(x, 0.7 + h / 2, z), body, Enum.Material.Concrete)
+	-- фэнтези-донжон: светлые стены, яркая крыша, башни с золотыми шпилями
+	part(m, Vector3.new(6.4, 0.7, 6.4), CFrame.new(x, 0.75, z), STONE, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(5.0, h, 5.0), CFrame.new(x, 0.7 + h / 2, z), body, Enum.Material.SmoothPlastic)
 	for _, sx in ipairs({ -1, 1 }) do
 		for _, sz in ipairs({ -1, 1 }) do
 			local tx, tz = x + sx * 3.4, z + sz * 3.4
-			cyl(m, 1.15, h + 1.6, tx, (h + 1.6) / 2 + 0.7, tz, body, Enum.Material.Concrete)
+			cyl(m, 1.15, h + 1.6, tx, (h + 1.6) / 2 + 0.7, tz, body, Enum.Material.SmoothPlastic)
 			battlement(m, tx, h + 2.6, tz, 2.6, 2.6, body, true)
 			battlement(m, tx, h + 2.6, tz, 2.6, 2.6, body, false)
-			cone(m, 1.5, 2.2, tx, h + 3.0, tz, roof, Enum.Material.Slate)
+			cone(m, 1.5, 2.2, tx, h + 3.0, tz, roof, Enum.Material.SmoothPlastic)
 			flag(m, tx, h + 5.0, tz, rgb(team), sx + sz)
 		end
 	end
 	-- окна и ворота
 	window(m, x - 1.3, 0.7 + h * 0.6, z + 2.52, 0, lv >= 2)
 	window(m, x + 1.3, 0.7 + h * 0.6, z + 2.52, 0, lv >= 3)
-	part(m, Vector3.new(2.0, 2.6, 0.3), CFrame.new(x, 2.0, z + 2.6), WOOD_D, Enum.Material.Wood)
-	part(m, Vector3.new(2.2, 0.35, 0.4), CFrame.new(x, 3.4, z + 2.6), STONE, Enum.Material.Slate)
-	cone(m, 3.2, 1.6, x, 0.7 + h + 0.2, z, roof, Enum.Material.Slate)
+	part(m, Vector3.new(2.0, 2.6, 0.3), CFrame.new(x, 2.0, z + 2.6), WOOD, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(2.2, 0.35, 0.4), CFrame.new(x, 3.4, z + 2.6), Color3.fromRGB(255, 210, 74), Enum.Material.Metal)
+	cone(m, 3.2, 1.6, x, 0.7 + h + 0.2, z, roof, Enum.Material.SmoothPlastic)
 	flag(m, x, 0.7 + h + 1.6, z, rgb(team), 1.3)
 	torch(m, x - 2.2, 0.7, z + 3.2, x)
 	torch(m, x + 2.2, 0.7, z + 3.2, z)
@@ -576,8 +576,8 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 	end
 	local R = 33
 	local h = 2.6 + wl * 0.9
-	local col = wl <= 2 and Color3.fromRGB(150, 110, 70) or (wl <= 5 and Color3.fromRGB(190, 190, 198) or Color3.fromRGB(232, 228, 216))
-	local mat = wl <= 2 and Enum.Material.Wood or Enum.Material.Concrete
+	local col = wl <= 2 and Color3.fromRGB(186, 134, 78) or (wl <= 5 and Color3.fromRGB(232, 228, 220) or Color3.fromRGB(250, 246, 236))
+	local mat = Enum.Material.SmoothPlastic
 	local len = (2 * R - 8) / 2
 	for _, sgn in ipairs({ -1, 1 }) do
 		local along = sgn * (4 + len / 2)
@@ -608,9 +608,9 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 		for _, sx in ipairs({ -1, 1 }) do
 			for _, sz in ipairs({ -1, 1 }) do
 				local px, pz = cx + sx * 33, cz + sz * 33
-				cyl(m, 2.2, th, px, th / 2, pz, Color3.fromRGB(110, 110, 124), Enum.Material.Slate)
-				battlement(m, px, th + 1.0, pz, 4.4, 4.4, Color3.fromRGB(110, 110, 124), true)
-				cone(m, 2.4, 1.8, px, th + 1.4, pz, rgb(Config.Buildings.tower.roof), Enum.Material.Slate)
+				cyl(m, 2.2, th, px, th / 2, pz, Color3.fromRGB(236, 230, 220), Enum.Material.SmoothPlastic)
+				battlement(m, px, th + 1.0, pz, 4.4, 4.4, Color3.fromRGB(236, 230, 220), true)
+				cone(m, 2.4, 1.8, px, th + 1.4, pz, rgb(Config.Buildings.tower.roof), Enum.Material.SmoothPlastic)
 				flag(m, px, th + 3.2, pz, rgb(Config.Buildings.tower.roof), sx + sz)
 			end
 		end
@@ -642,8 +642,8 @@ local function buildCity(it, c)
 	local m = it.model
 	clearItem(it)
 	local team = Config.Palette[c.color] or Config.Palette[1]
-	part(m, Vector3.new(68, 0.4, 68), CFrame.new(c.x, 0.2, c.z), SAND, Enum.Material.Sand)
-	part(m, Vector3.new(13, 0.45, 13), CFrame.new(c.x, 0.42, c.z), Color3.fromRGB(176, 168, 152), Enum.Material.Cobblestone)
+	part(m, Vector3.new(68, 0.4, 68), CFrame.new(c.x, 0.2, c.z), Color3.fromRGB(116, 208, 86), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(13, 0.45, 13), CFrame.new(c.x, 0.42, c.z), Color3.fromRGB(236, 226, 204), Enum.Material.Cobblestone)
 	local changed = {}
 	for _, b in ipairs(c.blds) do
 		if type(b.s) == "number" then
@@ -696,8 +696,8 @@ local function buildCamp(it, c)
 	for k = 1, 5 do
 		local a = k / 5 * math.pi * 2
 		local x, z = c.x + math.cos(a) * 5, c.z + math.sin(a) * 5
-		part(m, Vector3.new(3.2, 2.4, 3.2), CFrame.new(x, 1.2, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(201, 163, 107), Enum.Material.Fabric)
-		part(m, Vector3.new(3.8, 0.6, 3.8), CFrame.new(x, 2.7, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(143, 58, 46), Enum.Material.Fabric)
+		part(m, Vector3.new(3.2, 2.4, 3.2), CFrame.new(x, 1.2, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(244, 218, 168), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(3.8, 0.6, 3.8), CFrame.new(x, 2.7, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(228, 84, 72), Enum.Material.SmoothPlastic)
 		part(m, Vector3.new(0.3, 1.4, 0.3), CFrame.new(x + 1.2, 2.4, z + 1.2), WOOD_D, Enum.Material.Wood)
 	end
 	part(m, Vector3.new(1.2, 2.8, 1.2), CFrame.new(c.x, 1.4, c.z), Color3.fromRGB(70, 50, 30), Enum.Material.Wood)
@@ -719,25 +719,25 @@ local function buildCamp(it, c)
 	end
 end
 
--- Региональная крепость: высокий донжон с флагом владельца региона (отличается от лагеря)
+-- Региональная крепость: яркий стилизованный донжон со светлыми стенами и башнями цвета владельца
 local function buildPost(it, c, teamCol)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(96, 92, 104)
+	local stone = Color3.fromRGB(242, 236, 224)
 	local h = 7 + math.min(c.lv, 12) * 0.4
-	part(m, Vector3.new(16, 1.2, 16), CFrame.new(c.x, 0.6, c.z), Color3.fromRGB(120, 112, 98), Enum.Material.Cobblestone)
-	cyl(m, 5, h, c.x, h / 2 + 0.6, c.z, stone, Enum.Material.Slate)
-	cone(m, 5.6, 3, c.x, h + 0.6, c.z, teamCol, Enum.Material.Slate)
+	part(m, Vector3.new(16, 1.2, 16), CFrame.new(c.x, 0.6, c.z), Color3.fromRGB(226, 212, 186), Enum.Material.Cobblestone)
+	cyl(m, 5, h, c.x, h / 2 + 0.6, c.z, stone, Enum.Material.SmoothPlastic)
+	cone(m, 5.6, 3, c.x, h + 0.6, c.z, teamCol, Enum.Material.SmoothPlastic)
 	for _, o in ipairs({ { -6, -6 }, { 6, -6 }, { -6, 6 }, { 6, 6 } }) do
-		cyl(m, 1.6, h * 0.7, c.x + o[1], h * 0.35 + 0.6, c.z + o[2], stone, Enum.Material.Slate)
-		cone(m, 2.2, 1.8, c.x + o[1], h * 0.7 + 0.6, c.z + o[2], teamCol, Enum.Material.Slate)
+		cyl(m, 1.6, h * 0.7, c.x + o[1], h * 0.35 + 0.6, c.z + o[2], stone, Enum.Material.SmoothPlastic)
+		cone(m, 2.2, 1.8, c.x + o[1], h * 0.7 + 0.6, c.z + o[2], teamCol, Enum.Material.SmoothPlastic)
 	end
 	battlement(m, c.x, h + 0.8, c.z, 12, 12, stone, true)
 	flag(m, c.x, h + 3.2, c.z, teamCol, c.x)
 	if c.wall > 0 then
 		for k = 0, 9 do
 			local a = k / 10 * math.pi * 2
-			part(m, Vector3.new(0.6, 2.4, 0.6), CFrame.new(c.x + math.cos(a) * 9, 1.2, c.z + math.sin(a) * 9), Color3.fromRGB(150, 130, 100), Enum.Material.Concrete)
+			part(m, Vector3.new(0.6, 2.4, 0.6), CFrame.new(c.x + math.cos(a) * 9, 1.2, c.z + math.sin(a) * 9), Color3.fromRGB(214, 198, 174), Enum.Material.SmoothPlastic)
 		end
 	end
 	torch(m, c.x + 3, 0.6, c.z + 3, c.x)
@@ -760,81 +760,83 @@ end
 local function buildFort(it, f)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(96, 92, 108)
-	local dark = Color3.fromRGB(69, 65, 79)
-	local roof = Color3.fromRGB(168, 44, 44)
-	local goldTrim = Color3.fromRGB(238, 198, 96)
+	-- Грандиозный мультяшный фэнтези-дворец Цитадели: белоснежный камень, королевский кобальт и золото
+	local stone = Color3.fromRGB(246, 240, 230)
+	local dark = Color3.fromRGB(214, 206, 224)
+	local roof = Color3.fromRGB(48, 124, 248)
+	local accentRoof = Color3.fromRGB(238, 72, 92)
+	local goldTrim = Color3.fromRGB(255, 210, 72)
 	local hgt = 7 + math.min(f.lv, 15) * 0.4
-	-- Заметный каменный подиум с золотой окантовкой, чтобы Цитадель читалась с любого расстояния
-	part(m, Vector3.new(46, 0.7, 46), CFrame.new(f.x, 0.35, f.z), Color3.fromRGB(128, 122, 114), Enum.Material.Cobblestone)
+	-- Заметный светлый подиум с золотой окантовкой, чтобы Цитадель читалась с любого расстояния
+	part(m, Vector3.new(46, 0.7, 46), CFrame.new(f.x, 0.35, f.z), Color3.fromRGB(238, 228, 208), Enum.Material.Cobblestone)
 	for _, s in ipairs({ { 0, 23.2, 46.8, 0.6 }, { 0, -23.2, 46.8, 0.6 }, { 23.2, 0, 0.6, 46.8 }, { -23.2, 0, 0.6, 46.8 } }) do
 		part(m, Vector3.new(s[3], 0.85, s[4]), CFrame.new(f.x + s[1], 0.45, f.z + s[2]), goldTrim, Enum.Material.Metal)
 	end
-	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.Slate)
-	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.Slate)
-	cone(m, 14, 6, f.x, hgt + 16.5, f.z, roof, Enum.Material.Slate)
+	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.SmoothPlastic)
+	cone(m, 14, 6, f.x, hgt + 16.5, f.z, accentRoof, Enum.Material.SmoothPlastic)
 	-- Золотой маяк-навершие над центральной башней
 	part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(f.x, hgt + 20.6, f.z) * CFrame.Angles(0, math.pi / 4, 0), goldTrim, Enum.Material.Neon)
 	battlement(m, f.x, hgt + 0.9, f.z + 20.6, 40, 1.2, stone, true)
-	flag(m, f.x, hgt + 17, f.z, roof, 1.1)
+	flag(m, f.x, hgt + 17, f.z, accentRoof, 1.1)
 	for _, sx in ipairs({ -1, 1 }) do
 		for _, sz in ipairs({ -1, 1 }) do
 			local px, pz = f.x + sx * 19, f.z + sz * 19
-			cyl(m, 3.6, hgt + 12, px, (hgt + 12) / 2, pz, stone, Enum.Material.Slate)
-			cone(m, 4.4, 4.0, px, hgt + 13, pz, roof, Enum.Material.Slate)
+			cyl(m, 3.6, hgt + 12, px, (hgt + 12) / 2, pz, stone, Enum.Material.SmoothPlastic)
+			cone(m, 4.4, 4.0, px, hgt + 13, pz, roof, Enum.Material.SmoothPlastic)
 			torch(m, px + 3.5, hgt + 6, pz, px)
-			flag(m, px, hgt + 17.5, pz, roof, sx + sz)
+			flag(m, px, hgt + 17.5, pz, goldTrim, sx + sz)
 		end
 	end
-	-- ворота с решёткой
-	part(m, Vector3.new(6.0, 7.0, 1.0), CFrame.new(f.x, 3.6, f.z + 20.4), dark, Enum.Material.Slate)
+	-- ворота с золотой решёткой
+	part(m, Vector3.new(6.0, 7.0, 1.0), CFrame.new(f.x, 3.6, f.z + 20.4), Color3.fromRGB(132, 92, 58), Enum.Material.SmoothPlastic)
 	for k = -2, 2 do
-		part(m, Vector3.new(0.25, 6.0, 0.25), CFrame.new(f.x + k * 1.3, 3.6, f.z + 21.0), IRON, Enum.Material.Metal)
+		part(m, Vector3.new(0.25, 6.0, 0.25), CFrame.new(f.x + k * 1.3, 3.6, f.z + 21.0), goldTrim, Enum.Material.Metal)
 	end
 	if f.wall > 0 then
 		local h = 4
 		for _, s in ipairs({ { 0, 19 }, { 0, -19 }, { 19, 0 }, { -19, 0 } }) do
 			local size = s[1] ~= 0 and Vector3.new(0.8, h, 38) or Vector3.new(38, h, 0.8)
-			part(m, size, CFrame.new(f.x + s[1], h / 2 + 0.2, f.z + s[2]), dark, Enum.Material.Slate)
+			part(m, size, CFrame.new(f.x + s[1], h / 2 + 0.2, f.z + s[2]), stone, Enum.Material.SmoothPlastic)
 		end
 	end
 end
 
 local NODE_BUILDERS = {
 	food = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(120, 104, 84), Enum.Material.Ground)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(142, 212, 92), Enum.Material.SmoothPlastic)
 		for r = 0, 2 do
 			for k = 0, 3 do
-				part(m, Vector3.new(1.0, 1.1, 1.0), CFrame.new(x - 2.0 + k * 1.3, 0.85, z - 1.6 + r * 1.3), col, Enum.Material.Grass)
+				part(m, Vector3.new(1.05, 1.15, 1.05), CFrame.new(x - 2.0 + k * 1.3, 0.85, z - 1.6 + r * 1.3), Color3.fromRGB(252, 212, 68), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 			end
 		end
-		part(m, Vector3.new(2.2, 1.6, 2.2), CFrame.new(x + 1.8, 1.0, z + 1.6), WOOD, Enum.Material.WoodPlanks)
-		cone(m, 1.7, 1.0, x + 1.8, 2.0, z + 1.6, Color3.fromRGB(178, 60, 50), Enum.Material.Slate)
+		part(m, Vector3.new(2.2, 1.6, 2.2), CFrame.new(x + 1.8, 1.0, z + 1.6), Color3.fromRGB(246, 232, 206), Enum.Material.SmoothPlastic)
+		cone(m, 1.7, 1.0, x + 1.8, 2.0, z + 1.6, Color3.fromRGB(238, 72, 74), Enum.Material.SmoothPlastic)
 	end,
 	wood = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(110, 96, 78), Enum.Material.Ground)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(122, 198, 86), Enum.Material.SmoothPlastic)
 		for k = 0, 2 do
-			cyl(m, 0.6, 3.6, x - 1.6, 0.9 + k * 1.0, z + 1.4, WOOD, Enum.Material.Wood)
+			cyl(m, 0.6, 3.6, x - 1.6, 0.9 + k * 1.0, z + 1.4, WOOD, Enum.Material.SmoothPlastic)
 		end
 		for _, o in ipairs({ { 1.8, -1.6, 1.2 }, { 2.4, 0.6, 0.9 } }) do
-			cyl(m, 0.5, 3.4, x + o[1], 1.9, z + o[2], Color3.fromRGB(104, 150, 78), Enum.Material.Grass)
-			cyl(m, 0.22, 1.8, x + o[1], 0.9, z + o[2], WOOD_D, Enum.Material.Wood)
+			cyl(m, 0.72, 2.2, x + o[1], 2.5, z + o[2], Color3.fromRGB(82, 198, 86), Enum.Material.SmoothPlastic)
+			cyl(m, 0.24, 1.8, x + o[1], 0.9, z + o[2], WOOD_D, Enum.Material.SmoothPlastic)
 		end
-		part(m, Vector3.new(2.6, 0.5, 0.5), CFrame.new(x - 0.4, 0.6, z - 1.9), WOOD, Enum.Material.Wood)
+		part(m, Vector3.new(2.6, 0.5, 0.5), CFrame.new(x - 0.4, 0.6, z - 1.9), WOOD, Enum.Material.SmoothPlastic)
 	end,
 	stone = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(132, 128, 122), Enum.Material.Ground)
-		part(m, Vector3.new(2.4, 1.8, 2.0), CFrame.new(x - 1.0, 1.1, z - 0.6) * CFrame.Angles(0, 0.4, 0), col, Enum.Material.Slate)
-		part(m, Vector3.new(1.7, 1.3, 1.5), CFrame.new(x + 1.2, 0.9, z + 0.6) * CFrame.Angles(0, -0.5, 0), col:Lerp(Color3.new(1, 1, 1), 0.1), Enum.Material.Slate)
-		part(m, Vector3.new(1.0, 0.8, 1.0), CFrame.new(x + 0.4, 0.6, z + 1.8), col, Enum.Material.Slate)
-		part(m, Vector3.new(1.4, 0.6, 1.0), CFrame.new(x - 2.2, 0.6, z + 1.6), WOOD_D, Enum.Material.Wood)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(198, 192, 184), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.4, 1.8, 2.0), CFrame.new(x - 1.0, 1.1, z - 0.6) * CFrame.Angles(0, 0.4, 0), Color3.fromRGB(184, 190, 206), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.7, 1.3, 1.5), CFrame.new(x + 1.2, 0.9, z + 0.6) * CFrame.Angles(0, -0.5, 0), Color3.fromRGB(214, 220, 232), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.0, 0.8, 1.0), CFrame.new(x + 0.4, 0.6, z + 1.8), Color3.fromRGB(168, 174, 192), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(1.4, 0.6, 1.0), CFrame.new(x - 2.2, 0.6, z + 1.6), WOOD, Enum.Material.SmoothPlastic)
 	end,
 	gold = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(146, 130, 108), Enum.Material.Ground)
-		part(m, Vector3.new(2.6, 2.0, 2.2), CFrame.new(x - 0.8, 1.2, z - 0.4), Color3.fromRGB(112, 100, 88), Enum.Material.Rock)
-		part(m, Vector3.new(1.4, 1.6, 0.4), CFrame.new(x - 0.8, 1.0, z + 0.8), Color3.fromRGB(24, 22, 26), Enum.Material.Slate)
-		for _, o in ipairs({ { 1.6, 0.8, 1.4 }, { 2.2, 0.7, -0.6 }, { 0.9, 0.7, 2.0 }, { -2.0, 0.7, 1.2 } }) do
-			part(m, Vector3.new(0.55, 0.55, 0.55), CFrame.new(x + o[1], o[2], z + o[3]) * CFrame.Angles(0.5, 0.4, 0), Color3.fromRGB(255, 205, 60), Enum.Material.Neon)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(238, 212, 148), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.6, 2.0, 2.2), CFrame.new(x - 0.8, 1.2, z - 0.4), Color3.fromRGB(166, 150, 134), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.4, 1.6, 0.4), CFrame.new(x - 0.8, 1.0, z + 0.8), Color3.fromRGB(64, 52, 46), Enum.Material.SmoothPlastic)
+		for _, o in ipairs({ { 1.6, 0.85, 1.4 }, { 2.2, 0.75, -0.6 }, { 0.9, 0.8, 2.0 }, { -2.0, 0.75, 1.2 } }) do
+			part(m, Vector3.new(0.65, 0.65, 0.65), CFrame.new(x + o[1], o[2], z + o[3]) * CFrame.Angles(0.5, 0.4, 0), Color3.fromRGB(255, 216, 56), Enum.Material.Neon)
 		end
 	end,
 }
