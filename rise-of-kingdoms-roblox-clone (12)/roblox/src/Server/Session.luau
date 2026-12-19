@@ -5,6 +5,10 @@
 	Профиль — чистые данные (сохраняются в DataStore). Служебные поля — в Session.rt.
 ]]
 local RS = game:GetService("ReplicatedStorage")
+local RunService = nil
+pcall(function()
+	RunService = game:GetService("RunService")
+end)
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local MapData = require(Shared:WaitForChild("MapData"))
@@ -21,7 +25,26 @@ local Session = {
 	remotes = nil,
 	ready = false,
 	vipCheck = nil, -- функция(uid) -> boolean, задаётся при запуске
+	errorRetries = 2, -- дополнительные попытки при временном сбое загрузки профиля
+	allowStudioOffline = true, -- отдельный тестовый режим в Roblox Studio без DataStore
+	isStudio = nil, -- переопределяется в тестах; nil -> проверка RunService:IsStudio()
 }
+
+local function isStudioMode()
+	if not Session.allowStudioOffline then
+		return false
+	end
+	if Session.isStudio ~= nil then
+		return Session.isStudio == true
+	end
+	if RunService and RunService.IsStudio then
+		local ok, res = pcall(function()
+			return RunService:IsStudio()
+		end)
+		return ok and res == true
+	end
+	return false
+end
 
 function Session.init(map, remotes)
 	Session.remotes = remotes
@@ -52,6 +75,7 @@ function Session.defaultProfile(uid)
 		tut = 1,
 		tutDone = false,
 		receipts = {},
+		claimedRewards = {}, -- rewardId -> timestamp: постоянный журнал уже начисленных наград (защита от дублей)
 		protectUntil = 0,
 		carry = { inf = 0, arc = 0, cav = 0, siege = 0 },
 		pend = { inf = 0, arc = 0, cav = 0, siege = 0 },
@@ -117,22 +141,25 @@ function Session.kick(player, msg)
 	end)
 end
 
--- Сохраняет профиль; release = true снимает блокировку
+-- Сохраняет профиль; release = true снимает блокировку. Возвращает (ok, status).
 function Session.save(uid, release)
 	local p = Session.profiles[uid]
 	local rt = Session.rt[uid]
-	if not p or not rt or rt.noSave then
-		return true
+	if not p or not rt then
+		return false, "offline"
+	end
+	if rt.noSave then
+		return true, "nosave"
 	end
 	local ok, status = Store.save(uid, p, release)
 	if ok then
 		Store.setScore(uid, p.score)
-		return true
+		return true, "ok"
 	end
 	if status == "lost" and rt.player then
 		Session.kick(rt.player, "Профиль открыт на другом сервере. Зайдите снова.")
 	end
-	return false
+	return false, status
 end
 
 function Session.saveAll(release)
@@ -163,16 +190,31 @@ local function placeCharacter(player, uid)
 	player.CharacterAdded:Connect(place)
 end
 
--- Загрузка профиля с повторами, если профиль занят другим сервером
+-- Загрузка профиля с ограниченными повторами при блокировке и временном сбое DataStore
 local function loadProfile(player)
 	local uid = player.UserId
 	local data, status
-	for _ = 1, 8 do
+	local lockTries = 0
+	local errTries = 0
+	local maxErr = math.max(1, tonumber(Session.errorRetries) or 2)
+	while true do
 		data, status = Store.load(uid)
-		if status ~= "locked" then
+		if status == "locked" then
+			lockTries = lockTries + 1
+			if lockTries >= 8 then
+				break
+			end
+			task.wait(3)
+		elseif status == "error" then
+			errTries = errTries + 1
+			if errTries >= maxErr then
+				break
+			end
+			local delay = math.min(3, 0.5 * (2 ^ (errTries - 1))) + math.random() * 0.25
+			task.wait(delay)
+		else
 			break
 		end
-		task.wait(3)
 		if not player.Parent then
 			return nil, "gone"
 		end
@@ -290,6 +332,18 @@ function Session.validate(p)
 			end
 		end
 	end
+	if type(p.claimedRewards) ~= "table" then
+		p.claimedRewards = {}
+		table.insert(fixes, "claimedRewards")
+	else
+		for k, v in pairs(p.claimedRewards) do
+			if type(k) ~= "string" or k == "" then
+				p.claimedRewards[k] = nil
+			elseif v ~= true and type(v) ~= "number" then
+				p.claimedRewards[k] = true
+			end
+		end
+	end
 	if type(p.quests) ~= "table" then
 		p.quests = { day = 0, list = {} }
 		table.insert(fixes, "quests")
@@ -352,6 +406,30 @@ function Session.join(player)
 		Session.kick(player, "Профиль открыт на другом сервере. Попробуйте через минуту.")
 		return
 	end
+	if status == "corrupt" then
+		if pend then
+			Session.pending[uid] = pend
+		end
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: повреждённый профиль не перезаписан")
+		Session.kick(player, "Ошибка чтения профиля. Ваш прогресс сохранён — попробуйте зайти позже или обратитесь в поддержку.")
+		return
+	end
+	if status == "error" then
+		if pend then
+			Session.pending[uid] = pend
+		end
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore временно недоступен")
+		Session.kick(player, "Сервис сохранений временно недоступен. Ваш прогресс в безопасности — попробуйте зайти позже.")
+		return
+	end
+	if status == "offline" and not isStudioMode() then
+		if pend then
+			Session.pending[uid] = pend
+		end
+		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore отключён на игровом сервере")
+		Session.kick(player, "Сервис сохранений недоступен. Попробуйте зайти позже.")
+		return
+	end
 
 	local slot = nil
 	for i, pl in ipairs(Session.plots) do
@@ -380,9 +458,16 @@ function Session.join(player)
 		p = Session.defaultProfile(uid)
 		-- новый игрок защищён от нападений первые Config.Protect секунд
 		p.protectUntil = os.time() + Config.Protect
-	else
+	elseif status == "offline" and isStudioMode() then
+		-- отдельный тестовый режим ТОЛЬКО для Roblox Studio без DataStore
 		p = Session.defaultProfile(uid)
 		noSave = true
+	else
+		if pend then
+			Session.pending[uid] = pend
+		end
+		Session.kick(player, "Не удалось загрузить профиль. Попробуйте зайти позже.")
+		return
 	end
 	p.uid = uid
 	p.vip = Session.vipCheck and Session.vipCheck(uid) or false
@@ -399,7 +484,7 @@ function Session.join(player)
 		Session.notify(uid, msg.text, msg.kind)
 	end
 	if noSave then
-		Session.notify(uid, "Сохранения недоступны: включите Enable Studio Access to API Services (см. инструкцию)", "warn")
+		Session.notify(uid, "Тестовый режим Studio: сохранения недоступны (включите Enable Studio Access to API Services)", "warn")
 	else
 		Session.notify(uid, "Добро пожаловать в Blockdoms! Ваш город ждёт.", "good")
 	end
@@ -446,11 +531,18 @@ function Session.retryPending()
 	return done
 end
 
--- Награда за альянсовую войну: очки и золото (игрок онлайн на этом сервере)
+-- Награда за альянсовую войну или системная награда: очки и золото (идемпотентно по c.id)
 function Session.credit(uid, c)
 	local p = Session.get(uid)
 	if not p or type(c) ~= "table" then
-		return
+		return false, "offline"
+	end
+	local rid = (type(c.id) == "string" and c.id ~= "") and c.id or nil
+	if rid then
+		p.claimedRewards = p.claimedRewards or {}
+		if p.claimedRewards[rid] then
+			return true, "duplicate"
+		end
 	end
 	if type(c.score) == "number" and c.score == c.score and c.score ~= math.huge and c.score > 0 then
 		p.score = p.score + c.score
@@ -459,6 +551,10 @@ function Session.credit(uid, c)
 	if type(c.gold) == "number" and c.gold == c.gold and c.gold ~= math.huge and c.gold > 0 then
 		City.addRes(p, { gold = c.gold })
 	end
+	if rid then
+		p.claimedRewards[rid] = os.time()
+	end
+	return true, "applied"
 end
 
 return Session
