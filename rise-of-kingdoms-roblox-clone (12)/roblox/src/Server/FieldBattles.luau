@@ -114,14 +114,16 @@ function FieldBattles.detectPairs(marches, plots, canFight, nowT)
 end
 
 -- Автоподключение подходящего марша к уже идущему рядом групповому полевому бою.
--- Правила 6.5.4:
---   • НИКОГДА не трогаем сбор (gather), возвращение (back), активный бой (fight/fieldBattleId/battle) и иммунитет отступления.
---   • НИКОГДА не перехватываем армии на поход за ресурсом (kind == "node") — груз и сбор защищены.
---   • НИКОГДА не перехватываем армии на осаде (siegeFlagId/siegeHqId) или ручном перехвате (interceptId).
---   • Если задан reinforceBattleId — армия вступает ТОЛЬКО в свой целевой бой (bid == reinforceBattleId).
---   • АВТОМАТИЧЕСКИ вступают: свободные ожидающие армии (wait без конфликта), охрана алтарей (wait + altarId),
---     и незакреплённые марши out без ресурса/осады/перехвата/чужого подкрепления.
---   • При вступлении предыдущие мягкие ссылки (kind/tid/altarId) очищаются, собранный груз (m.cargo) сохраняется.
+-- Правила 6.5.5 (защита стратегических приказов):
+--   • АВТОМАТИЧЕСКИ вступают ТОЛЬКО:
+--       1) свободные ожидающие армии (st == "wait", без kind/tid и конфликтующих ID);
+--       2) охрана алтарей (st == "wait" и altarId ~= nil — защищает союзников у алтаря);
+--       3) незакреплённые марши в пути (st == "out", без kind/tid и конфликтующих ID);
+--       4) армии, явно направленные подкреплением ИМЕННО в этот бой (reinforceBattleId == bid).
+--   • НЕ вступают автоматически: gather, back, fight, fieldBattleId, battle, иммунитет отступления,
+--     любой целевой поход (kind: node / camp / post / fort / city / altar — кроме охраны wait+altarId),
+--     осады (siegeFlagId / siegeHqId), ручной перехват (interceptId), подкрепление ДРУГОГО боя.
+--   • Для отклонённых армий kind/tid/altarId/cargo НЕ изменяются.
 function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	if not m or (m.st ~= "out" and m.st ~= "wait") or m.fieldBattleId or m.battle then
 		return false, nil
@@ -129,8 +131,13 @@ function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	if (m.retreatImmuneUntil or 0) > (nowT or 0) then
 		return false, nil
 	end
-	-- Не срываем сбор ресурсов, поход на узел, осаду и ручной перехват
-	if m.kind == "node" or m.siegeFlagId or m.siegeHqId or m.interceptId then
+	if m.siegeFlagId or m.siegeHqId or m.interceptId then
+		return false, nil
+	end
+	local isAltarGuard = (m.st == "wait" and m.altarId ~= nil)
+	local hasExplicitReinf = (m.reinforceBattleId ~= nil)
+	-- Не срываем целевые приказы (camp/post/fort/city/altar/node), кроме явного подкрепления или охраны алтаря
+	if not isAltarGuard and not hasExplicitReinf and (m.kind ~= nil or m.tid ~= nil) then
 		return false, nil
 	end
 	if nearAnyCity(m.x, m.z, plots, Config.FieldCitySafeRadius or 56) then
@@ -139,17 +146,20 @@ function FieldBattles.tryJoinNearby(m, allyId, isAllied, nowT, plots)
 	local joinR = Config.FieldReinforceRange or 28
 	for bid, fb in pairs(FieldBattles.list) do
 		if not fb.done and dist(m.x, m.z, fb.x, fb.z) <= joinR then
-			-- Если у армии назначено конкретное подкрепление, не уводим её в другой бой
-			if m.reinforceBattleId and m.reinforceBattleId ~= bid then
-				-- пропускаем чужой бой
+			-- Если задан reinforceBattleId, армия вступает ТОЛЬКО в этот целевой бой
+			if hasExplicitReinf and m.reinforceBattleId ~= bid then
+				-- пропускаем другой бой
 			else
 				local side = FieldBattles.sideFor(fb, m.uid, allyId or 0, isAllied)
 				if side then
 					local ok = FieldBattles.reinforce(bid, m, allyId or 0, isAllied)
 					if ok then
-						m.kind = nil
-						m.tid = nil
-						m.altarId = nil
+						-- Очищаем только мягкие ссылки присоединившейся армии (груз cargo не трогаем)
+						if isAltarGuard or hasExplicitReinf then
+							m.kind = nil
+							m.tid = nil
+							m.altarId = nil
+						end
 						return true, bid
 					end
 				end

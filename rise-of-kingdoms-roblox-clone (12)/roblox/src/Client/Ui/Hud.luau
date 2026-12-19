@@ -875,17 +875,52 @@ local function closeRedirectModal()
 	end
 end
 
+-- Адаптивный расчёт геометрии модального окна перенаправления (ПК, планшеты, узкие телефоны, safe topInset).
+function Hud.computeRedirectRect(vpW, vpH, topInset)
+	vpW = math.max(300, vpW or 1280)
+	vpH = math.max(360, vpH or 720)
+	topInset = math.max(0, topInset or 0)
+	local marginX = (vpW < 420) and 10 or 20
+	local marginBot = (vpH < 640) and 12 or 20
+	local marginTop = topInset + ((vpH < 640) and 10 or 18)
+	local availW = math.max(260, vpW - marginX * 2)
+	local availH = math.max(220, vpH - marginTop - marginBot)
+	local w = math.min(400, availW)
+	local h = math.min(400, availH)
+	local x = math.floor((vpW - w) * 0.5)
+	local y = marginTop + math.floor((availH - h) * 0.5)
+	local phone = vpW < 460
+	return {
+		x = x, y = y, w = w, h = h,
+		phone = phone,
+		btnH = phone and 38 or 34,
+		rowH = phone and 70 or 62,
+		pad = phone and 10 or 14,
+	}
+end
+
 -- Модальный выбор занятой армии с ОБЯЗАТЕЛЬНЫМ вторым шагом подтверждения перенаправления
 function Hud.openRedirect(title, onConfirmFn)
 	local list = Hud.redirectableMarches()
 	if #list == 0 then
 		App.emit("notify", { text = "Нет армий, доступных для перенаправления (все в бою или возвращаются)", kind = "warn" })
-		return
+		return nil
 	end
 	closeRedirectModal()
 	if not R.screen then
-		return
+		return nil
 	end
+	local vpW, vpH = readViewport()
+	local topInset = 0
+	pcall(function()
+		local gs = game:GetService("GuiService")
+		if gs and gs.GetGuiInset then
+			local tl = gs:GetGuiInset()
+			topInset = tl and tl.Y or 0
+		end
+	end)
+	local geo = Hud.computeRedirectRect(vpW, vpH, topInset)
+
 	local dim = Kit.new("Frame", {
 		Name = "RedirectModal",
 		Size = UDim2.fromScale(1, 1),
@@ -897,19 +932,37 @@ function Hud.openRedirect(title, onConfirmFn)
 	R.redirectModal = dim
 
 	local box = Kit.card(dim, {
-		Size = UDim2.fromOffset(360, 340),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
+		Name = "RedirectBox",
+		Size = UDim2.fromOffset(geo.w, geo.h),
+		Position = UDim2.fromOffset(geo.x, geo.y),
 		BackgroundColor3 = Color3.fromRGB(16, 36, 78),
 		ZIndex = 41,
 	})
 	Kit.stroke(box, C.gold, 2)
 
+	local pad = geo.pad
+	local btnH = geo.btnH
+
 	local function renderConfirm(m)
 		for _, ch in ipairs(box:GetChildren()) do
 			if not ch:IsA("UIStroke") and not ch:IsA("UICorner") then ch:Destroy() end
 		end
-		Kit.label(box, "<b>Подтвердить перенаправление</b>", 15, { Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -28, 0, 24), TextColor3 = C.goldHi, ZIndex = 42 })
+		Kit.label(box, "<b>Подтвердить перенаправление</b>", geo.phone and 14 or 15, {
+			Name = "ConfirmTitle",
+			Position = UDim2.fromOffset(pad, 10),
+			Size = UDim2.new(1, -pad * 2 - 34, 0, 24),
+			TextColor3 = C.goldHi,
+			ZIndex = 42,
+		})
+		Kit.button(box, "✕", closeRedirectModal, {
+			Name = "CloseBtn",
+			Position = UDim2.new(1, -pad - 30, 0, 8),
+			Size = UDim2.fromOffset(30, 28),
+			BackgroundColor3 = Color3.fromRGB(54, 72, 112),
+			TextColor3 = C.text,
+			TextSize = 12,
+			ZIndex = 43,
+		})
 		local taskTxt = describeMarchTask(m)
 		local cargoTxt = formatCargo(m.cargo)
 		local warnLines = {
@@ -922,59 +975,127 @@ function Hud.openRedirect(title, onConfirmFn)
 		if cargoTxt then
 			warnLines[#warnLines + 1] = "Собранный груз (" .. cargoTxt .. ") сохранится на армии и будет доставлен домой после возвращения."
 		end
-		Kit.label(box, table.concat(warnLines, "\n"), 12, {
-			Position = UDim2.fromOffset(14, 46),
-			Size = UDim2.new(1, -28, 0, 210),
+		local warnText = table.concat(warnLines, "\n")
+		local bodyH = math.max(80, geo.h - 46 - btnH - 22)
+		local msgScroll = Kit.new("ScrollingFrame", {
+			Name = "ConfirmScroll",
+			Position = UDim2.fromOffset(pad, 42),
+			Size = UDim2.new(1, -pad * 2, 0, bodyH),
+			CanvasSize = UDim2.fromOffset(0, math.max(bodyH, 190)),
+			ScrollBarThickness = 5,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 42,
+		}, box)
+		Kit.label(msgScroll, warnText, 12, {
+			Name = "ConfirmText",
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.new(1, -8, 0, math.max(bodyH, 180)),
 			TextColor3 = C.text,
 			TextWrapped = true,
 			TextYAlignment = Enum.TextYAlignment.Top,
-			ZIndex = 42,
+			ZIndex = 43,
 		})
 		Kit.button(box, "Назад", function()
 			closeRedirectModal()
 			Hud.openRedirect(title, onConfirmFn)
-		end, { Position = UDim2.new(0, 14, 1, -48), Size = UDim2.new(0.46, -10, 0, 34), BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+		end, {
+			Name = "BackBtn",
+			Position = UDim2.new(0, pad, 1, -btnH - 12),
+			Size = UDim2.new(0.48, -pad, 0, btnH),
+			BackgroundColor3 = Color3.fromRGB(54, 72, 112),
+			TextColor3 = C.text,
+			TextSize = 12,
+			ZIndex = 43,
+		})
 		Kit.button(box, "Подтвердить", function()
 			closeRedirectModal()
 			if onConfirmFn then
 				onConfirmFn(m)
 			end
-		end, { Position = UDim2.new(0.54, -4, 1, -48), Size = UDim2.new(0.46, -10, 0, 34), BackgroundColor3 = C.red, TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+		end, {
+			Name = "ConfirmBtn",
+			Position = UDim2.new(0.52, 0, 1, -btnH - 12),
+			Size = UDim2.new(0.48, -pad, 0, btnH),
+			BackgroundColor3 = C.red,
+			TextColor3 = C.text,
+			TextSize = 12,
+			ZIndex = 43,
+		})
 	end
 
-	Kit.label(box, "<b>Перенаправить армию</b>", 15, { Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -60, 0, 24), TextColor3 = C.goldHi, ZIndex = 42 })
-	Kit.button(box, "✕", closeRedirectModal, { Position = UDim2.new(1, -40, 0, 10), Size = UDim2.fromOffset(28, 26), BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text, TextSize = 12, ZIndex = 43 })
+	Kit.label(box, "<b>Перенаправить армию</b>", geo.phone and 14 or 15, {
+		Name = "ListTitle",
+		Position = UDim2.fromOffset(pad, 10),
+		Size = UDim2.new(1, -pad * 2 - 34, 0, 24),
+		TextColor3 = C.goldHi,
+		ZIndex = 42,
+	})
+	Kit.button(box, "✕", closeRedirectModal, {
+		Name = "CloseBtn",
+		Position = UDim2.new(1, -pad - 30, 0, 8),
+		Size = UDim2.fromOffset(30, 28),
+		BackgroundColor3 = Color3.fromRGB(54, 72, 112),
+		TextColor3 = C.text,
+		TextSize = 12,
+		ZIndex = 43,
+	})
 	Kit.label(box, "Свободных армий нет. Выберите занятую армию для задачи «" .. tostring(title or "") .. "»:", 11, {
-		Position = UDim2.fromOffset(14, 38), Size = UDim2.new(1, -28, 0, 32), TextColor3 = C.sub, TextWrapped = true, ZIndex = 42,
+		Position = UDim2.fromOffset(pad, 36),
+		Size = UDim2.new(1, -pad * 2, 0, 34),
+		TextColor3 = C.sub,
+		TextWrapped = true,
+		ZIndex = 42,
 	})
 	local scroll = Kit.new("ScrollingFrame", {
-		Position = UDim2.fromOffset(12, 74),
-		Size = UDim2.new(1, -24, 1, -86),
-		CanvasSize = UDim2.fromOffset(0, #list * 66),
+		Name = "MarchList",
+		Position = UDim2.fromOffset(pad, 74),
+		Size = UDim2.new(1, -pad * 2, 1, -86),
+		CanvasSize = UDim2.fromOffset(0, #list * (geo.rowH + 6)),
 		ScrollBarThickness = 5,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ZIndex = 42,
 	}, box)
+	local selBtnW = geo.phone and 76 or 84
 	for idx, m in ipairs(list) do
 		local cargoTxt = formatCargo(m.cargo)
 		local row = Kit.card(scroll, {
-			Position = UDim2.fromOffset(0, (idx - 1) * 66),
-			Size = UDim2.new(1, -6, 0, 60),
+			Name = "Row_" .. tostring(m.id),
+			Position = UDim2.fromOffset(0, (idx - 1) * (geo.rowH + 6)),
+			Size = UDim2.new(1, -6, 0, geo.rowH),
 			BackgroundColor3 = Color3.fromRGB(24, 52, 108),
 			ZIndex = 43,
 		})
 		local line2 = describeMarchTask(m) .. (cargoTxt and (" · Груз: " .. cargoTxt) or "")
 		Kit.label(row, "<b>" .. tostring(m.cn or ("#" .. m.id)) .. "</b> · " .. Util.fmt(m.n) .. " войск", 12, {
-			Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -104, 0, 18), TextWrapped = false, ZIndex = 44,
+			Name = "RowTitle",
+			Position = UDim2.fromOffset(8, 5),
+			Size = UDim2.new(1, -selBtnW - 18, 0, 18),
+			TextWrapped = false,
+			ZIndex = 44,
 		})
 		Kit.label(row, line2, 10, {
-			Position = UDim2.fromOffset(8, 25), Size = UDim2.new(1, -104, 0, 30), TextColor3 = cargoTxt and C.goldHi or C.sub, TextWrapped = true, ZIndex = 44,
+			Name = "RowSub",
+			Position = UDim2.fromOffset(8, 25),
+			Size = UDim2.new(1, -selBtnW - 18, 0, geo.rowH - 29),
+			TextColor3 = cargoTxt and C.goldHi or C.sub,
+			TextWrapped = true,
+			ZIndex = 44,
 		})
 		Kit.button(row, "Выбрать", function()
 			renderConfirm(m)
-		end, { Position = UDim2.new(1, -88, 0.5, -14), Size = UDim2.fromOffset(80, 28), BackgroundColor3 = C.gold, TextColor3 = Color3.fromRGB(48, 26, 0), TextSize = 11, ZIndex = 44 })
+		end, {
+			Name = "PickBtn_" .. tostring(m.id),
+			Position = UDim2.new(1, -selBtnW - 6, 0.5, -16),
+			Size = UDim2.fromOffset(selBtnW, 32),
+			BackgroundColor3 = C.gold,
+			TextColor3 = Color3.fromRGB(48, 26, 0),
+			TextSize = 11,
+			ZIndex = 44,
+		})
 	end
+	return dim
 end
 
 local function actionBtnSpec(freeLabel, title, buildCmdFn)
@@ -1521,6 +1642,10 @@ local function refreshTasks()
 		R.tasksOpenBtn.BackgroundColor3 = readyCount > 0 and C.btn or Color3.fromRGB(32, 72, 146)
 		R.tasksOpenBtn.TextColor3 = readyCount > 0 and Color3.fromRGB(50, 28, 0) or C.text
 	end
+end
+
+function Hud.describeSelection(sel)
+	return describe(sel)
 end
 
 local function refreshTray()

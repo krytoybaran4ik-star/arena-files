@@ -3349,6 +3349,9 @@ local function run()
 		local gA = mkMarch(p1, c1, al.x + 2, al.z, "wait", { inf = 300, arc = 200, cav = 100 }, al.id)
 		local eB1 = mkMarch(p4, c2, al.x + 12, al.z, "out", { inf = 300, arc = 200, cav = 100 }, al.id)
 		local eB2 = mkMarch(p5, c3, al.x + 16, al.z + 4, "out", { inf = 250, arc = 150, cav = 100 }, nil)
+		-- 6.5.5: соседняя армия без стратегического приказа вступает в групповой бой
+		eB2.kind = nil
+		eB2.tid = nil
 		local pairsFound = FB.detectPairs(Mt.S.marches, S.plots or {}, function(a, b)
 			return Mt.canAttack(a.uid, b.uid, false)
 		end, Mt.S.t)
@@ -3737,45 +3740,80 @@ local function run()
 			mX1.skillId ~= nil and (mX1.skillT or 0) > 0 and mX1.rage == 0 and hpPostHeal > hpPreHeal,
 			string.format("skill=%s dur=%.1f rage=%.1f hp %.1f->%.1f", tostring(mX1.skillId), mX1.skillT or 0, mX1.rage or -1, hpPreHeal, hpPostHeal))
 
-		-- 6. Правила автоматического присоединения FieldBattles.tryJoinNearby (6.5.4)
+		-- 6. ПОЛНЫЕ правила защиты стратегических приказов в FieldBattles.tryJoinNearby (6.5.5)
 		Mt.S.marches = {}
 		FB.list = {}
 		local fCoreA = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200 })
 		local fCoreB = mkM(p3, c1, 6, 0, "wait", nil, nil, { inf = 200 })
 		local fbRule = assert(FB.start(fCoreA, fCoreB, aidA, aidB))
 
+		-- Разрешённые к автовступлению (4 вида)
 		local jAltarGuard = mkM(p2, c2, 8, 2, "wait", "altar", "war", { inf = 150 })
 		jAltarGuard.altarId = "war"
-		local jGatherer = mkM(p2, c2, 8, 4, "gather", "node", 1, { inf = 150 })
-		jGatherer.cargo = { food = 88, wood = 0, stone = 0, gold = 0 }
+		local jIdleWait = mkM(p2, c2, 8, 3, "wait", nil, nil, { inf = 120 })
+		local jFreeOut = mkM(p2, c2, 8, 4, "out", nil, nil, { inf = 120 })
+		local jRightReinf = mkM(p2, c2, 8, -8, "out", nil, nil, { inf = 150 })
+		jRightReinf.reinforceBattleId = fbRule.id
+
+		-- Запрещённые к автовступлению (все целевые приказы и конфликты)
+		local jGatherer = mkM(p2, c2, 8, 5, "gather", "node", 1, { inf = 150 })
+		jGatherer.cargo = { food = 88, wood = 12, stone = 0, gold = 0 }
 		local jOutNode = mkM(p2, c2, 8, 6, "out", "node", 2, { inf = 150 })
-		local jSiege = mkM(p2, c2, 8, -2, "out", nil, nil, { inf = 150 })
-		jSiege.siegeFlagId = 99
+		local jOutCamp = mkM(p2, c2, 8, 7, "out", "camp", 10, { inf = 150 })
+		local jOutPost = mkM(p2, c2, 8, 8, "out", "post", 11, { inf = 150 })
+		local jOutFort = mkM(p2, c2, 8, 9, "out", "fort", 12, { inf = 150 })
+		local jOutCity = mkM(p2, c2, 8, 10, "out", "city", 13, { inf = 150 })
+		local jOutAltar = mkM(p2, c2, 8, 11, "out", "altar", "abundance", { inf = 150 })
+		local jSiegeFlag = mkM(p2, c2, 8, -2, "out", nil, nil, { inf = 150 })
+		jSiegeFlag.siegeFlagId = 99
+		local jSiegeHq = mkM(p2, c2, 8, -3, "out", nil, nil, { inf = 150 })
+		jSiegeHq.siegeHqId = aidB
 		local jIntercept = mkM(p2, c2, 8, -4, "out", nil, nil, { inf = 150 })
 		jIntercept.interceptId = 88
 		local jWrongReinf = mkM(p2, c2, 8, -6, "out", nil, nil, { inf = 150 })
 		jWrongReinf.reinforceBattleId = fbRule.id + 500
-		local jRightReinf = mkM(p2, c2, 8, -8, "out", nil, nil, { inf = 150 })
-		jRightReinf.reinforceBattleId = fbRule.id
 
-		local okAG = FB.tryJoinNearby(jAltarGuard, aidA, areAlliedAid, Mt.S.t, {})
-		local okG = FB.tryJoinNearby(jGatherer, aidA, areAlliedAid, Mt.S.t, {})
-		local okON = FB.tryJoinNearby(jOutNode, aidA, areAlliedAid, Mt.S.t, {})
-		local okSg = FB.tryJoinNearby(jSiege, aidA, areAlliedAid, Mt.S.t, {})
-		local okIn = FB.tryJoinNearby(jIntercept, aidA, areAlliedAid, Mt.S.t, {})
-		local okWR = FB.tryJoinNearby(jWrongReinf, aidA, areAlliedAid, Mt.S.t, {})
-		local okRR = FB.tryJoinNearby(jRightReinf, aidA, areAlliedAid, Mt.S.t, {})
+		local function tryJ(m) return FB.tryJoinNearby(m, aidA, areAlliedAid, Mt.S.t, {}) end
+		local okAG, bidAG = tryJ(jAltarGuard)
+		local okIW, bidIW = tryJ(jIdleWait)
+		local okFO, bidFO = tryJ(jFreeOut)
+		local okRR, bidRR = tryJ(jRightReinf)
+		local okG = tryJ(jGatherer)
+		local okON = tryJ(jOutNode)
+		local okOC = tryJ(jOutCamp)
+		local okOP = tryJ(jOutPost)
+		local okOF = tryJ(jOutFort)
+		local okOCi = tryJ(jOutCity)
+		local okOA = tryJ(jOutAltar)
+		local okSF = tryJ(jSiegeFlag)
+		local okSH = tryJ(jSiegeHq)
+		local okIn = tryJ(jIntercept)
+		local okWR = tryJ(jWrongReinf)
 		local okDup = FB.reinforce(fbRule.id, jAltarGuard, aidA, areAlliedAid)
 
-		check("6.5.4: охрана алтаря (wait+altarId) помогает своим в бою и очищает старые ссылки",
-			okAG == true and jAltarGuard.fieldBattleId == fbRule.id and jAltarGuard.altarId == nil and jAltarGuard.kind == nil)
-		check("6.5.4: сбор ресурсов, поход на узел, осада, перехват и чужое подкрепление НЕ срываются",
-			okG == false and jGatherer.cargo.food == 88
-			and okON == false and okSg == false and okIn == false and okWR == false)
-		check("6.5.4: армия подкрепления СВОЕГО боя вступает корректно",
-			okRR == true and jRightReinf.fieldBattleId == fbRule.id)
-		check("6.5.4: повторное добавление того же марша в бой отклоняется (нет дубликатов)",
-			okDup == false and #fbRule.sideA == 3 and #fbRule.sideB == 1)
+		check("6.5.5: охрана алтаря (wait+altarId) вступает в бой и очищает мягкие ссылки",
+			okAG == true and bidAG == fbRule.id and jAltarGuard.fieldBattleId == fbRule.id and jAltarGuard.st == "fight" and jAltarGuard.altarId == nil and jAltarGuard.kind == nil)
+		check("6.5.5: свободная ожидающая армия (wait) вступает в бой",
+			okIW == true and bidIW == fbRule.id and jIdleWait.fieldBattleId == fbRule.id and jIdleWait.st == "fight")
+		check("6.5.5: незакреплённая армия в пути (out без цели) вступает в бой",
+			okFO == true and bidFO == fbRule.id and jFreeOut.fieldBattleId == fbRule.id and jFreeOut.st == "fight")
+		check("6.5.5: армия с reinforceBattleId СВОЕГО боя вступает именно в него",
+			okRR == true and bidRR == fbRule.id and jRightReinf.fieldBattleId == fbRule.id and jRightReinf.reinforceBattleId == nil)
+		check("6.5.5: целевые приказы camp/post/fort/city/altar/node НЕ прерываются и сохраняют kind/tid/st",
+			okOC == false and jOutCamp.kind == "camp" and jOutCamp.tid == 10 and jOutCamp.fieldBattleId == nil and jOutCamp.st == "out"
+			and okOP == false and jOutPost.kind == "post" and jOutPost.tid == 11 and jOutPost.fieldBattleId == nil
+			and okOF == false and jOutFort.kind == "fort" and jOutFort.tid == 12 and jOutFort.fieldBattleId == nil
+			and okOCi == false and jOutCity.kind == "city" and jOutCity.tid == 13 and jOutCity.fieldBattleId == nil
+			and okOA == false and jOutAltar.kind == "altar" and jOutAltar.tid == "abundance" and jOutAltar.fieldBattleId == nil
+			and okON == false and jOutNode.kind == "node" and jOutNode.tid == 2 and jOutNode.fieldBattleId == nil)
+		check("6.5.5: gather (cargo цел), siegeFlag, siegeHq, intercept и чужой reinforceBattleId НЕ срываются",
+			okG == false and jGatherer.st == "gather" and jGatherer.cargo.food == 88 and jGatherer.cargo.wood == 12 and jGatherer.fieldBattleId == nil
+			and okSF == false and jSiegeFlag.siegeFlagId == 99 and jSiegeFlag.fieldBattleId == nil
+			and okSH == false and jSiegeHq.siegeHqId == aidB and jSiegeHq.fieldBattleId == nil
+			and okIn == false and jIntercept.interceptId == 88 and jIntercept.fieldBattleId == nil
+			and okWR == false and jWrongReinf.reinforceBattleId == fbRule.id + 500 and jWrongReinf.fieldBattleId == nil)
+		check("6.5.5: повторное добавление того же марша отклоняется (sideA=5, sideB=1, без дублей)",
+			okDup == false and #fbRule.sideA == 5 and #fbRule.sideB == 1)
 	end
 
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
