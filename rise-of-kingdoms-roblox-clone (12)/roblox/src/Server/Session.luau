@@ -19,6 +19,7 @@ local Progress = require(script.Parent:WaitForChild("Progress"))
 
 local Session = {
 	pending = {}, -- uid -> { p, tries }: профили, которые не удалось сохранить при выходе (повтор записи)
+	pendingLockRelease = {}, -- uid -> true: блокировки текущего сервера, которые не удалось снять при прерванном входе
 	profiles = {}, -- uid -> профиль
 	rt = {}, -- uid -> { plot, name, player, color, noSave }
 	plots = {}, -- участки городов: { x, z, uid, index }
@@ -387,47 +388,53 @@ function Session.join(player)
 	-- профиль, не сохранённый при прошлом выходе (сбой DataStore), — самая свежая копия: берём её
 	local pend = Session.pending[uid]
 	local data, status
+	local acquiredLock = false
 	if pend then
 		Session.pending[uid] = nil
 		data, status = pend.p, "ok"
 	else
 		data, status = loadProfile(player)
+		acquiredLock = (status == "ok" or status == "new")
 	end
-	if not player.Parent then
+
+	local function abortJoin(kickMsg)
 		if pend then
 			Session.pending[uid] = pend
 		end
+		if acquiredLock then
+			acquiredLock = false
+			local relOk, relStatus = Store.releaseLock(uid)
+			if not relOk and relStatus == "error" then
+				Session.pendingLockRelease[uid] = true
+				warn("[Blockdoms] не удалось снять блокировку профиля " .. tostring(uid) .. " — поставлено в очередь повтора")
+			end
+		end
+		if kickMsg then
+			Session.kick(player, kickMsg)
+		end
+	end
+
+	if not player.Parent then
+		abortJoin(nil)
 		return
 	end
 	if status == "locked" then
-		if pend then
-			Session.pending[uid] = pend
-		end
-		Session.kick(player, "Профиль открыт на другом сервере. Попробуйте через минуту.")
+		abortJoin("Профиль открыт на другом сервере. Попробуйте через минуту.")
 		return
 	end
 	if status == "corrupt" then
-		if pend then
-			Session.pending[uid] = pend
-		end
 		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: повреждённый профиль не перезаписан")
-		Session.kick(player, "Ошибка чтения профиля. Ваш прогресс сохранён — попробуйте зайти позже или обратитесь в поддержку.")
+		abortJoin("Ошибка чтения профиля. Ваш прогресс сохранён — попробуйте зайти позже или обратитесь в поддержку.")
 		return
 	end
 	if status == "error" then
-		if pend then
-			Session.pending[uid] = pend
-		end
 		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore временно недоступен")
-		Session.kick(player, "Сервис сохранений временно недоступен. Ваш прогресс в безопасности — попробуйте зайти позже.")
+		abortJoin("Сервис сохранений временно недоступен. Ваш прогресс в безопасности — попробуйте зайти позже.")
 		return
 	end
 	if status == "offline" and not isStudioMode() then
-		if pend then
-			Session.pending[uid] = pend
-		end
 		warn("[Blockdoms] вход " .. tostring(uid) .. " отклонён: DataStore отключён на игровом сервере")
-		Session.kick(player, "Сервис сохранений недоступен. Попробуйте зайти позже.")
+		abortJoin("Сервис сохранений недоступен. Попробуйте зайти позже.")
 		return
 	end
 
@@ -439,39 +446,46 @@ function Session.join(player)
 		end
 	end
 	if not slot then
-		if pend then
-			Session.pending[uid] = pend
-		end
-		Session.kick(player, "Все города заняты. Попробуйте другой сервер.")
+		abortJoin("Все города заняты. Попробуйте другой сервер.")
 		return
 	end
 
 	local p
 	local noSave = false
-	if status == "ok" then
-		p = Util.defaults(data, Session.defaultProfile(uid))
-		local fixes = Session.validate(p)
-		if #fixes > 0 then
-			warn("[Blockdoms] профиль " .. uid .. " исправлен: " .. table.concat(fixes, ", "))
+	local okInit, initErr = pcall(function()
+		if status == "ok" then
+			p = Util.defaults(data, Session.defaultProfile(uid))
+			local fixes = Session.validate(p)
+			if #fixes > 0 then
+				warn("[Blockdoms] профиль " .. uid .. " исправлен: " .. table.concat(fixes, ", "))
+			end
+		elseif status == "new" then
+			p = Session.defaultProfile(uid)
+			-- новый игрок защищён от нападений первые Config.Protect секунд
+			p.protectUntil = os.time() + Config.Protect
+		elseif status == "offline" and isStudioMode() then
+			-- отдельный тестовый режим ТОЛЬКО для Roblox Studio без DataStore
+			p = Session.defaultProfile(uid)
+			noSave = true
+		else
+			error("unexpected_status:" .. tostring(status))
 		end
-	elseif status == "new" then
-		p = Session.defaultProfile(uid)
-		-- новый игрок защищён от нападений первые Config.Protect секунд
-		p.protectUntil = os.time() + Config.Protect
-	elseif status == "offline" and isStudioMode() then
-		-- отдельный тестовый режим ТОЛЬКО для Roblox Studio без DataStore
-		p = Session.defaultProfile(uid)
-		noSave = true
-	else
-		if pend then
-			Session.pending[uid] = pend
-		end
-		Session.kick(player, "Не удалось загрузить профиль. Попробуйте зайти позже.")
+		p.uid = uid
+		p.vip = Session.vipCheck and Session.vipCheck(uid) or false
+	end)
+	if not okInit then
+		warn("[Blockdoms] ошибка инициализации профиля " .. tostring(uid) .. ": " .. tostring(initErr))
+		abortJoin("Не удалось загрузить профиль. Попробуйте зайти позже.")
 		return
 	end
-	p.uid = uid
-	p.vip = Session.vipCheck and Session.vipCheck(uid) or false
 
+	-- повторная проверка: игрок мог отключиться во время инициализации или уже войти параллельно
+	if not player.Parent or Session.profiles[uid] or Session.plots[slot].uid then
+		abortJoin(nil)
+		return
+	end
+
+	Session.pendingLockRelease[uid] = nil
 	Session.profiles[uid] = p
 	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
 	Session.plots[slot].uid = uid
@@ -526,6 +540,17 @@ function Session.retryPending()
 			warn("[Blockdoms] повтор записи профиля " .. tostring(uid) .. " остановлен: " .. tostring(status))
 		else
 			e.tries = e.tries + 1
+		end
+	end
+	for uid in pairs(Session.pendingLockRelease) do
+		if Session.profiles[uid] then
+			Session.pendingLockRelease[uid] = nil
+		else
+			local ok, status = Store.releaseLock(uid)
+			if ok or status == "not_owned" or status == "missing" then
+				Session.pendingLockRelease[uid] = nil
+				done = done + 1
+			end
 		end
 	end
 	return done

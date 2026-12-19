@@ -128,6 +128,46 @@ function Store.save(uid, data, release)
 	return false, "error"
 end
 
+-- Безопасно снимает только блокировку текущего сервера, не затрагивая данные профиля и чужие блокировки.
+-- Возвращает (ok, status): "released" | "not_owned" | "missing" | "offline" | "error"
+function Store.releaseLock(uid)
+	if not Store.enabled or not profiles then
+		return false, "offline"
+	end
+	local key = "p_" .. uid
+	for attempt = 1, Store.retries do
+		local status = "released"
+		local ok = pcall(function()
+			profiles:UpdateAsync(key, function(old)
+				status = "released"
+				if type(old) ~= "table" then
+					status = "missing"
+					return nil
+				end
+				if not old.lock then
+					status = "released"
+					return nil
+				end
+				if old.lock.id ~= Store.session then
+					status = "not_owned"
+					return nil
+				end
+				return { data = old.data, lock = nil }
+			end)
+		end)
+		if ok then
+			if status == "not_owned" then
+				return false, "not_owned"
+			end
+			return true, status
+		end
+		if attempt < Store.retries then
+			backoff(attempt)
+		end
+	end
+	return false, "error"
+end
+
 function Store.setScore(uid, score)
 	if not Store.enabled or not board then
 		return

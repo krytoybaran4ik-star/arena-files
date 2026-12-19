@@ -142,9 +142,11 @@ game:BindToClose(function()
 			break
 		end
 		local hasPending = next(Session.pending) ~= nil
+			or next(Session.pendingLockRelease) ~= nil
 			or next(Social.pendingCredits) ~= nil
 			or next(Social.pendingCreditRem) ~= nil
 			or #Social.pendingPayouts > 0
+			or next(Social.pendingPayoutJournal) ~= nil
 		pcall(Social.flushPending)
 		if not hasPending then
 			break
