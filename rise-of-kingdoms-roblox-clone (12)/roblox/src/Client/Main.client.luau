@@ -46,6 +46,40 @@ Panels.build()
 Camera.init()
 Camera.setBounds(Config.MapSize * Config.Tile / 2 - 24)
 
+-- Адаптация HUD при изменении размера экрана или системного отступа Roblox (TopbarInset)
+local function bindLayoutEvents()
+	pcall(function()
+		local GS = game:GetService("GuiService")
+		GS:GetPropertyChangedSignal("TopbarInset"):Connect(function()
+			Hud.updateLayout()
+		end)
+	end)
+	local camConn
+	local function hookCam(cam)
+		if camConn then
+			pcall(function()
+				camConn:Disconnect()
+			end)
+			camConn = nil
+		end
+		if cam then
+			pcall(function()
+				camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+					Hud.updateLayout()
+				end)
+			end)
+		end
+	end
+	hookCam(workspace.CurrentCamera)
+	pcall(function()
+		workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			hookCam(workspace.CurrentCamera)
+			Hud.updateLayout()
+		end)
+	end)
+end
+bindLayoutEvents()
+
 ---------------------------------------------------------------- данные сервера
 
 local focused = false
@@ -57,7 +91,7 @@ local function focusOwnCity()
 	end
 	for _, c in ipairs(w.cities) do
 		if c.uid == me.uid then
-			Camera.focusOn(c.x, c.z, 150)
+			Camera.focusOn(c.x, c.z, 136)
 			return
 		end
 	end

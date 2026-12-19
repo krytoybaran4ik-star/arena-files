@@ -13,12 +13,19 @@ local MapData = require(Shared:WaitForChild("MapData"))
 local World = {}
 
 local function setupLighting()
-	Lighting.ClockTime = 14.5
+	Lighting.ClockTime = 14.2
 	Lighting.GeographicLatitude = 35
-	Lighting.Brightness = 2.2
-	Lighting.Ambient = Color3.fromRGB(120, 120, 130)
-	Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 160)
-	Lighting.FogEnd = 2000
+	Lighting.Brightness = 2.4
+	Lighting.Ambient = Color3.fromRGB(116, 122, 138)
+	Lighting.OutdoorAmbient = Color3.fromRGB(148, 156, 170)
+	Lighting.FogStart = 420
+	Lighting.FogEnd = 1600
+	Lighting.FogColor = Color3.fromRGB(190, 212, 238)
+	pcall(function()
+		Lighting.GlobalShadows = true
+		Lighting.EnvironmentDiffuseScale = 0.6
+		Lighting.EnvironmentSpecularScale = 0.5
+	end)
 
 	for _, child in ipairs(Lighting:GetChildren()) do
 		if child:IsA("Atmosphere") or child:IsA("BloomEffect") or child:IsA("SunRaysEffect") or child:IsA("ColorCorrectionEffect") then
@@ -26,29 +33,30 @@ local function setupLighting()
 		end
 	end
 	local atm = Instance.new("Atmosphere")
-	atm.Density = 0.32
-	atm.Offset = 0.25
-	atm.Color = Color3.fromRGB(199, 220, 255)
-	atm.Decay = Color3.fromRGB(106, 150, 200)
-	atm.Glare = 0.15
-	atm.Haze = 1.4
+	atm.Density = 0.24
+	atm.Offset = 0.22
+	atm.Color = Color3.fromRGB(198, 222, 255)
+	atm.Decay = Color3.fromRGB(108, 148, 200)
+	atm.Glare = 0.14
+	atm.Haze = 1.0
 	atm.Parent = Lighting
 
 	local bloom = Instance.new("BloomEffect")
-	bloom.Intensity = 0.25
-	bloom.Size = 18
-	bloom.Threshold = 0.92
+	bloom.Intensity = 0.2
+	bloom.Size = 16
+	bloom.Threshold = 0.94
 	bloom.Parent = Lighting
 
 	local rays = Instance.new("SunRaysEffect")
-	rays.Intensity = 0.06
-	rays.Spread = 0.6
+	rays.Intensity = 0.05
+	rays.Spread = 0.55
 	rays.Parent = Lighting
 
 	local cc = Instance.new("ColorCorrectionEffect")
-	cc.Saturation = 0.12
-	cc.Contrast = 0.06
-	cc.TintColor = Color3.fromRGB(255, 246, 232)
+	cc.Saturation = 0.14
+	cc.Contrast = 0.08
+	cc.Brightness = 0.02
+	cc.TintColor = Color3.fromRGB(255, 248, 235)
 	cc.Parent = Lighting
 end
 
@@ -98,42 +106,76 @@ local function buildTerrain(map)
 end
 
 local TREE_CAP = 240 -- общий лимит деревьев на карте: больше — нагрузка на клиентов без пользы
+local BUSH_CAP = 64
+local ROCK_CAP = 42
+
+local function decorPart(folder, size, pos, color, mat, shape)
+	local p = Instance.new("Part")
+	if shape then
+		p.Shape = shape
+	end
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CastShadow = false
+	p.Size = size
+	p.Position = pos
+	p.Color = color
+	p.Material = mat
+	p.Parent = folder
+	return p
+end
+
+-- Окружение вокруг центральной цитадели: каменные дорожки по 4 сторонам и тёплые маяки-фонари
+local function buildCenterPlaza(folder)
+	local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+	for _, d in ipairs(dirs) do
+		local dx, dz = d[1], d[2]
+		for step = 1, 4 do
+			local dist = 27 + step * 7
+			decorPart(folder, Vector3.new(dx ~= 0 and 5 or 7, 0.35, dz ~= 0 and 5 or 7), Vector3.new(dx * dist, 0.18, dz * dist), Color3.fromRGB(154, 144, 128), Enum.Material.Cobblestone)
+		end
+		-- Пара декоративных фонарных столбов вдоль входа
+		for _, side in ipairs({ -1, 1 }) do
+			local px = dx * 32 - dz * side * 6.5
+			local pz = dz * 32 + dx * side * 6.5
+			decorPart(folder, Vector3.new(0.6, 3.8, 0.6), Vector3.new(px, 1.9, pz), Color3.fromRGB(76, 72, 82), Enum.Material.Slate)
+			decorPart(folder, Vector3.new(0.9, 0.9, 0.9), Vector3.new(px, 4.1, pz), Color3.fromRGB(255, 206, 112), Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+end
 
 local function buildTrees(map)
 	local folder = Instance.new("Folder")
 	folder.Name = "Decor"
 	folder.Parent = Workspace
-	local n, count = map.n, 0
+	buildCenterPlaza(folder)
+	local n, count, bushes, rocks = map.n, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
 		for i = 1, n do
 			local k = (j - 1) * n + i
-			if count < TREE_CAP and map.tiles[k] == MapData.FOREST and math.random() < 0.18 then
-				local x = (i - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
-				local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
-				local s = 0.8 + math.random() * 0.6
-				local trunk = Instance.new("Part")
-				trunk.Anchored = true
-				trunk.CanCollide = false
-				trunk.CastShadow = false
-				trunk.Size = Vector3.new(1, 5 * s, 1)
-				trunk.Position = Vector3.new(x, 2.5 * s, z)
-				trunk.Color = Color3.fromRGB(110, 75, 40)
-				trunk.Material = Enum.Material.Wood
-				trunk.Parent = folder
-				local crown = Instance.new("Part")
-				crown.Shape = Enum.PartType.Ball
-				crown.Anchored = true
-				crown.CanCollide = false
-				crown.CastShadow = false
-				crown.Size = Vector3.new(5 * s, 5 * s, 5 * s)
-				crown.Position = Vector3.new(x, 6.5 * s, z)
-				crown.Color = Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60)
-				crown.Material = Enum.Material.Grass
-				crown.Parent = folder
-				count = count + 1
-				if count % 40 == 0 then
-					task.wait()
+			local t = map.tiles[k]
+			local x = (i - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
+			local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
+			local distSq = x * x + z * z
+			if distSq > 34 * 34 then
+				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.18 then
+					local s = 0.8 + math.random() * 0.6
+					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), Color3.fromRGB(110, 75, 40), Enum.Material.Wood)
+					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60), Enum.Material.Grass, Enum.PartType.Ball)
+					count = count + 1
+					if count % 40 == 0 then
+						task.wait()
+					end
+				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.012 then
+					local s = 0.8 + math.random() * 0.7
+					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56), Enum.Material.Grass, Enum.PartType.Ball)
+					bushes = bushes + 1
+				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
+					local s = 0.7 + math.random() * 0.8
+					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)), Enum.Material.Rock)
+					rocks = rocks + 1
 				end
 			end
 		end

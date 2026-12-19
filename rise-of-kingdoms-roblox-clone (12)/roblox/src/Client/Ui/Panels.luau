@@ -40,10 +40,10 @@ local function costText(cost)
 	local parts = {}
 	for _, k in ipairs(Config.Res) do
 		if cost[k] and cost[k] > 0 then
-			table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(cost[k]))
+			table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(cost[k]))
 		end
 	end
-	return table.concat(parts, "   ")
+	return table.concat(parts, " · ")
 end
 
 local function canPay(cost)
@@ -513,15 +513,16 @@ local function tasksPanel()
 	Kit.label(m.body, "Ежедневные задания обновляются каждый день по UTC.", 12, { Size = UDim2.new(1, -6, 0, 18), LayoutOrder = 0, TextColor3 = C.sub })
 	Panels.loginLabel = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 40), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	for i = 1, 4 do
-		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 64), LayoutOrder = 10 + i, BackgroundColor3 = C.card })
-		local text = Kit.label(card, "", 14, { Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -170, 0, 22) })
+		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 10 + i, BackgroundColor3 = C.card })
+		Kit.pad(card, 10)
+		local text = Kit.label(card, "", 13, { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, -158, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
 		local bg, fill = Kit.bar(card, 0, C.green)
-		bg.Position = UDim2.fromOffset(12, 38)
-		bg.Size = UDim2.new(1, -190, 0, 10)
-		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(12, 50), Size = UDim2.new(1, -190, 0, 12), TextColor3 = C.goldHi })
+		bg.Position = UDim2.fromOffset(0, 28)
+		bg.Size = UDim2.new(1, -158, 0, 10)
+		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, -158, 0, 18), TextWrapped = true, TextColor3 = C.goldHi })
 		local claim = Kit.button(card, "Забрать", function()
 			App.cmd("claim", i)
-		end, { Size = UDim2.fromOffset(140, 36), Position = UDim2.new(1, -152, 0.5, -18), TextSize = 13 })
+		end, { Size = UDim2.fromOffset(140, 36), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), TextSize = 13 })
 		questRows[i] = { card = card, text = text, fill = fill, reward = reward, claim = claim }
 	end
 end
@@ -538,18 +539,20 @@ local function refreshTasks()
 		local q = me.quests[i]
 		r.card.Visible = q ~= nil
 		if q then
-			r.text.Text = q.text .. " — " .. q.p .. "/" .. q.target
+			local icon = q.claimed and "✔ " or ((q.p >= q.target) and "★ " or "• ")
+			r.text.Text = icon .. q.text .. " — " .. q.p .. "/" .. q.target
 			r.fill.Size = UDim2.new(math.clamp(q.p / q.target, 0, 1), 0, 1, 0)
+			r.fill.BackgroundColor3 = q.claimed and C.green or ((q.p >= q.target) and C.gold or C.blue)
 			local parts = {}
 			for _, k in ipairs(Config.Res) do
 				if q.reward[k] then
-					table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(q.reward[k]))
+					table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(q.reward[k]))
 				end
 			end
 			if q.reward.xp then
 				table.insert(parts, "опыт " .. q.reward.xp)
 			end
-			r.reward.Text = "Награда: " .. table.concat(parts, " ")
+			r.reward.Text = "Награда: " .. table.concat(parts, " · ")
 			if q.claimed then
 				r.claim.Text = "Получено"
 				Kit.setEnabled(r.claim, false)
@@ -1051,6 +1054,7 @@ local function settingsPanel()
 		return App.settings.labels
 	end, function(v)
 		App.settings.labels = v
+		App.emit("labels", v)
 	end)
 	toggle("Эффекты боя", function()
 		return App.settings.fx
@@ -1126,6 +1130,56 @@ local function introPanel()
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14, BackgroundColor3 = C.btnOff, TextColor3 = C.text, LayoutOrder = 4 })
 end
 
+local function profilePanel()
+	local m = Kit.modal("profile", "Профиль игрока", 480, 500)
+	Panels.profileHead = Kit.label(m.body, "", 16, { Size = UDim2.new(1, -6, 0, 26), LayoutOrder = 1, Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+	Panels.profileMeta = Kit.label(m.body, "", 13, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, TextColor3 = C.sub })
+	local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, BackgroundColor3 = C.card })
+	Kit.pad(card, 10)
+	Panels.profileStats = Kit.label(card, "", 13, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
+	local row = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 38), LayoutOrder = 4 }, m.body)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center }, row)
+	Kit.button(row, "Рейтинг", function()
+		App.cmd("rank")
+		Kit.open("rank")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	Kit.button(row, "Настройки", function()
+		Kit.open("settings")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text })
+end
+
+local function refreshProfile()
+	local me, w = App.me, App.world
+	if not me or not Panels.profileHead then
+		return
+	end
+	local tag = (me.ally and me.ally.tag and me.ally.tag ~= "") and (" [" .. me.ally.tag .. "]") or ""
+	Panels.profileHead.Text = tostring(me.name or "Игрок") .. tag
+	local meta = {
+		"Очки: <b>" .. Util.fmt(me.score or 0) .. "</b> (лучший: " .. Util.fmt(me.best or 0) .. ")",
+		"Ратуша ур. " .. tostring(me.hall or 1) .. " · Прочность: " .. Util.fmt(me.hallHp or 0) .. "/" .. Util.fmt(me.hallMax or 0),
+		"Мир ур. " .. tostring(w and w.wl or 1) .. (me.vip and " · VIP активен" or ""),
+	}
+	if me.ally then
+		table.insert(meta, "Альянс: " .. tostring(me.ally.name or me.ally.tag))
+	end
+	if me.territory and (me.territory.pct or 0) > 0 then
+		table.insert(meta, "Бонус территорий: +" .. tostring(me.territory.pct) .. "%")
+	end
+	Panels.profileMeta.Text = table.concat(meta, "\n")
+	local st = me.stats or {}
+	local statLines = {
+		"Построено / улучшено зданий: " .. Util.fmt(st.built or 0),
+		"Обучено бойцов: " .. Util.fmt(st.trained or 0),
+		"Собрано ресурсов: " .. Util.fmt(st.gathered or 0),
+		"Побед над лагерями: " .. Util.fmt(st.camps or 0) .. " · Цитаделей: " .. Util.fmt(st.forts or 0),
+		"Отбито налётов: " .. Util.fmt(st.raids or 0),
+		"Войны: побед " .. Util.fmt(st.warWins or 0) .. " · поражений " .. Util.fmt(st.warLosses or 0),
+		"Повержено врагов: " .. Util.fmt(st.kills or 0) .. " · Потери: " .. Util.fmt(st.dead or 0),
+	}
+	Panels.profileStats.Text = table.concat(statLines, "\n")
+end
+
 ---------------------------------------------------------------- публичное API
 
 function Panels.build()
@@ -1137,6 +1191,7 @@ function Panels.build()
 	allyPanel()
 	rankPanel()
 	shopPanel()
+	profilePanel()
 	settingsPanel()
 	helpPanel()
 	introPanel()
@@ -1189,6 +1244,9 @@ function Panels.refresh()
 	end
 	if Kit.isOpen("map") then
 		refreshMap()
+	end
+	if Kit.isOpen("profile") then
+		refreshProfile()
 	end
 end
 

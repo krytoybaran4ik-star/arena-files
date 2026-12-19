@@ -11,8 +11,8 @@ local st = {
 	tfocus = Vector3.new(0, 0, 0),
 	yaw = 0.7,
 	tyaw = 0.7,
-	dist = 200,
-	tdist = 200,
+	dist = 185,
+	tdist = 185,
 	half = 440,
 	pitch = math.rad(56),
 }

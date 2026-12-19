@@ -241,27 +241,39 @@ local function anchorAt(x, y, z)
 	return a
 end
 
-local function labelOn(anchor, offset, width)
+local LABEL_SPEC = {
+	fort = { w = 178, h = 32, dist = 650 },
+	city = { w = 168, h = 30, dist = 520 },
+	region = { w = 156, h = 26, dist = 480 },
+	camp = { w = 152, h = 28, dist = 360 },
+	raid = { w = 122, h = 26, dist = 340 },
+	march = { w = 144, h = 26, dist = 300 },
+	node = { w = 112, h = 24, dist = 240 },
+}
+
+local function labelOn(anchor, offset, width, kind)
+	local spec = LABEL_SPEC[kind] or { w = width or 152, h = 28, dist = 420 }
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "Label"
-	bb.Size = UDim2.fromOffset(width or 190, 44)
+	bb.Size = UDim2.fromOffset(width or spec.w, spec.h)
 	bb.StudsOffset = Vector3.new(0, offset, 0)
-	bb.AlwaysOnTop = true
-	bb.MaxDistance = 900
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = spec.dist
+	bb.Enabled = App.settings.labels ~= false
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")
 	tl.Size = UDim2.fromScale(1, 1)
 	tl.BackgroundColor3 = Color3.fromRGB(10, 26, 56)
-	tl.BackgroundTransparency = 0.2
+	tl.BackgroundTransparency = 0.18
 	tl.TextColor3 = Color3.fromRGB(255, 233, 168)
 	tl.Font = Enum.Font.GothamBold
-	tl.TextSize = 13
+	tl.TextSize = 11
 	tl.RichText = true
 	tl.TextWrapped = true
 	tl.Parent = bb
 	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 8)
+	c.CornerRadius = UDim.new(0, 7)
 	c.Parent = tl
 	local s = Instance.new("UIStroke")
 	s.Color = Color3.fromRGB(232, 195, 106)
@@ -269,6 +281,17 @@ local function labelOn(anchor, offset, width)
 	s.Parent = tl
 	return tl
 end
+
+App.on("labels", function(on)
+	local show = on ~= false
+	for _, it in pairs(items) do
+		if it.tl and it.tl.Parent then
+			pcall(function()
+				it.tl.Parent.Enabled = show
+			end)
+		end
+	end
+end)
 
 local function getItem(key, kind, x, z, labelOffset)
 	local it = items[key]
@@ -280,12 +303,12 @@ local function getItem(key, kind, x, z, labelOffset)
 		it = { model = model, anchor = nil, tl = nil, kind = kind, sig = nil, px = x, pz = z, tx = x, tz = z, yaw = 0, lastLv = {}, parts = 0, hasAnchor = false, groups = {} }
 		if PB.anchorAcquire(ledger, it) then
 			it.anchor = anchorAt(x, 1, z)
-			it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+			it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 		end
 		items[key] = it
 	elseif not it.anchor and PB.anchorAcquire(ledger, it) then
 		it.anchor = anchorAt(x, 1, z)
-		it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+		it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 	end
 	seen[key] = true
 	curItem = it
@@ -722,13 +745,21 @@ end
 local function buildFort(it, f)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(93, 88, 102)
-	local dark = Color3.fromRGB(69, 65, 77)
-	local roof = Color3.fromRGB(163, 42, 42)
-	local hgt = 6 + math.min(f.lv, 15) * 0.4
+	local stone = Color3.fromRGB(96, 92, 108)
+	local dark = Color3.fromRGB(69, 65, 79)
+	local roof = Color3.fromRGB(168, 44, 44)
+	local goldTrim = Color3.fromRGB(238, 198, 96)
+	local hgt = 7 + math.min(f.lv, 15) * 0.4
+	-- Заметный каменный подиум с золотой окантовкой, чтобы Цитадель читалась с любого расстояния
+	part(m, Vector3.new(46, 0.7, 46), CFrame.new(f.x, 0.35, f.z), Color3.fromRGB(128, 122, 114), Enum.Material.Cobblestone)
+	for _, s in ipairs({ { 0, 23.2, 46.8, 0.6 }, { 0, -23.2, 46.8, 0.6 }, { 23.2, 0, 0.6, 46.8 }, { -23.2, 0, 0.6, 46.8 } }) do
+		part(m, Vector3.new(s[3], 0.85, s[4]), CFrame.new(f.x + s[1], 0.45, f.z + s[2]), goldTrim, Enum.Material.Metal)
+	end
 	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.Slate)
 	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.Slate)
 	cone(m, 14, 6, f.x, hgt + 16.5, f.z, roof, Enum.Material.Slate)
+	-- Золотой маяк-навершие над центральной башней
+	part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(f.x, hgt + 20.6, f.z) * CFrame.Angles(0, math.pi / 4, 0), goldTrim, Enum.Material.Neon)
 	battlement(m, f.x, hgt + 0.9, f.z + 20.6, 40, 1.2, stone, true)
 	flag(m, f.x, hgt + 17, f.z, roof, 1.1)
 	for _, sx in ipairs({ -1, 1 }) do
@@ -1083,7 +1114,7 @@ local function applyWorldInternal(w)
 			it.sig = sig
 			buildNode(it, nd)
 		end
-		setLabel(it, string.format("%s %d", Config.ResLetter[nd.t], nd.a))
+		setLabel(it, string.format("%s %d", Config.ResName[nd.t] or Config.ResLetter[nd.t], nd.a))
 	end
 	for _, m in ipairs(w.marches) do
 		local key = "march:" .. m.id
@@ -1316,9 +1347,9 @@ function Visuals.step(dt)
 			ring.Parent = root
 			local px = it.px or (it.anchor and it.anchor.Position.X) or 0
 			local pz = it.pz or (it.anchor and it.anchor.Position.Z) or 0
-			ring.CFrame = CFrame.new(px, 0.4, pz) * CFrame.Angles(0, 0, math.pi / 2)
-			ring.Size = Vector3.new(0.3, r * 2, r * 2)
-			ring.Transparency = 0.35 + 0.2 * math.sin(now * 4)
+			ring.CFrame = CFrame.new(px, 0.45, pz) * CFrame.Angles(0, 0, math.pi / 2)
+			ring.Size = Vector3.new(0.45, r * 2, r * 2)
+			ring.Transparency = 0.28 + 0.16 * math.sin(now * 4)
 		else
 			ring:Destroy()
 			ring = nil
@@ -1375,8 +1406,9 @@ local function floatText(x, y, z, text, color, size)
 	end)
 	local anchor = anchorAt(x, y, z)
 	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(140, 30)
-	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(132, 26)
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 320
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")

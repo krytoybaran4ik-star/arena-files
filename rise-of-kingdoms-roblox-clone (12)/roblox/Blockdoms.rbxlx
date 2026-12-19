@@ -9787,12 +9787,19 @@ local MapData = require(Shared:WaitForChild("MapData"))
 local World = {}
 
 local function setupLighting()
-	Lighting.ClockTime = 14.5
+	Lighting.ClockTime = 14.2
 	Lighting.GeographicLatitude = 35
-	Lighting.Brightness = 2.2
-	Lighting.Ambient = Color3.fromRGB(120, 120, 130)
-	Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 160)
-	Lighting.FogEnd = 2000
+	Lighting.Brightness = 2.4
+	Lighting.Ambient = Color3.fromRGB(116, 122, 138)
+	Lighting.OutdoorAmbient = Color3.fromRGB(148, 156, 170)
+	Lighting.FogStart = 420
+	Lighting.FogEnd = 1600
+	Lighting.FogColor = Color3.fromRGB(190, 212, 238)
+	pcall(function()
+		Lighting.GlobalShadows = true
+		Lighting.EnvironmentDiffuseScale = 0.6
+		Lighting.EnvironmentSpecularScale = 0.5
+	end)
 
 	for _, child in ipairs(Lighting:GetChildren()) do
 		if child:IsA("Atmosphere") or child:IsA("BloomEffect") or child:IsA("SunRaysEffect") or child:IsA("ColorCorrectionEffect") then
@@ -9800,29 +9807,30 @@ local function setupLighting()
 		end
 	end
 	local atm = Instance.new("Atmosphere")
-	atm.Density = 0.32
-	atm.Offset = 0.25
-	atm.Color = Color3.fromRGB(199, 220, 255)
-	atm.Decay = Color3.fromRGB(106, 150, 200)
-	atm.Glare = 0.15
-	atm.Haze = 1.4
+	atm.Density = 0.24
+	atm.Offset = 0.22
+	atm.Color = Color3.fromRGB(198, 222, 255)
+	atm.Decay = Color3.fromRGB(108, 148, 200)
+	atm.Glare = 0.14
+	atm.Haze = 1.0
 	atm.Parent = Lighting
 
 	local bloom = Instance.new("BloomEffect")
-	bloom.Intensity = 0.25
-	bloom.Size = 18
-	bloom.Threshold = 0.92
+	bloom.Intensity = 0.2
+	bloom.Size = 16
+	bloom.Threshold = 0.94
 	bloom.Parent = Lighting
 
 	local rays = Instance.new("SunRaysEffect")
-	rays.Intensity = 0.06
-	rays.Spread = 0.6
+	rays.Intensity = 0.05
+	rays.Spread = 0.55
 	rays.Parent = Lighting
 
 	local cc = Instance.new("ColorCorrectionEffect")
-	cc.Saturation = 0.12
-	cc.Contrast = 0.06
-	cc.TintColor = Color3.fromRGB(255, 246, 232)
+	cc.Saturation = 0.14
+	cc.Contrast = 0.08
+	cc.Brightness = 0.02
+	cc.TintColor = Color3.fromRGB(255, 248, 235)
 	cc.Parent = Lighting
 end
 
@@ -9872,42 +9880,76 @@ local function buildTerrain(map)
 end
 
 local TREE_CAP = 240 -- общий лимит деревьев на карте: больше — нагрузка на клиентов без пользы
+local BUSH_CAP = 64
+local ROCK_CAP = 42
+
+local function decorPart(folder, size, pos, color, mat, shape)
+	local p = Instance.new("Part")
+	if shape then
+		p.Shape = shape
+	end
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CastShadow = false
+	p.Size = size
+	p.Position = pos
+	p.Color = color
+	p.Material = mat
+	p.Parent = folder
+	return p
+end
+
+-- Окружение вокруг центральной цитадели: каменные дорожки по 4 сторонам и тёплые маяки-фонари
+local function buildCenterPlaza(folder)
+	local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+	for _, d in ipairs(dirs) do
+		local dx, dz = d[1], d[2]
+		for step = 1, 4 do
+			local dist = 27 + step * 7
+			decorPart(folder, Vector3.new(dx ~= 0 and 5 or 7, 0.35, dz ~= 0 and 5 or 7), Vector3.new(dx * dist, 0.18, dz * dist), Color3.fromRGB(154, 144, 128), Enum.Material.Cobblestone)
+		end
+		-- Пара декоративных фонарных столбов вдоль входа
+		for _, side in ipairs({ -1, 1 }) do
+			local px = dx * 32 - dz * side * 6.5
+			local pz = dz * 32 + dx * side * 6.5
+			decorPart(folder, Vector3.new(0.6, 3.8, 0.6), Vector3.new(px, 1.9, pz), Color3.fromRGB(76, 72, 82), Enum.Material.Slate)
+			decorPart(folder, Vector3.new(0.9, 0.9, 0.9), Vector3.new(px, 4.1, pz), Color3.fromRGB(255, 206, 112), Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+end
 
 local function buildTrees(map)
 	local folder = Instance.new("Folder")
 	folder.Name = "Decor"
 	folder.Parent = Workspace
-	local n, count = map.n, 0
+	buildCenterPlaza(folder)
+	local n, count, bushes, rocks = map.n, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
 		for i = 1, n do
 			local k = (j - 1) * n + i
-			if count < TREE_CAP and map.tiles[k] == MapData.FOREST and math.random() < 0.18 then
-				local x = (i - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
-				local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
-				local s = 0.8 + math.random() * 0.6
-				local trunk = Instance.new("Part")
-				trunk.Anchored = true
-				trunk.CanCollide = false
-				trunk.CastShadow = false
-				trunk.Size = Vector3.new(1, 5 * s, 1)
-				trunk.Position = Vector3.new(x, 2.5 * s, z)
-				trunk.Color = Color3.fromRGB(110, 75, 40)
-				trunk.Material = Enum.Material.Wood
-				trunk.Parent = folder
-				local crown = Instance.new("Part")
-				crown.Shape = Enum.PartType.Ball
-				crown.Anchored = true
-				crown.CanCollide = false
-				crown.CastShadow = false
-				crown.Size = Vector3.new(5 * s, 5 * s, 5 * s)
-				crown.Position = Vector3.new(x, 6.5 * s, z)
-				crown.Color = Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60)
-				crown.Material = Enum.Material.Grass
-				crown.Parent = folder
-				count = count + 1
-				if count % 40 == 0 then
-					task.wait()
+			local t = map.tiles[k]
+			local x = (i - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
+			local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
+			local distSq = x * x + z * z
+			if distSq > 34 * 34 then
+				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.18 then
+					local s = 0.8 + math.random() * 0.6
+					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), Color3.fromRGB(110, 75, 40), Enum.Material.Wood)
+					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60), Enum.Material.Grass, Enum.PartType.Ball)
+					count = count + 1
+					if count % 40 == 0 then
+						task.wait()
+					end
+				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.012 then
+					local s = 0.8 + math.random() * 0.7
+					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56), Enum.Material.Grass, Enum.PartType.Ball)
+					bushes = bushes + 1
+				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
+					local s = 0.7 + math.random() * 0.8
+					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)), Enum.Material.Rock)
+					rocks = rocks + 1
 				end
 			end
 		end
@@ -10090,8 +10132,8 @@ local st = {
 	tfocus = Vector3.new(0, 0, 0),
 	yaw = 0.7,
 	tyaw = 0.7,
-	dist = 200,
-	tdist = 200,
+	dist = 185,
+	tdist = 185,
 	half = 440,
 	pitch = math.rad(56),
 }
@@ -10513,6 +10555,40 @@ Panels.build()
 Camera.init()
 Camera.setBounds(Config.MapSize * Config.Tile / 2 - 24)
 
+-- Адаптация HUD при изменении размера экрана или системного отступа Roblox (TopbarInset)
+local function bindLayoutEvents()
+	pcall(function()
+		local GS = game:GetService("GuiService")
+		GS:GetPropertyChangedSignal("TopbarInset"):Connect(function()
+			Hud.updateLayout()
+		end)
+	end)
+	local camConn
+	local function hookCam(cam)
+		if camConn then
+			pcall(function()
+				camConn:Disconnect()
+			end)
+			camConn = nil
+		end
+		if cam then
+			pcall(function()
+				camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+					Hud.updateLayout()
+				end)
+			end)
+		end
+	end
+	hookCam(workspace.CurrentCamera)
+	pcall(function()
+		workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			hookCam(workspace.CurrentCamera)
+			Hud.updateLayout()
+		end)
+	end)
+end
+bindLayoutEvents()
+
 ---------------------------------------------------------------- данные сервера
 
 local focused = false
@@ -10524,7 +10600,7 @@ local function focusOwnCity()
 	end
 	for _, c in ipairs(w.cities) do
 		if c.uid == me.uid then
-			Camera.focusOn(c.x, c.z, 150)
+			Camera.focusOn(c.x, c.z, 136)
 			return
 		end
 	end
@@ -10951,9 +11027,12 @@ return Sfx
               <string name="Name">Hud</string>
               <ProtectedString name="Source"><![CDATA[--[[
 	Blockdoms — основной экран (StarterPlayerScripts/Client/Ui/Hud).
-	Верхняя панель с ресурсами, нижнее меню, лента походов, карточка выбранного объекта,
-	баннеры налётов и событий, подсказки обучения.
+	Адаптивный интерфейс с учётом GuiService:GetGuiInset(), единая навигация без дублей,
+	вертикальный стек баннеров событий, задания с реальным прогрессом и наградами,
+	карточка выбранного объекта с полосой прочности/строительства.
 ]]
+local GuiService = game:GetService("GuiService")
+local UIS = game:GetService("UserInputService")
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
@@ -10964,7 +11043,13 @@ local Camera = require(script.Parent.Parent:WaitForChild("Camera"))
 local Visuals = require(script.Parent.Parent:WaitForChild("Visuals"))
 
 local Hud = {}
-local R = {}
+local R = {
+	dockBtns = {},
+	hotkeyBadges = {},
+	questRows = {},
+	tasksCollapsed = false,
+	lastMetrics = nil,
+}
 local C = Kit.C
 
 local function rgb(c)
@@ -10983,103 +11068,617 @@ local DOCK = {
 	{ id = "help", text = "Помощь", key = "F1" },
 }
 
+local THREAT_EVENT_KEYS = {
+	forge = true,
+	raid = true,
+	siege = true,
+	war = true,
+	storm = true,
+	ambush = true,
+}
+
+local function hasKeyboard()
+	local ok, res = pcall(function()
+		return UIS.KeyboardEnabled == true
+	end)
+	return ok and res == true
+end
+
+local function readTopInset()
+	local ok, inset = pcall(function()
+		return GuiService:GetGuiInset()
+	end)
+	if ok and inset then
+		return math.max(0, math.floor((inset.Y or 0) + 0.5))
+	end
+	return 0
+end
+
+local function readViewport()
+	local cam = workspace.CurrentCamera
+	if cam and cam.ViewportSize and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
+		return cam.ViewportSize.X, cam.ViewportSize.Y
+	end
+	return 1280, 720
+end
+
+-- Чистый расчёт геометрии под любое разрешение и безопасный отступ Roblox
+function Hud.computeMetrics(vpW, vpH, topInset)
+	vpW = math.max(320, vpW or 1280)
+	vpH = math.max(320, vpH or 720)
+	topInset = math.max(0, topInset or 0)
+
+	local phone = vpW < 640
+	local tablet = vpW >= 640 and vpW < 1024
+	local topBarH = phone and 84 or 56
+	local topTotal = topInset + topBarH
+	local sidePad = phone and 6 or 10
+
+	local dockGap = phone and 4 or 6
+	local dockMargin = phone and 6 or 10
+	local dockAvail = vpW - dockMargin * 2
+	local dockCount = #DOCK
+	local fitBtnW = math.floor((dockAvail - dockGap * (dockCount - 1)) / dockCount)
+	local dockScroll = fitBtnW < 62
+	local dockBtnW = dockScroll and 72 or math.clamp(fitBtnW, 64, 108)
+	local dockBtnH = phone and 42 or 48
+	local dockBottom = phone and 6 or 10
+
+	local tasksW = phone and math.min(220, vpW - 16) or (tablet and 228 or 252)
+	local resChipW = phone and math.clamp(math.floor((vpW - sidePad * 2 - 12) / 4), 70, 96) or (tablet and 104 or 122)
+
+	return {
+		vpW = vpW,
+		vpH = vpH,
+		topInset = topInset,
+		phone = phone,
+		tablet = tablet,
+		topBarH = topBarH,
+		topTotal = topTotal,
+		sidePad = sidePad,
+		dockGap = dockGap,
+		dockMargin = dockMargin,
+		dockBtnW = dockBtnW,
+		dockBtnH = dockBtnH,
+		dockBottom = dockBottom,
+		dockScroll = dockScroll,
+		dockTextSize = phone and 11 or (dockBtnW < 82 and 11 or 12),
+		trayBottom = dockBottom + dockBtnH + 6,
+		tasksW = tasksW,
+		resChipW = resChipW,
+		showHotkeys = hasKeyboard() and not phone,
+		bannerMaxW = math.min(540, math.max(220, vpW - (phone and 24 or (tasksW * 2 + 40)))),
+		infoW = phone and math.min(280, vpW - 16) or 300,
+	}
+end
+
+-- Компактные векторные иконки ресурсов (работают на всех устройствах без шрифтовых проблем)
+local function makeResBadge(parent, key, col, size)
+	local f = Kit.new("Frame", {
+		BackgroundColor3 = Color3.fromRGB(16, 36, 76),
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(size, size),
+		ZIndex = 7,
+	}, parent)
+	Kit.corner(f, 7)
+	Kit.stroke(f, col, 1.3)
+	if key == "food" then
+		-- Колос / сноп еды
+		Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0.84, 0), Size = UDim2.fromScale(0.18, 0.62), ZIndex = 8 }, f)
+		Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.32, 0, 0.42, 0), Size = UDim2.fromScale(0.26, 0.16), Rotation = -32, ZIndex = 8 }, f)
+		Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.68, 0, 0.42, 0), Size = UDim2.fromScale(0.26, 0.16), Rotation = 32, ZIndex = 8 }, f)
+		Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.32, 0, 0.62, 0), Size = UDim2.fromScale(0.24, 0.14), Rotation = -32, ZIndex = 8 }, f)
+		Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.68, 0, 0.62, 0), Size = UDim2.fromScale(0.24, 0.14), Rotation = 32, ZIndex = 8 }, f)
+	elseif key == "wood" then
+		-- Дерево: ствол + две ярусные кроны
+		Kit.new("Frame", { BackgroundColor3 = Color3.fromRGB(145, 96, 52), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0.86, 0), Size = UDim2.fromScale(0.22, 0.30), ZIndex = 8 }, f)
+		local c1 = Kit.new("Frame", { BackgroundColor3 = Color3.fromRGB(92, 186, 86), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.52, 0), Size = UDim2.fromScale(0.66, 0.28), ZIndex = 9 }, f)
+		Kit.corner(c1, 4)
+		local c2 = Kit.new("Frame", { BackgroundColor3 = Color3.fromRGB(118, 214, 108), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.30, 0), Size = UDim2.fromScale(0.46, 0.26), ZIndex = 9 }, f)
+		Kit.corner(c2, 4)
+	elseif key == "stone" then
+		-- Каменный блок (грань)
+		local r1 = Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.46, 0, 0.58, 0), Size = UDim2.fromScale(0.58, 0.44), Rotation = -12, ZIndex = 8 }, f)
+		Kit.corner(r1, 3)
+		local r2 = Kit.new("Frame", { BackgroundColor3 = col:Lerp(Color3.new(1, 1, 1), 0.28), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.60, 0, 0.40, 0), Size = UDim2.fromScale(0.38, 0.30), Rotation = 18, ZIndex = 9 }, f)
+		Kit.corner(r2, 3)
+	else
+		-- Золотая монета
+		local coin = Kit.new("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromScale(0.68, 0.68), ZIndex = 8 }, f)
+		Kit.corner(coin, 99)
+		local inner = Kit.new("Frame", { BackgroundColor3 = col:Lerp(Color3.fromRGB(160, 100, 10), 0.45), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromScale(0.44, 0.44), ZIndex = 9 }, coin)
+		Kit.corner(inner, 99)
+	end
+	return f
+end
+
 local function buildTop(screen)
-	local bar = Kit.new("Frame", { Name = "TopBar", BackgroundColor3 = Color3.fromRGB(8, 20, 46), BackgroundTransparency = 0.1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54), ZIndex = 5 }, screen)
-	Kit.new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(14, 36, 80), Color3.fromRGB(6, 16, 36)), Rotation = 90 }, bar)
+	local bar = Kit.new("Frame", {
+		Name = "TopBar",
+		BackgroundColor3 = Color3.fromRGB(8, 20, 46),
+		BackgroundTransparency = 0.08,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(1, 0, 0, 56),
+		ZIndex = 5,
+	}, screen)
+	Kit.new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(16, 40, 88), Color3.fromRGB(6, 16, 36)), Rotation = 90 }, bar)
+	Kit.new("Frame", {
+		Name = "GoldLine",
+		BackgroundColor3 = C.gold,
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 0, 1.5),
+		ZIndex = 6,
+	}, bar)
+	R.topBar = bar
 
-	local logo = Kit.label(bar, "BLOCKDOMS", 15, { Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(118, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
-	R.worldLv = Kit.label(bar, "Мир ур. 1", 11, { Position = UDim2.fromOffset(10, 28), Size = UDim2.fromOffset(118, 18), TextColor3 = C.sub })
+	local content = Kit.new("Frame", {
+		Name = "Content",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(1, 0, 0, 56),
+		ZIndex = 6,
+	}, bar)
+	R.topContent = content
 
-	local right = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(330, 38), ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
-	R.score = Kit.label(right, "Очки 0", 12, { Size = UDim2.fromOffset(96, 36), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 7 })
-	R.score.BackgroundTransparency = 0
-	R.score.BackgroundColor3 = Color3.fromRGB(10, 26, 60)
-	Kit.corner(R.score, 9)
-	R.allyBtn = Kit.button(right, "Альянс", function()
-		Kit.open("ally")
-	end, { Size = UDim2.fromOffset(82, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
-	Kit.button(right, "Рейтинг", function()
-		App.cmd("rank")
-		Kit.open("rank")
-	end, { Size = UDim2.fromOffset(74, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.blue, TextColor3 = C.text })
-	Kit.button(right, "Меню", function()
+	local brand = Kit.new("Frame", { Name = "Brand", BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(132, 42), ZIndex = 6 }, content)
+	R.logo = Kit.label(brand, "BLOCKDOMS", 15, { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi, TextWrapped = false, ZIndex = 7 })
+	R.worldLv = Kit.label(brand, "Мир ур. 1", 11, { Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.sub, TextWrapped = false, ZIndex = 7 })
+	R.brand = brand
+
+	-- Верхний правый угол освобождён под профиль (очки) и меню/настройки — без дублей нижнего меню
+	local right = Kit.new("Frame", { Name = "Right", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 9), Size = UDim2.fromOffset(224, 38), ZIndex = 6 }, content)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center }, right)
+	R.scoreBtn = Kit.button(right, "Очки 0", function()
+		Kit.open("profile")
+	end, { Name = "ProfileBtn", Size = UDim2.fromOffset(134, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = C.card, TextColor3 = C.goldHi })
+	Kit.stroke(R.scoreBtn, C.gold, 1.3)
+	R.menuBtn = Kit.button(right, "Меню", function()
 		Kit.open("settings")
-	end, { Size = UDim2.fromOffset(58, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(60, 72, 100), TextColor3 = C.text })
+	end, { Name = "MenuBtn", Size = UDim2.fromOffset(80, 36), TextSize = 12, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(36, 56, 98), TextColor3 = C.text })
+	Kit.stroke(R.menuBtn, C.gold, 1.1)
+	R.right = right
 
-	local resRow = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(132, 6), Size = UDim2.new(1, -478, 0, 42), ScrollBarThickness = 0, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ZIndex = 6 }, bar)
-	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
+	local resRow = Kit.new("ScrollingFrame", {
+		Name = "Resources",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(146, 6),
+		Size = UDim2.new(1, -384, 0, 44),
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		ZIndex = 6,
+	}, content)
+	R.resLayout = Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, resRow)
+	R.resRow = resRow
 	R.res = {}
 	for _, k in ipairs(Config.Res) do
-		local chip = Kit.card(resRow, { Size = UDim2.fromOffset(118, 40), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
+		local chip = Kit.card(resRow, { Name = "Res_" .. k, Size = UDim2.fromOffset(122, 40), BackgroundColor3 = Color3.fromRGB(10, 26, 60), ZIndex = 6 })
 		Kit.stroke(chip, rgb(Config.ResColor[k]), 1.2)
-		Kit.badge(chip, Config.ResLetter[k], rgb(Config.ResColor[k]), 24).Position = UDim2.fromOffset(6, 8)
-		local amount = Kit.label(chip, "0", 13, { Position = UDim2.fromOffset(34, 2), Size = UDim2.new(1, -38, 0, 19), Font = Enum.Font.GothamBold, ZIndex = 7 })
-		local rate = Kit.label(chip, "+0/с", 10, { Position = UDim2.fromOffset(34, 21), Size = UDim2.new(1, -38, 0, 15), TextColor3 = Color3.fromRGB(150, 235, 130), ZIndex = 7 })
-		R.res[k] = { amount = amount, rate = rate, chip = chip }
+		local badge = makeResBadge(chip, k, rgb(Config.ResColor[k]), 24)
+		badge.Position = UDim2.fromOffset(6, 8)
+		local nameLbl = Kit.label(chip, Kit.resLabel(k, false), 9, { Position = UDim2.fromOffset(34, 1), Size = UDim2.new(1, -38, 0, 11), TextColor3 = C.sub, TextWrapped = false, ZIndex = 7 })
+		local amount = Kit.label(chip, "0", 12, { Position = UDim2.fromOffset(34, 12), Size = UDim2.new(1, -38, 0, 15), Font = Enum.Font.GothamBold, TextWrapped = false, ZIndex = 7 })
+		local rate = Kit.label(chip, "", 9, { Position = UDim2.fromOffset(34, 27), Size = UDim2.new(1, -38, 0, 11), TextColor3 = C.good, TextWrapped = false, Visible = false, ZIndex = 7 })
+		R.res[k] = { name = nameLbl, amount = amount, rate = rate, chip = chip, badge = badge }
 	end
 end
 
 local function buildDock(screen)
-	local dock = Kit.new("Frame", { Name = "Dock", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -10), Size = UDim2.new(1, -20, 0, 52), BackgroundTransparency = 1, ZIndex = 6 }, screen)
-	local row = Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ScrollBarThickness = 0, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ZIndex = 6 }, dock)
-	local layout = Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, row)
-	local _ = layout
-	for _, d in ipairs(DOCK) do
-		local b = Kit.button(row, d.text .. "  " .. d.key, function()
-			Hud.open(d.id)
-		end, { Size = UDim2.fromOffset(104, 46), TextSize = 13, ZIndex = 7, BackgroundColor3 = Color3.fromRGB(26, 62, 128), TextColor3 = C.text })
-		Kit.stroke(b, C.gold, 1.2)
-		R["dock_" .. d.id] = b
-	end
+	local dock = Kit.new("Frame", {
+		Name = "Dock",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -10),
+		Size = UDim2.new(1, -20, 0, 52),
+		BackgroundTransparency = 1,
+		ZIndex = 6,
+	}, screen)
+	local row = Kit.new("ScrollingFrame", {
+		Name = "DockRow",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		ZIndex = 6,
+	}, dock)
+	local layout = Kit.new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, row)
 	R.dock = dock
+	R.dockRow = row
+	R.dockLayout = layout
+	R.dockBtns = {}
+	R.hotkeyBadges = {}
+	for i, d in ipairs(DOCK) do
+		local b = Kit.button(row, d.text, function()
+			Hud.open(d.id)
+		end, {
+			Name = "Dock_" .. d.id,
+			LayoutOrder = i,
+			Size = UDim2.fromOffset(102, 46),
+			TextSize = 12,
+			TextWrapped = false,
+			ZIndex = 7,
+			BackgroundColor3 = Color3.fromRGB(22, 54, 114),
+			TextColor3 = C.text,
+		})
+		Kit.stroke(b, C.gold, 1.2)
+		-- Компактный бейдж горячей клавиши (виден только при подключённой клавиатуре)
+		local hk = Kit.new("TextLabel", {
+			Name = "Hotkey",
+			BackgroundColor3 = Color3.fromRGB(10, 24, 54),
+			BackgroundTransparency = 0.15,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -3, 0, 3),
+			Size = UDim2.fromOffset(d.key == "F1" and 20 or 16, 13),
+			Text = d.key,
+			TextColor3 = C.goldHi,
+			Font = Enum.Font.GothamBold,
+			TextSize = 8,
+			Visible = hasKeyboard(),
+			ZIndex = 8,
+		}, b)
+		Kit.corner(hk, 4)
+		R["dock_" .. d.id] = b
+		R.dockBtns[d.id] = b
+		R.hotkeyBadges[d.id] = hk
+	end
+end
+
+local function makeTaskRow(parent, idx)
+	local row = Kit.card(parent, {
+		Name = "QuestRow_" .. idx,
+		LayoutOrder = idx,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Color3.fromRGB(12, 30, 68),
+		Visible = false,
+		ZIndex = 7,
+	})
+	Kit.pad(row, 6)
+	Kit.new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, row)
+	local text = Kit.label(row, "", 12, {
+		LayoutOrder = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 8,
+	})
+	local barBg, barFill = Kit.bar(row, 0, C.blue)
+	barBg.LayoutOrder = 2
+	barBg.Size = UDim2.new(1, 0, 0, 6)
+	barBg.ZIndex = 8
+	barFill.ZIndex = 9
+	local reward = Kit.label(row, "", 10, {
+		LayoutOrder = 3,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		TextColor3 = C.goldHi,
+		Visible = false,
+		ZIndex = 8,
+	})
+	return { card = row, text = text, barBg = barBg, barFill = barFill, reward = reward }
 end
 
 local function buildPanels(screen)
 	-- лента походов над меню
-	R.tray = Kit.new("Frame", { Name = "Tray", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -66), Size = UDim2.new(1, -20, 0, 58), BackgroundTransparency = 1, ZIndex = 6 }, screen)
+	R.tray = Kit.new("Frame", {
+		Name = "Tray",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -66),
+		Size = UDim2.new(1, -20, 0, 56),
+		BackgroundTransparency = 1,
+		ZIndex = 6,
+	}, screen)
 	local trayRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 6 }, R.tray)
 	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, trayRow)
 	R.trayRow = trayRow
 
-	-- баннер налёта
-	R.alert = Kit.card(screen, { Name = "Alert", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0.88, 0, 0, 40), BackgroundColor3 = Color3.fromRGB(150, 30, 30), Visible = false, ZIndex = 8 })
-	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 40), MinSize = Vector2.new(220, 36) }, R.alert)
-	Kit.stroke(R.alert, Color3.fromRGB(255, 180, 170), 1.5)
-	R.alertText = Kit.label(R.alert, "", 13, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 9 })
+	-- вертикальный стек баннеров событий и тревог (без наложения друг на друга)
+	local banners = Kit.new("Frame", {
+		Name = "BannerStack",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 64),
+		Size = UDim2.fromOffset(520, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		ZIndex = 8,
+	}, screen)
+	Kit.new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, 6),
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, banners)
+	R.bannerStack = banners
 
-	-- баннер события
-	R.event = Kit.card(screen, { Name = "Event", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 106), Size = UDim2.new(0.88, 0, 0, 30), BackgroundColor3 = Color3.fromRGB(96, 70, 16), Visible = false, ZIndex = 8 })
-	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(520, 30), MinSize = Vector2.new(220, 28) }, R.event)
-	Kit.stroke(R.event, C.goldHi, 1.2)
-	R.eventText = Kit.label(R.event, "", 12, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
+	R.alert = Kit.card(banners, {
+		Name = "Alert",
+		LayoutOrder = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.threatRed,
+		Visible = false,
+		ZIndex = 8,
+	})
+	Kit.pad(R.alert, 6)
+	R.alertStroke = Kit.stroke(R.alert, C.threatStroke, 1.4)
+	R.alertText = Kit.label(R.alert, "", 12, {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = true,
+		Font = Enum.Font.GothamBold,
+		ZIndex = 9,
+	})
 
-	-- карточка заданий слева
-	R.tasks = Kit.frame(screen, { Name = "Tasks", Position = UDim2.fromOffset(10, 64), Size = UDim2.fromOffset(250, 150), ZIndex = 6 })
-	R.tasksTitle = Kit.label(R.tasks, "Обучение", 13, { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 18), Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi, ZIndex = 7 })
-	R.tasksText = Kit.label(R.tasks, "", 13, { Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 0, 80), TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 7 })
-	R.tasksBar, R.tasksFill = Kit.bar(R.tasks, 0, C.green)
-	R.tasksBar.Position = UDim2.fromOffset(12, 122)
-	R.tasksBar.Size = UDim2.new(1, -24, 0, 8)
+	R.event = Kit.card(banners, {
+		Name = "Event",
+		LayoutOrder = 2,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.eventBlue,
+		Visible = false,
+		ZIndex = 8,
+	})
+	Kit.pad(R.event, 5)
+	R.eventStroke = Kit.stroke(R.event, C.eventBlueStroke, 1.2)
+	R.eventText = Kit.label(R.event, "", 11, {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = true,
+		Font = Enum.Font.GothamMedium,
+		ZIndex = 9,
+	})
 
-	-- карточка выбранного объекта
-	R.info = Kit.frame(screen, { Name = "Info", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -10, 1, -118), Size = UDim2.fromOffset(300, 220), Visible = false, ZIndex = 9 })
-	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(320, 260), MinSize = Vector2.new(240, 160) }, R.info)
-	R.infoTitle = Kit.label(R.info, "", 16, { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -44, 0, 24), TextColor3 = C.goldHi, Font = Enum.Font.GothamBlack, ZIndex = 10 })
-	R.infoText = Kit.label(R.info, "", 13, { Position = UDim2.fromOffset(12, 36), Size = UDim2.new(1, -24, 0, 110), TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 10 })
-	R.infoClose = Kit.button(R.info, "X", function()
+	-- карточка заданий слева (адаптивная высота по содержимому, без обрезания текста)
+	R.tasks = Kit.frame(screen, {
+		Name = "Tasks",
+		Position = UDim2.fromOffset(10, 66),
+		Size = UDim2.fromOffset(252, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		ZIndex = 6,
+	})
+	Kit.pad(R.tasks, 8)
+	Kit.new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, R.tasks)
+
+	local header = Kit.new("Frame", { Name = "Header", LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), ZIndex = 7 }, R.tasks)
+	R.tasksTitle = Kit.label(header, "Задания дня", 13, {
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		Font = Enum.Font.GothamBlack,
+		TextColor3 = C.goldHi,
+		TextWrapped = false,
+		ZIndex = 8,
+	})
+	R.tasksToggle = Kit.button(header, "–", function()
+		R.tasksCollapsed = not R.tasksCollapsed
+		R.tasksToggle.Text = R.tasksCollapsed and "+" or "–"
+		if R.tasksBody then
+			R.tasksBody.Visible = not R.tasksCollapsed
+		end
+	end, {
+		Name = "TasksToggle",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(22, 20),
+		TextSize = 13,
+		BackgroundColor3 = Color3.fromRGB(30, 56, 108),
+		TextColor3 = C.goldHi,
+		ZIndex = 9,
+	})
+
+	R.tasksBody = Kit.new("Frame", {
+		Name = "Body",
+		LayoutOrder = 2,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		ZIndex = 7,
+	}, R.tasks)
+	Kit.new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, R.tasksBody)
+
+	-- Текст обучения (используется только во время туториала)
+	R.tasksText = Kit.label(R.tasksBody, "", 12, {
+		LayoutOrder = 0,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Visible = false,
+		ZIndex = 8,
+	})
+	R.tasksBar, R.tasksFill = Kit.bar(R.tasksBody, 0, C.green)
+	R.tasksBar.LayoutOrder = 1
+	R.tasksBar.Size = UDim2.new(1, 0, 0, 7)
+	R.tasksBar.Visible = false
+
+	R.questRows = {}
+	for i = 1, 4 do
+		R.questRows[i] = makeTaskRow(R.tasksBody, 10 + i)
+	end
+
+	R.tasksOpenBtn = Kit.button(R.tasksBody, "Открыть задания", function()
+		Kit.open("tasks")
+	end, {
+		Name = "OpenTasksBtn",
+		LayoutOrder = 20,
+		Size = UDim2.new(1, 0, 0, 26),
+		TextSize = 11,
+		BackgroundColor3 = Color3.fromRGB(32, 72, 146),
+		TextColor3 = C.text,
+		Visible = false,
+		ZIndex = 8,
+	})
+
+	-- карточка выбранного объекта (с полосой реального прогресса строительства / прочности)
+	R.info = Kit.frame(screen, {
+		Name = "Info",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -10, 1, -124),
+		Size = UDim2.fromOffset(300, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		ZIndex = 9,
+	})
+	Kit.pad(R.info, 12)
+	Kit.new("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, R.info)
+
+	local infoHdr = Kit.new("Frame", { LayoutOrder = 1, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26), ZIndex = 10 }, R.info)
+	R.infoTitle = Kit.label(infoHdr, "", 15, {
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(1, -34, 1, 0),
+		TextColor3 = C.goldHi,
+		Font = Enum.Font.GothamBlack,
+		TextWrapped = true,
+		ZIndex = 10,
+	})
+	R.infoClose = Kit.button(infoHdr, "X", function()
 		Hud.select(nil)
-	end, { Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -36, 0, 8), BackgroundColor3 = C.red, TextColor3 = C.text, ZIndex = 11 })
-	R.infoA = Kit.button(R.info, "", function()
+	end, {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.fromOffset(26, 26),
+		BackgroundColor3 = C.red,
+		TextColor3 = C.text,
+		TextSize = 12,
+		ZIndex = 11,
+	})
+
+	R.infoBar, R.infoFill = Kit.bar(R.info, 0, C.green)
+	R.infoBar.LayoutOrder = 2
+	R.infoBar.Size = UDim2.new(1, 0, 0, 8)
+	R.infoBar.Visible = false
+	R.infoBar.ZIndex = 10
+	R.infoFill.ZIndex = 11
+
+	R.infoText = Kit.label(R.info, "", 12, {
+		LayoutOrder = 3,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 10,
+	})
+
+	local infoBtns = Kit.new("Frame", { LayoutOrder = 4, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 36), ZIndex = 10 }, R.info)
+	R.infoA = Kit.button(infoBtns, "", function()
 		Hud.infoAction("A")
-	end, { Size = UDim2.new(0.5, -16, 0, 36), Position = UDim2.fromOffset(12, 0), ZIndex = 11 })
-	R.infoB = Kit.button(R.info, "", function()
+	end, { Size = UDim2.new(0.5, -4, 1, 0), Position = UDim2.fromOffset(0, 0), TextSize = 12, ZIndex = 11 })
+	R.infoB = Kit.button(infoBtns, "", function()
 		Hud.infoAction("B")
-	end, { Size = UDim2.new(0.5, -16, 0, 36), Position = UDim2.new(0.5, 4, 0, 0), BackgroundColor3 = C.blue, TextColor3 = C.text, ZIndex = 11 })
-	R.infoA.AnchorPoint = Vector2.new(0, 1)
-	R.infoA.Position = UDim2.new(0, 12, 1, -12)
-	R.infoB.AnchorPoint = Vector2.new(0, 1)
-	R.infoB.Position = UDim2.new(0.5, 4, 1, -12)
+	end, { Size = UDim2.new(0.5, -4, 1, 0), Position = UDim2.new(0.5, 4, 0, 0), BackgroundColor3 = C.blue, TextColor3 = C.text, TextSize = 12, ZIndex = 11 })
+end
+
+-- Применяет адаптивную геометрию с учётом ViewportSize и GuiService:GetGuiInset()
+function Hud.applyLayout(vpW, vpH, topInset)
+	local m = Hud.computeMetrics(vpW, vpH, topInset)
+	R.lastMetrics = m
+	if not R.topBar then
+		return m
+	end
+
+	R.topBar.Size = UDim2.new(1, 0, 0, m.topTotal)
+	R.topContent.Position = UDim2.fromOffset(0, m.topInset)
+	R.topContent.Size = UDim2.new(1, 0, 0, m.topBarH)
+
+	if m.phone then
+		R.brand.Position = UDim2.fromOffset(m.sidePad, 4)
+		R.brand.Size = UDim2.fromOffset(118, 34)
+		R.logo.TextSize = 13
+		R.worldLv.TextSize = 10
+		R.right.Position = UDim2.new(1, -m.sidePad, 0, 4)
+		R.right.Size = UDim2.fromOffset(194, 34)
+		R.scoreBtn.Size = UDim2.fromOffset(116, 32)
+		R.menuBtn.Size = UDim2.fromOffset(68, 32)
+		R.resRow.Position = UDim2.fromOffset(m.sidePad, 40)
+		R.resRow.Size = UDim2.new(1, -m.sidePad * 2, 0, 40)
+	else
+		R.brand.Position = UDim2.fromOffset(m.sidePad, 6)
+		R.brand.Size = UDim2.fromOffset(132, 42)
+		R.logo.TextSize = 15
+		R.worldLv.TextSize = 11
+		R.right.Position = UDim2.new(1, -m.sidePad, 0, 9)
+		R.right.Size = UDim2.fromOffset(224, 38)
+		R.scoreBtn.Size = UDim2.fromOffset(134, 36)
+		R.menuBtn.Size = UDim2.fromOffset(80, 36)
+		R.resRow.Position = UDim2.fromOffset(146, 6)
+		R.resRow.Size = UDim2.new(1, -384, 0, 44)
+	end
+
+	for _, k in ipairs(Config.Res) do
+		local r = R.res[k]
+		if r then
+			r.chip.Size = UDim2.fromOffset(m.resChipW, m.phone and 36 or 40)
+			r.name.Text = Kit.resLabel(k, m.phone or m.tablet)
+			if m.phone then
+				r.badge.Size = UDim2.fromOffset(20, 20)
+				r.badge.Position = UDim2.fromOffset(4, 8)
+				r.name.Position = UDim2.fromOffset(27, 1)
+				r.amount.Position = UDim2.fromOffset(27, 12)
+				r.rate.Position = UDim2.fromOffset(27, 24)
+			else
+				r.badge.Size = UDim2.fromOffset(24, 24)
+				r.badge.Position = UDim2.fromOffset(6, 8)
+				r.name.Position = UDim2.fromOffset(34, 1)
+				r.amount.Position = UDim2.fromOffset(34, 12)
+				r.rate.Position = UDim2.fromOffset(34, 27)
+			end
+		end
+	end
+
+	-- Нижнее меню: выравнивание по центру когда всё помещается, и по левому краю при скролле на узких телефонах
+	R.dock.Position = UDim2.new(0.5, 0, 1, -m.dockBottom)
+	R.dock.Size = UDim2.new(1, -m.dockMargin * 2, 0, m.dockBtnH + 4)
+	R.dockLayout.Padding = UDim.new(0, m.dockGap)
+	R.dockLayout.HorizontalAlignment = m.dockScroll and Enum.HorizontalAlignment.Left or Enum.HorizontalAlignment.Center
+	for id, b in pairs(R.dockBtns) do
+		b.Size = UDim2.fromOffset(m.dockBtnW, m.dockBtnH)
+		b.TextSize = m.dockTextSize
+		local hk = R.hotkeyBadges[id]
+		if hk then
+			hk.Visible = m.showHotkeys
+		end
+	end
+
+	R.tray.Position = UDim2.new(0.5, 0, 1, -m.trayBottom)
+	R.bannerStack.Position = UDim2.new(0.5, 0, 0, m.topTotal + 6)
+	R.bannerStack.Size = UDim2.fromOffset(m.bannerMaxW, 0)
+
+	local tasksTop = m.topTotal + (m.phone and 54 or 8)
+	R.tasks.Position = UDim2.fromOffset(m.sidePad, tasksTop)
+	R.tasks.Size = UDim2.fromOffset(m.tasksW, 0)
+
+	R.info.Position = UDim2.new(1, -m.sidePad, 1, -(m.trayBottom + 60))
+	R.info.Size = UDim2.fromOffset(m.infoW, 0)
+
+	Kit.setToastOffset(m.topTotal + 88)
+	return m
+end
+
+function Hud.updateLayout()
+	local vpW, vpH = readViewport()
+	return Hud.applyLayout(vpW, vpH, readTopInset())
+end
+
+function Hud.getLayoutMetrics()
+	return R.lastMetrics
 end
 
 function Hud.build(screen)
@@ -11087,6 +11686,7 @@ function Hud.build(screen)
 	buildPanels(screen)
 	buildDock(screen)
 	Kit.init(screen)
+	Hud.updateLayout()
 end
 
 -- Открыть панель из нижнего меню (или по клавише)
@@ -11110,6 +11710,10 @@ function Hud.open(id)
 		Kit.open("shop")
 	elseif id == "help" then
 		Kit.open("help")
+	elseif id == "profile" then
+		Kit.open("profile")
+	elseif id == "settings" then
+		Kit.open("settings")
 	end
 end
 
@@ -11137,7 +11741,16 @@ local function findIn(list, id)
 	return nil
 end
 
--- Карточка для выбранного объекта: текст и до двух кнопок
+local function hpColor(frac)
+	if frac >= 0.6 then
+		return C.green
+	elseif frac >= 0.3 then
+		return C.gold
+	end
+	return C.red
+end
+
+-- Карточка для выбранного объекта: текст, до двух кнопок и реальный прогресс { frac, col } | nil
 local function describe(sel)
 	local w, me = App.world, App.me
 	if not w or not me then
@@ -11153,8 +11766,10 @@ local function describe(sel)
 		if c.wall > 0 then
 			table.insert(lines, "Стена ур. " .. c.wall .. " · башня ур. " .. c.tower)
 		end
+		local hpFrac = (c.hallMax and c.hallMax > 0) and math.clamp(c.hallHp / c.hallMax, 0, 1) or nil
+		local prog = hpFrac and { frac = hpFrac, col = hpColor(hpFrac) } or nil
 		if own then
-			return c.name .. " (ваш город)", table.concat(lines, "\n"), { text = "Строить", fn = function() Kit.open("build") end }, { text = "Поход", fn = function() Hud.open("march") end }
+			return c.name .. " (ваш город)", table.concat(lines, "\n"), { text = "Строить", fn = function() Kit.open("build") end }, { text = "Поход", fn = function() Hud.open("march") end }, prog
 		end
 		local title = c.name .. (c.tag ~= "" and (" [" .. c.tag .. "]") or "")
 		local text = table.concat(lines, "\n") .. "\nСчёт: " .. Util.fmt(c.score)
@@ -11168,7 +11783,7 @@ local function describe(sel)
 			local mine = war.a == me.uid and war.pa or war.pb
 			local theirs = war.a == me.uid and war.pb or war.pa
 			text = text .. "\nВойна: очки " .. mine .. ":" .. theirs .. " · до конца " .. fmtSec(war.left)
-			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, { text = "Мир", fn = function() App.cmd("war_peace", c.uid) end }
+			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, { text = "Мир", fn = function() App.cmd("war_peace", c.uid) end }, prog
 		end
 		local allyWar = nil
 		local myAllyId = me.ally and me.ally.id or 0
@@ -11182,15 +11797,15 @@ local function describe(sel)
 		end
 		if allyWar then
 			text = text .. "\nВойна альянсов: [" .. tostring(allyWar.tag or c.tag) .. "] · до конца " .. fmtSec(allyWar.left or 0)
-			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, nil
+			return title, text, { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "city", tid = c.uid }) end }, nil, prog
 		end
 		if myAllyId ~= 0 and c.allyId == myAllyId then
-			return title, text .. "\nГород вашего альянса", nil, nil
+			return title, text .. "\nГород вашего альянса", nil, nil, prog
 		end
 		if c.protected then
-			return title, text .. "\nЗащита новичка: войну объявить нельзя", nil, nil
+			return title, text .. "\nЗащита новичка: войну объявить нельзя", nil, nil, prog
 		end
-		return title, text, { text = "Объявить войну", fn = function() App.cmd("war_declare", c.uid) end }, nil
+		return title, text, { text = "Объявить войну", fn = function() App.cmd("war_declare", c.uid) end }, nil, prog
 	elseif sel.kind == "bld" then
 		local c = cityOf(sel.uid)
 		local def = Config.Buildings[sel.t]
@@ -11207,13 +11822,20 @@ local function describe(sel)
 			return nil
 		end
 		local lines = {}
+		local prog = nil
 		if b.left > 0 then
 			table.insert(lines, "Строится: " .. fmtSec(b.left) .. " (уровень " .. b.to .. ")")
+			local okT, totalT = pcall(function()
+				return Config.buildTime and Config.buildTime(sel.t, b.to) or nil
+			end)
+			if okT and type(totalT) == "number" and totalT > 0 then
+				prog = { frac = math.clamp(1 - b.left / totalT, 0, 1), col = C.gold }
+			end
 		else
 			table.insert(lines, "Уровень " .. b.lv .. " из " .. Config.maxLevel(sel.t, c.hall))
 		end
 		if def.res and b.lv > 0 then
-			table.insert(lines, "Производит: " .. Config.ResName[def.res] .. " +" .. string.format("%.1f", Config.rate(sel.t, b.lv)) .. "/с")
+			table.insert(lines, "Производит: " .. Kit.resLabel(def.res) .. " +" .. string.format("%.1f", Config.rate(sel.t, b.lv)) .. "/с")
 		end
 		if def.trains then
 			table.insert(lines, "Очередь обучения: " .. (b.qn or 0) .. " из " .. Config.QueueMax)
@@ -11231,13 +11853,14 @@ local function describe(sel)
 		if ownBld and def.trains and b.lv > 0 and b.left <= 0 then
 			bb = { text = "Обучить 50", fn = function() App.cmd("train", sel.t, def.trains, 50) end }
 		end
-		return (ownBld and def.name or (def.name .. " (" .. c.name .. ")")), table.concat(lines, "\n"), a, bb
+		return (ownBld and def.name or (def.name .. " (" .. c.name .. ")")), table.concat(lines, "\n"), a, bb, prog
 	elseif sel.kind == "camp" then
 		local c = findIn(w.camps, sel.id)
 		if not c then
 			return nil
 		end
-		local pct = c.wallMax > 0 and math.floor(100 * c.wall / c.wallMax + 0.5) or 0
+		local frac = c.wallMax > 0 and math.clamp(c.wall / c.wallMax, 0, 1) or 0
+		local pct = math.floor(100 * frac + 0.5)
 		local text = "Войск: " .. Util.fmt(c.n) .. "\nСтена: " .. pct .. "%\nДобыча: еда, дерево, камень, золото"
 		local atk = { text = "Атаковать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "camp", tid = c.id }) end }
 		if c.post then
@@ -11252,21 +11875,25 @@ local function describe(sel)
 				end
 			end
 		end
-		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, atk, nil
+		return (c.post and ("Региональная крепость · регион " .. c.region) or ("Лагерь варваров ур. " .. c.lv)), text, atk, nil, c.wallMax > 0 and { frac = frac, col = hpColor(frac) } or nil
 	elseif sel.kind == "fort" then
 		local f = w.fort
 		if not f or f.id ~= sel.id then
 			return nil
 		end
-		local text = "Уровень мира: " .. f.lv .. "\nГарнизон: " .. Util.fmt(f.n) .. "\nСтена: " .. (f.wallMax > 0 and math.floor(100 * f.wall / f.wallMax + 0.5) or 0) .. "%\nПобедите вместе с союзниками: походы бьются вместе."
-		return "Цитадель мира", text, { text = "Штурм", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "fort", tid = f.id }) end }, nil
+		local frac = f.wallMax > 0 and math.clamp(f.wall / f.wallMax, 0, 1) or 0
+		local pct = math.floor(100 * frac + 0.5)
+		local text = "Уровень мира: " .. f.lv .. "\nГарнизон: " .. Util.fmt(f.n) .. "\nСтена: " .. pct .. "%\nПобедите вместе с союзниками: походы бьются вместе."
+		return "Цитадель мира", text, { text = "Штурм", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "fort", tid = f.id }) end }, nil, f.wallMax > 0 and { frac = frac, col = hpColor(frac) } or nil
 	elseif sel.kind == "node" then
 		local nd = findIn(w.nodes, sel.id)
 		if not nd then
 			return nil
 		end
-		local text = Config.ResName[nd.t] .. ": " .. Util.fmt(nd.a) .. " из " .. Util.fmt(nd.m) .. "\nЧужой поход на этот ресурс начнёт дуэль."
-		return "Ресурс: " .. Config.ResName[nd.t], text, { text = "Собирать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "node", tid = nd.id }) end }, nil
+		local rName = Kit.resLabel(nd.t)
+		local frac = (nd.m and nd.m > 0) and math.clamp(nd.a / nd.m, 0, 1) or nil
+		local text = rName .. ": " .. Util.fmt(nd.a) .. " из " .. Util.fmt(nd.m) .. "\nЧужой поход на этот ресурс начнёт дуэль."
+		return "Ресурс: " .. rName, text, { text = "Собирать", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "node", tid = nd.id }) end }, nil, frac and { frac = frac, col = rgb(Config.ResColor[nd.t] or { 70, 170, 90 }) } or nil
 	elseif sel.kind == "march" then
 		local m = findIn(w.marches, sel.id)
 		if not m then
@@ -11276,15 +11903,15 @@ local function describe(sel)
 		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор ресурсов", back = "Возвращается" })[m.st] or ""
 		local text = "Войск: " .. Util.fmt(m.n) .. "\nСостояние: " .. st .. "\nВладелец: " .. m.owner
 		if own and m.st ~= "back" then
-			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil
+			return m.cn, text, { text = "Отозвать", fn = function() App.cmd("recall", m.id) end }, nil, nil
 		end
-		return m.cn, text, nil, nil
+		return m.cn, text, nil, nil, nil
 	elseif sel.kind == "raid" then
 		local r = findIn(w.raids, sel.id)
 		if not r then
 			return nil
 		end
-		return "Отряд врага", "Войск: " .. Util.fmt(r.n) .. "\nИдёт к городу игрока. Оборону держит гарнизон и стена.", nil, nil
+		return "Отряд врага", "Войск: " .. Util.fmt(r.n) .. "\nИдёт к городу игрока. Оборону держит гарнизон и стена.", nil, nil, nil
 	end
 	return nil
 end
@@ -11305,7 +11932,7 @@ local function fillInfo()
 		R.info.Visible = false
 		return
 	end
-	local title, text, a, b = describe(sel)
+	local title, text, a, b, prog = describe(sel)
 	if not title then
 		App.sel = nil
 		R.info.Visible = false
@@ -11315,13 +11942,19 @@ local function fillInfo()
 	R.info.Visible = true
 	R.infoTitle.Text = title
 	R.infoText.Text = text
+	if prog and prog.frac ~= nil then
+		R.infoBar.Visible = true
+		R.infoFill.Size = UDim2.new(math.clamp(prog.frac, 0, 1), 0, 1, 0)
+		R.infoFill.BackgroundColor3 = prog.col or C.green
+	else
+		R.infoBar.Visible = false
+	end
 	setBtn(R.infoA, a)
 	setBtn(R.infoB, b)
 	R.actA = a and a.fn or nil
 	R.actB = b and b.fn or nil
 end
 
--- Выбрать объект (sel = { kind, id | uid, t } или nil)
 function Hud.select(sel)
 	App.sel = sel
 	if sel == nil then
@@ -11336,7 +11969,7 @@ function Hud.select(sel)
 		if sel.kind == "city" or sel.kind == "bld" then
 			local c = cityOf(sel.uid)
 			if c then
-				Camera.focusOn(c.x, c.z, 130)
+				Camera.focusOn(c.x, c.z, 132)
 			end
 		elseif sel.kind == "camp" then
 			local c = findIn(w.camps, sel.id)
@@ -11349,13 +11982,12 @@ function Hud.select(sel)
 				Camera.focusOn(n.x, n.z, 110)
 			end
 		elseif sel.kind == "fort" and w.fort then
-			Camera.focusOn(w.fort.x, w.fort.z, 170)
+			Camera.focusOn(w.fort.x, w.fort.z, 145)
 		end
 	end
 	fillInfo()
 end
 
--- Кнопки карточки выбора вызывают сохранённые действия
 function Hud.infoAction(which)
 	local fn = which == "A" and R.actA or R.actB
 	if fn then
@@ -11373,15 +12005,25 @@ local function refreshTop()
 	for _, k in ipairs(Config.Res) do
 		local r = R.res[k]
 		r.amount.Text = Util.fmt(me.res[k]) .. "/" .. Util.fmt(me.cap)
-		r.rate.Text = "+" .. string.format("%.1f", me.rate[k]) .. "/с"
-	end
-	R.score.Text = "Очки " .. Util.fmt(me.score)
-	R.allyBtn.Text = me.ally and ("[" .. me.ally.tag .. "]") or "Альянс"
-	if w then
-		R.worldLv.Text = "Мир ур. " .. w.wl .. (me.vip and " · VIP" or "")
-		if me.territory and me.territory.pct > 0 then
-			R.worldLv.Text = R.worldLv.Text .. " · территории +" .. me.territory.pct .. "%"
+		local rateVal = tonumber(me.rate and me.rate[k]) or 0
+		if rateVal > 0.01 then
+			r.rate.Visible = true
+			r.rate.Text = "+" .. string.format("%.1f", rateVal) .. "/с"
+		else
+			r.rate.Visible = false
+			r.rate.Text = ""
 		end
+	end
+	R.scoreBtn.Text = "Очки " .. Util.fmt(me.score)
+	if w then
+		local meta = "Мир ур. " .. w.wl
+		if me.vip then
+			meta = meta .. " · VIP"
+		end
+		if me.territory and me.territory.pct > 0 then
+			meta = meta .. " · +" .. me.territory.pct .. "%"
+		end
+		R.worldLv.Text = meta
 	end
 end
 
@@ -11399,13 +12041,17 @@ local function refreshAlerts()
 		end
 	end
 	if inbound then
+		-- Налёты и активные атаки: красно-оранжевые оттенки
 		R.alert.Visible = true
 		R.alertText.Text = mine.st == "fight" and "НАЛЁТ У ВАШИХ ВОРОТ! Оборона держит бой" or ("ОТРЯД ВРАГА ИДЁТ К ГОРОДУ: " .. Util.fmt(mine.n) .. " бойцов")
-		R.alert.BackgroundColor3 = mine.st == "fight" and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(150, 60, 20)
+		R.alert.BackgroundColor3 = mine.st == "fight" and C.threatRed or C.threatOrange
+		R.alertStroke.Color = C.threatStroke
 	elseif me.raidEta and me.raidEta <= 30 then
+		-- Разведка: синие оттенки
 		R.alert.Visible = true
 		R.alertText.Text = "Разведка: следующий налёт через " .. fmtSec(me.raidEta)
-		R.alert.BackgroundColor3 = Color3.fromRGB(120, 80, 20)
+		R.alert.BackgroundColor3 = C.eventBlue
+		R.alertStroke.Color = C.eventBlueStroke
 	else
 		local war = nil
 		for _, x in ipairs(w.wars or {}) do
@@ -11414,14 +12060,14 @@ local function refreshAlerts()
 			end
 		end
 		if war then
-			local mine = war.a == me.uid and war.pa or war.pb
-			local theirs = war.a == me.uid and war.pb or war.pa
+			local myPts = war.a == me.uid and war.pa or war.pb
+			local foePts = war.a == me.uid and war.pb or war.pa
 			local foe = war.a == me.uid and war.nb or war.na
 			R.alert.Visible = true
-			R.alertText.Text = "ВОЙНА с " .. foe .. " · очки " .. mine .. ":" .. theirs .. " · до конца " .. fmtSec(war.left)
-			R.alert.BackgroundColor3 = Color3.fromRGB(30, 70, 150)
+			R.alertText.Text = "ВОЙНА с " .. foe .. " · очки " .. myPts .. ":" .. foePts .. " · до конца " .. fmtSec(war.left)
+			R.alert.BackgroundColor3 = C.threatOrange
+			R.alertStroke.Color = C.threatStroke
 		else
-			R.alert.Visible = false
 			local aw = nil
 			if me.ally then
 				for _, x in ipairs(me.allyWars or {}) do
@@ -11431,13 +12077,19 @@ local function refreshAlerts()
 			if aw then
 				R.alert.Visible = true
 				R.alertText.Text = "ВОЙНА АЛЬЯНСОВ с [" .. aw.enemy .. "] · очки " .. aw.mine .. ":" .. aw.theirs .. " · " .. fmtSec(aw.left)
-				R.alert.BackgroundColor3 = Color3.fromRGB(110, 40, 140)
+				R.alert.BackgroundColor3 = C.threatRed
+				R.alertStroke.Color = C.threatStroke
+			else
+				R.alert.Visible = false
 			end
 		end
 	end
 	if w.ev then
+		local isThreat = THREAT_EVENT_KEYS[tostring(w.ev.key or "")] == true
 		R.event.Visible = true
 		R.eventText.Text = "СОБЫТИЕ: " .. w.ev.name .. " — " .. w.ev.text .. " (" .. fmtSec(w.ev.left) .. ")"
+		R.event.BackgroundColor3 = isThreat and C.threatOrange or C.eventBlue
+		R.eventStroke.Color = isThreat and C.threatStroke or C.eventBlueStroke
 	else
 		R.event.Visible = false
 	end
@@ -11449,23 +12101,74 @@ local function refreshTasks()
 		return
 	end
 	if me.tut and me.tut > 0 and me.tutText then
-		R.tasksTitle.Text = "Обучение · шаг " .. me.tut .. " из " .. me.tutTotal
+		R.tasksTitle.Text = "Обучение · шаг " .. me.tut .. "/" .. me.tutTotal
 		R.tasksText.Text = me.tutText
-		R.tasksFill.Size = UDim2.new((me.tut - 1) / me.tutTotal, 0, 1, 0)
-		R.tasksBar.Visible = true
+		R.tasksText.Visible = true
+		local frac = me.tutTotal > 0 and math.clamp((me.tut - 1) / me.tutTotal, 0, 1) or 0
+		R.tasksBar.Visible = frac > 0
+		R.tasksFill.Size = UDim2.new(frac, 0, 1, 0)
+		R.tasksFill.BackgroundColor3 = C.gold
+		for i = 1, 4 do
+			R.questRows[i].card.Visible = false
+		end
+		R.tasksOpenBtn.Visible = false
 	else
-		local done, total = 0, #me.quests
-		local lines = {}
-		for _, q in ipairs(me.quests) do
-			if q.claimed then
-				done = done + 1
+		R.tasksText.Visible = false
+		R.tasksBar.Visible = false
+		local done, readyCount, total = 0, 0, #me.quests
+		for i = 1, 4 do
+			local row = R.questRows[i]
+			local q = me.quests[i]
+			row.card.Visible = q ~= nil
+			if q then
+				local p = math.min(q.target, math.floor(q.p or 0))
+				local frac = q.target > 0 and math.clamp(p / q.target, 0, 1) or 0
+				local isReady = (p >= q.target) and not q.claimed
+				if q.claimed then
+					done = done + 1
+				elseif isReady then
+					readyCount = readyCount + 1
+				end
+				local icon = q.claimed and "✔ " or (isReady and "★ " or "• ")
+				local txtCol = q.claimed and C.good or (isReady and C.goldHi or C.text)
+				row.text.Text = icon .. q.text .. "  <b>" .. p .. "/" .. q.target .. "</b>"
+				row.text.TextColor3 = txtCol
+				row.barBg.Visible = q.target > 0
+				row.barFill.Size = UDim2.new(frac, 0, 1, 0)
+				row.barFill.BackgroundColor3 = q.claimed and C.green or (isReady and C.gold or C.blue)
+
+				local rParts = {}
+				if q.reward then
+					local rt = Kit.resText(q.reward, Config.Res, true)
+					if rt ~= "" then
+						table.insert(rParts, rt)
+					end
+					if q.reward.xp and q.reward.xp > 0 then
+						table.insert(rParts, "опыт " .. q.reward.xp)
+					end
+				end
+				if q.claimed then
+					row.reward.Visible = true
+					row.reward.Text = "Награда получена"
+					row.reward.TextColor3 = C.good
+				elseif isReady then
+					row.reward.Visible = true
+					row.reward.Text = "Готово! " .. (#rParts > 0 and table.concat(rParts, " · ") or "Заберите награду")
+					row.reward.TextColor3 = C.goldHi
+				elseif #rParts > 0 then
+					row.reward.Visible = true
+					row.reward.Text = "Награда: " .. table.concat(rParts, " · ")
+					row.reward.TextColor3 = C.sub
+				else
+					row.reward.Visible = false
+				end
 			end
-			table.insert(lines, (q.claimed and "✔ " or "• ") .. q.text .. " " .. q.p .. "/" .. q.target)
 		end
 		R.tasksTitle.Text = "Задания дня · " .. done .. "/" .. total
-		R.tasksText.Text = table.concat(lines, "\n")
-		R.tasksFill.Size = UDim2.new(total > 0 and done / total or 0, 0, 1, 0)
-		R.tasksBar.Visible = true
+		R.tasksOpenBtn.Visible = total > 0
+		R.tasksOpenBtn.Text = readyCount > 0 and ("Забрать награды (" .. readyCount .. ")") or "Открыть задания"
+		R.tasksOpenBtn.BackgroundColor3 = readyCount > 0 and C.btn or Color3.fromRGB(32, 72, 146)
+		R.tasksOpenBtn.TextColor3 = readyCount > 0 and Color3.fromRGB(50, 28, 0) or C.text
 	end
 end
 
@@ -11486,16 +12189,16 @@ local function refreshTray()
 		end
 	end
 	for _, m in ipairs(shown) do
-		local card = Kit.card(R.trayRow, { Name = "M_" .. m.id, Size = UDim2.fromOffset(176, 52), BackgroundColor3 = Color3.fromRGB(18, 44, 96), ZIndex = 7 })
+		local card = Kit.card(R.trayRow, { Name = "M_" .. m.id, Size = UDim2.fromOffset(172, 50), BackgroundColor3 = Color3.fromRGB(18, 44, 96), ZIndex = 7 })
 		Kit.stroke(card, rgb(Config.Palette[me.color] or Config.Palette[1]), 1.5)
 		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор", back = "Возврат" })[m.st] or ""
-		Kit.label(card, "<b>" .. m.cn .. "</b> · " .. Util.fmt(m.n), 13, { Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -16, 0, 18), ZIndex = 8 })
-		Kit.label(card, st, 11, { Position = UDim2.fromOffset(8, 25), Size = UDim2.new(1, -60, 0, 16), TextColor3 = C.sub, ZIndex = 8 })
+		Kit.label(card, "<b>" .. m.cn .. "</b> · " .. Util.fmt(m.n), 12, { Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -16, 0, 18), TextWrapped = false, ZIndex = 8 })
+		Kit.label(card, st, 10, { Position = UDim2.fromOffset(8, 25), Size = UDim2.new(1, -60, 0, 16), TextColor3 = C.sub, TextWrapped = false, ZIndex = 8 })
 		local btn = Kit.button(card, m.st == "back" and "..." or "Домой", function()
 			if m.st ~= "back" then
 				App.cmd("recall", m.id)
 			end
-		end, { Size = UDim2.fromOffset(50, 22), Position = UDim2.new(1, -56, 1, -28), TextSize = 11, ZIndex = 9, BackgroundColor3 = C.blue, TextColor3 = C.text })
+		end, { Size = UDim2.fromOffset(50, 22), Position = UDim2.new(1, -56, 1, -28), TextSize = 10, ZIndex = 9, BackgroundColor3 = C.blue, TextColor3 = C.text })
 		Kit.setEnabled(btn, m.st ~= "back")
 		Kit.button(card, "", function()
 			Hud.select({ kind = "march", id = m.id })
@@ -11522,7 +12225,7 @@ function Hud.refresh()
 				ready = ready + 1
 			end
 		end
-		dock.Text = ready > 0 and ("Задания (" .. ready .. ")  T") or "Задания  T"
+		dock.Text = ready > 0 and ("Задания (" .. ready .. ")") or "Задания"
 	end
 end
 
@@ -11565,7 +12268,49 @@ Kit.C = {
 	red = Color3.fromRGB(190, 50, 50),
 	blue = Color3.fromRGB(70, 120, 210),
 	green = Color3.fromRGB(70, 170, 90),
+	eventBlue = Color3.fromRGB(24, 62, 128),
+	eventBlueStroke = Color3.fromRGB(130, 190, 255),
+	threatRed = Color3.fromRGB(168, 42, 24),
+	threatOrange = Color3.fromRGB(184, 88, 24),
+	threatStroke = Color3.fromRGB(255, 190, 130),
 }
+
+local RES_LABELS = {
+	food = "Еда",
+	wood = "Дерево",
+	stone = "Камень",
+	gold = "Золото",
+}
+
+local RES_SHORT = {
+	food = "Еда",
+	wood = "Дер.",
+	stone = "Кам.",
+	gold = "Зол.",
+}
+
+function Kit.resLabel(k, short)
+	if short then
+		return RES_SHORT[k] or tostring(k)
+	end
+	return RES_LABELS[k] or tostring(k)
+end
+
+function Kit.resText(tbl, order, short)
+	if not tbl then
+		return ""
+	end
+	local keys = order or { "food", "wood", "stone", "gold" }
+	local out = {}
+	for _, k in ipairs(keys) do
+		local v = tbl[k]
+		if v and v > 0 then
+			local num = v >= 1000 and string.format("%.1fк", v / 1000) or tostring(math.floor(v + 0.5))
+			table.insert(out, Kit.resLabel(k, short) .. " " .. num)
+		end
+	end
+	return table.concat(out, " · ")
+end
 
 Kit.screen = nil
 Kit.layer = nil
@@ -11696,6 +12441,12 @@ function Kit.badge(parent, letter, col, size)
 	return f
 end
 
+function Kit.setToastOffset(y)
+	if Kit.toastBox then
+		Kit.toastBox.Position = UDim2.new(0.5, 0, 0, math.max(56, math.floor(y or 62)))
+	end
+end
+
 function Kit.init(screen)
 	Kit.screen = screen
 	Kit.layer = Kit.new("Frame", { Name = "Modals", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 20 }, screen)
@@ -11703,10 +12454,11 @@ function Kit.init(screen)
 		Name = "Toasts",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 62),
-		Size = UDim2.fromOffset(560, 240),
+		Position = UDim2.new(0.5, 0, 0, 108),
+		Size = UDim2.new(0.92, 0, 0, 240),
 		ZIndex = 30,
 	}, screen)
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(560, 260), MinSize = Vector2.new(220, 40) }, Kit.toastBox)
 	Kit.new("UIListLayout", { Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, Kit.toastBox)
 end
 
@@ -11862,10 +12614,10 @@ local function costText(cost)
 	local parts = {}
 	for _, k in ipairs(Config.Res) do
 		if cost[k] and cost[k] > 0 then
-			table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(cost[k]))
+			table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(cost[k]))
 		end
 	end
-	return table.concat(parts, "   ")
+	return table.concat(parts, " · ")
 end
 
 local function canPay(cost)
@@ -12335,15 +13087,16 @@ local function tasksPanel()
 	Kit.label(m.body, "Ежедневные задания обновляются каждый день по UTC.", 12, { Size = UDim2.new(1, -6, 0, 18), LayoutOrder = 0, TextColor3 = C.sub })
 	Panels.loginLabel = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 40), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	for i = 1, 4 do
-		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 64), LayoutOrder = 10 + i, BackgroundColor3 = C.card })
-		local text = Kit.label(card, "", 14, { Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -170, 0, 22) })
+		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 10 + i, BackgroundColor3 = C.card })
+		Kit.pad(card, 10)
+		local text = Kit.label(card, "", 13, { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, -158, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
 		local bg, fill = Kit.bar(card, 0, C.green)
-		bg.Position = UDim2.fromOffset(12, 38)
-		bg.Size = UDim2.new(1, -190, 0, 10)
-		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(12, 50), Size = UDim2.new(1, -190, 0, 12), TextColor3 = C.goldHi })
+		bg.Position = UDim2.fromOffset(0, 28)
+		bg.Size = UDim2.new(1, -158, 0, 10)
+		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, -158, 0, 18), TextWrapped = true, TextColor3 = C.goldHi })
 		local claim = Kit.button(card, "Забрать", function()
 			App.cmd("claim", i)
-		end, { Size = UDim2.fromOffset(140, 36), Position = UDim2.new(1, -152, 0.5, -18), TextSize = 13 })
+		end, { Size = UDim2.fromOffset(140, 36), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), TextSize = 13 })
 		questRows[i] = { card = card, text = text, fill = fill, reward = reward, claim = claim }
 	end
 end
@@ -12360,18 +13113,20 @@ local function refreshTasks()
 		local q = me.quests[i]
 		r.card.Visible = q ~= nil
 		if q then
-			r.text.Text = q.text .. " — " .. q.p .. "/" .. q.target
+			local icon = q.claimed and "✔ " or ((q.p >= q.target) and "★ " or "• ")
+			r.text.Text = icon .. q.text .. " — " .. q.p .. "/" .. q.target
 			r.fill.Size = UDim2.new(math.clamp(q.p / q.target, 0, 1), 0, 1, 0)
+			r.fill.BackgroundColor3 = q.claimed and C.green or ((q.p >= q.target) and C.gold or C.blue)
 			local parts = {}
 			for _, k in ipairs(Config.Res) do
 				if q.reward[k] then
-					table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(q.reward[k]))
+					table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(q.reward[k]))
 				end
 			end
 			if q.reward.xp then
 				table.insert(parts, "опыт " .. q.reward.xp)
 			end
-			r.reward.Text = "Награда: " .. table.concat(parts, " ")
+			r.reward.Text = "Награда: " .. table.concat(parts, " · ")
 			if q.claimed then
 				r.claim.Text = "Получено"
 				Kit.setEnabled(r.claim, false)
@@ -12873,6 +13628,7 @@ local function settingsPanel()
 		return App.settings.labels
 	end, function(v)
 		App.settings.labels = v
+		App.emit("labels", v)
 	end)
 	toggle("Эффекты боя", function()
 		return App.settings.fx
@@ -12948,6 +13704,56 @@ local function introPanel()
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14, BackgroundColor3 = C.btnOff, TextColor3 = C.text, LayoutOrder = 4 })
 end
 
+local function profilePanel()
+	local m = Kit.modal("profile", "Профиль игрока", 480, 500)
+	Panels.profileHead = Kit.label(m.body, "", 16, { Size = UDim2.new(1, -6, 0, 26), LayoutOrder = 1, Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+	Panels.profileMeta = Kit.label(m.body, "", 13, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, TextColor3 = C.sub })
+	local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, BackgroundColor3 = C.card })
+	Kit.pad(card, 10)
+	Panels.profileStats = Kit.label(card, "", 13, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
+	local row = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 38), LayoutOrder = 4 }, m.body)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center }, row)
+	Kit.button(row, "Рейтинг", function()
+		App.cmd("rank")
+		Kit.open("rank")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	Kit.button(row, "Настройки", function()
+		Kit.open("settings")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text })
+end
+
+local function refreshProfile()
+	local me, w = App.me, App.world
+	if not me or not Panels.profileHead then
+		return
+	end
+	local tag = (me.ally and me.ally.tag and me.ally.tag ~= "") and (" [" .. me.ally.tag .. "]") or ""
+	Panels.profileHead.Text = tostring(me.name or "Игрок") .. tag
+	local meta = {
+		"Очки: <b>" .. Util.fmt(me.score or 0) .. "</b> (лучший: " .. Util.fmt(me.best or 0) .. ")",
+		"Ратуша ур. " .. tostring(me.hall or 1) .. " · Прочность: " .. Util.fmt(me.hallHp or 0) .. "/" .. Util.fmt(me.hallMax or 0),
+		"Мир ур. " .. tostring(w and w.wl or 1) .. (me.vip and " · VIP активен" or ""),
+	}
+	if me.ally then
+		table.insert(meta, "Альянс: " .. tostring(me.ally.name or me.ally.tag))
+	end
+	if me.territory and (me.territory.pct or 0) > 0 then
+		table.insert(meta, "Бонус территорий: +" .. tostring(me.territory.pct) .. "%")
+	end
+	Panels.profileMeta.Text = table.concat(meta, "\n")
+	local st = me.stats or {}
+	local statLines = {
+		"Построено / улучшено зданий: " .. Util.fmt(st.built or 0),
+		"Обучено бойцов: " .. Util.fmt(st.trained or 0),
+		"Собрано ресурсов: " .. Util.fmt(st.gathered or 0),
+		"Побед над лагерями: " .. Util.fmt(st.camps or 0) .. " · Цитаделей: " .. Util.fmt(st.forts or 0),
+		"Отбито налётов: " .. Util.fmt(st.raids or 0),
+		"Войны: побед " .. Util.fmt(st.warWins or 0) .. " · поражений " .. Util.fmt(st.warLosses or 0),
+		"Повержено врагов: " .. Util.fmt(st.kills or 0) .. " · Потери: " .. Util.fmt(st.dead or 0),
+	}
+	Panels.profileStats.Text = table.concat(statLines, "\n")
+end
+
 ---------------------------------------------------------------- публичное API
 
 function Panels.build()
@@ -12959,6 +13765,7 @@ function Panels.build()
 	allyPanel()
 	rankPanel()
 	shopPanel()
+	profilePanel()
 	settingsPanel()
 	helpPanel()
 	introPanel()
@@ -13011,6 +13818,9 @@ function Panels.refresh()
 	end
 	if Kit.isOpen("map") then
 		refreshMap()
+	end
+	if Kit.isOpen("profile") then
+		refreshProfile()
 	end
 end
 
@@ -13272,27 +14082,39 @@ local function anchorAt(x, y, z)
 	return a
 end
 
-local function labelOn(anchor, offset, width)
+local LABEL_SPEC = {
+	fort = { w = 178, h = 32, dist = 650 },
+	city = { w = 168, h = 30, dist = 520 },
+	region = { w = 156, h = 26, dist = 480 },
+	camp = { w = 152, h = 28, dist = 360 },
+	raid = { w = 122, h = 26, dist = 340 },
+	march = { w = 144, h = 26, dist = 300 },
+	node = { w = 112, h = 24, dist = 240 },
+}
+
+local function labelOn(anchor, offset, width, kind)
+	local spec = LABEL_SPEC[kind] or { w = width or 152, h = 28, dist = 420 }
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "Label"
-	bb.Size = UDim2.fromOffset(width or 190, 44)
+	bb.Size = UDim2.fromOffset(width or spec.w, spec.h)
 	bb.StudsOffset = Vector3.new(0, offset, 0)
-	bb.AlwaysOnTop = true
-	bb.MaxDistance = 900
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = spec.dist
+	bb.Enabled = App.settings.labels ~= false
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")
 	tl.Size = UDim2.fromScale(1, 1)
 	tl.BackgroundColor3 = Color3.fromRGB(10, 26, 56)
-	tl.BackgroundTransparency = 0.2
+	tl.BackgroundTransparency = 0.18
 	tl.TextColor3 = Color3.fromRGB(255, 233, 168)
 	tl.Font = Enum.Font.GothamBold
-	tl.TextSize = 13
+	tl.TextSize = 11
 	tl.RichText = true
 	tl.TextWrapped = true
 	tl.Parent = bb
 	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 8)
+	c.CornerRadius = UDim.new(0, 7)
 	c.Parent = tl
 	local s = Instance.new("UIStroke")
 	s.Color = Color3.fromRGB(232, 195, 106)
@@ -13300,6 +14122,17 @@ local function labelOn(anchor, offset, width)
 	s.Parent = tl
 	return tl
 end
+
+App.on("labels", function(on)
+	local show = on ~= false
+	for _, it in pairs(items) do
+		if it.tl and it.tl.Parent then
+			pcall(function()
+				it.tl.Parent.Enabled = show
+			end)
+		end
+	end
+end)
 
 local function getItem(key, kind, x, z, labelOffset)
 	local it = items[key]
@@ -13311,12 +14144,12 @@ local function getItem(key, kind, x, z, labelOffset)
 		it = { model = model, anchor = nil, tl = nil, kind = kind, sig = nil, px = x, pz = z, tx = x, tz = z, yaw = 0, lastLv = {}, parts = 0, hasAnchor = false, groups = {} }
 		if PB.anchorAcquire(ledger, it) then
 			it.anchor = anchorAt(x, 1, z)
-			it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+			it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 		end
 		items[key] = it
 	elseif not it.anchor and PB.anchorAcquire(ledger, it) then
 		it.anchor = anchorAt(x, 1, z)
-		it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+		it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 	end
 	seen[key] = true
 	curItem = it
@@ -13753,13 +14586,21 @@ end
 local function buildFort(it, f)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(93, 88, 102)
-	local dark = Color3.fromRGB(69, 65, 77)
-	local roof = Color3.fromRGB(163, 42, 42)
-	local hgt = 6 + math.min(f.lv, 15) * 0.4
+	local stone = Color3.fromRGB(96, 92, 108)
+	local dark = Color3.fromRGB(69, 65, 79)
+	local roof = Color3.fromRGB(168, 44, 44)
+	local goldTrim = Color3.fromRGB(238, 198, 96)
+	local hgt = 7 + math.min(f.lv, 15) * 0.4
+	-- Заметный каменный подиум с золотой окантовкой, чтобы Цитадель читалась с любого расстояния
+	part(m, Vector3.new(46, 0.7, 46), CFrame.new(f.x, 0.35, f.z), Color3.fromRGB(128, 122, 114), Enum.Material.Cobblestone)
+	for _, s in ipairs({ { 0, 23.2, 46.8, 0.6 }, { 0, -23.2, 46.8, 0.6 }, { 23.2, 0, 0.6, 46.8 }, { -23.2, 0, 0.6, 46.8 } }) do
+		part(m, Vector3.new(s[3], 0.85, s[4]), CFrame.new(f.x + s[1], 0.45, f.z + s[2]), goldTrim, Enum.Material.Metal)
+	end
 	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.Slate)
 	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.Slate)
 	cone(m, 14, 6, f.x, hgt + 16.5, f.z, roof, Enum.Material.Slate)
+	-- Золотой маяк-навершие над центральной башней
+	part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(f.x, hgt + 20.6, f.z) * CFrame.Angles(0, math.pi / 4, 0), goldTrim, Enum.Material.Neon)
 	battlement(m, f.x, hgt + 0.9, f.z + 20.6, 40, 1.2, stone, true)
 	flag(m, f.x, hgt + 17, f.z, roof, 1.1)
 	for _, sx in ipairs({ -1, 1 }) do
@@ -14114,7 +14955,7 @@ local function applyWorldInternal(w)
 			it.sig = sig
 			buildNode(it, nd)
 		end
-		setLabel(it, string.format("%s %d", Config.ResLetter[nd.t], nd.a))
+		setLabel(it, string.format("%s %d", Config.ResName[nd.t] or Config.ResLetter[nd.t], nd.a))
 	end
 	for _, m in ipairs(w.marches) do
 		local key = "march:" .. m.id
@@ -14347,9 +15188,9 @@ function Visuals.step(dt)
 			ring.Parent = root
 			local px = it.px or (it.anchor and it.anchor.Position.X) or 0
 			local pz = it.pz or (it.anchor and it.anchor.Position.Z) or 0
-			ring.CFrame = CFrame.new(px, 0.4, pz) * CFrame.Angles(0, 0, math.pi / 2)
-			ring.Size = Vector3.new(0.3, r * 2, r * 2)
-			ring.Transparency = 0.35 + 0.2 * math.sin(now * 4)
+			ring.CFrame = CFrame.new(px, 0.45, pz) * CFrame.Angles(0, 0, math.pi / 2)
+			ring.Size = Vector3.new(0.45, r * 2, r * 2)
+			ring.Transparency = 0.28 + 0.16 * math.sin(now * 4)
 		else
 			ring:Destroy()
 			ring = nil
@@ -14406,8 +15247,9 @@ local function floatText(x, y, z, text, color, size)
 	end)
 	local anchor = anchorAt(x, y, z)
 	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(140, 30)
-	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(132, 26)
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 320
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")
