@@ -11,6 +11,11 @@ local RunService = game:GetService("RunService")
 
 local LP = Players.LocalPlayer
 local Client = script.Parent
+local CharacterHider = require(Client:WaitForChild("CharacterHider"))
+-- Скрываем персонажей ВСЕХ игроков сразу (до ожидания Remotes и построения UI),
+-- чтобы исключить даже кратковременное мерцание на экране при входе и Reset.
+CharacterHider.init(Players)
+
 local App = require(Client:WaitForChild("App"))
 local Camera = require(Client:WaitForChild("Camera"))
 local Visuals = require(Client:WaitForChild("Visuals"))
@@ -27,18 +32,6 @@ print("[BOOT] Client Remotes ready")
 pcall(function()
 	require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls():Disable()
 end)
-
-local function hideCharacter(char)
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			d.LocalTransparencyModifier = 1
-		end
-	end
-end
-if LP.Character then
-	hideCharacter(LP.Character)
-end
-LP.CharacterAdded:Connect(hideCharacter)
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "Blockdoms"
@@ -133,7 +126,7 @@ local function pick(pos)
 	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = LP.Character and { LP.Character } or {}
+	params.FilterDescendantsInstances = CharacterHider.getCharacters()
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
 	local key, bt = nil, nil
 	if hit then

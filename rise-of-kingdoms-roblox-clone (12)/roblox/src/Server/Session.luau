@@ -169,6 +169,46 @@ function Session.saveAll(release)
 	end
 end
 
+local function hideHumanoidOverhead(char)
+	local function apply(hum)
+		pcall(function()
+			if Enum and Enum.HumanoidDisplayDistanceType then
+				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			end
+			if Enum and Enum.HumanoidHealthDisplayType then
+				hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+			end
+			hum.NameDisplayDistance = 0
+			hum.HealthDisplayDistance = 0
+		end)
+	end
+	if not char then
+		return
+	end
+	local ok, hum = pcall(function()
+		return char:FindFirstChildOfClass("Humanoid")
+	end)
+	if ok and hum then
+		apply(hum)
+		return
+	end
+	if char.ChildAdded and char.ChildAdded.Connect then
+		local conn
+		conn = char.ChildAdded:Connect(function(child)
+			local isHum = false
+			pcall(function()
+				isHum = child:IsA("Humanoid")
+			end)
+			if isHum then
+				apply(child)
+				if conn and conn.Disconnect then
+					conn:Disconnect()
+				end
+			end
+		end)
+	end
+end
+
 local function placeCharacter(player, uid)
 	local rt = Session.rt[uid]
 	local pl = rt and Session.plots[rt.plot]
@@ -176,6 +216,8 @@ local function placeCharacter(player, uid)
 		return
 	end
 	local function place(char)
+		-- Сразу отключаем имя и полосу здоровья над головой для всех клиентов на сервере
+		hideHumanoidOverhead(char)
 		task.wait(0.2)
 		if char.Parent and pl then
 			local hrp = (char.WaitForChild and char:WaitForChild("HumanoidRootPart", 5)) or char:FindFirstChild("HumanoidRootPart")
