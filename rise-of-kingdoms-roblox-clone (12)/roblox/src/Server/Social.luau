@@ -13,11 +13,32 @@
 	• OrderedDataStore (Blockdoms_AllianceRank_v1) — межсерверный рейтинг альянсов с пагинацией без гигантского документа.
 ]]
 local DataStoreService = game:GetService("DataStoreService")
+local HttpService = nil
+pcall(function()
+	HttpService = game:GetService("HttpService")
+end)
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local Util = require(Shared:WaitForChild("Util"))
 local Session = require(script.Parent:WaitForChild("Session"))
+
+local function generateGuid(prefix)
+	if HttpService then
+		local ok, guid = pcall(function()
+			return HttpService:GenerateGUID(false)
+		end)
+		if ok and type(guid) == "string" and guid ~= "" then
+			return guid
+		end
+	end
+	return tostring(prefix or "id") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
+end
+
+local function jitterWait(attempt)
+	local base = math.min(2.5, 0.25 * (2 ^ (attempt - 1)))
+	task.wait(base + math.random() * 0.25)
+end
 
 local Social = {
 	alliances = {}, -- id -> альянс (кэш)
@@ -28,6 +49,10 @@ local Social = {
 	pendingIndexAdd = {}, -- ключ пары -> warId (ожидает добавления в wars_index после сбоя DataStore)
 	pendingIndexRem = {}, -- ключ пары -> true (ожидает удаления из wars_index)
 	pendingRankSync = {}, -- id -> rating (ожидает обновления в OrderedDataStore)
+	pendingRelease = {}, -- uid -> allianceId (ожидает снятия m_<uid> после сбоя DataStore)
+	pendingInviteRem = {}, -- uid -> { { id, token }... } (ожидает удаления погашенного приглашения)
+	pendingPayouts = {}, -- { aid, credit, warId } (ожидает повторной выдачи наград после сбоя DataStore)
+	seenMsgs = {}, -- msgKey -> t (дедупликация повторно доставленных сообщений MessagingService)
 	dirCache = nil, -- короткий кэш первой страницы каталога для Snapshot
 	nextId = 1,
 	now = function()
@@ -36,13 +61,14 @@ local Social = {
 }
 Social.MAX_MEMBERS = 5
 Social.INVITE_TTL = Config.InviteTTL or 300
+Social.PENDING_INVITE_TTL = 60
 Social.REL_TTL = 15
 Social.ALLY_TTL = 10
 Social.DIR_TTL = 10
 Social.HISTORY_MAX = 20
 Social.INDEX_KEY = "wars_index"
 Social.REVALIDATE_EVERY = 30
-Social.origin = tostring(game.JobId) .. ":" .. tostring(math.random(1, 1000000000))
+Social.origin = tostring(game.JobId) .. ":" .. generateGuid("srv")
 Social.stats = {
 	published = 0,
 	publishFailed = 0,
@@ -160,8 +186,16 @@ end
 
 local warSeq = 0
 function Social.newWarId()
-	warSeq = (warSeq % 900) + 100
-	return math.floor(now()) * 1000 + warSeq
+	if HttpService then
+		local ok, guid = pcall(function()
+			return HttpService:GenerateGUID(false)
+		end)
+		if ok and type(guid) == "string" and guid ~= "" then
+			return guid
+		end
+	end
+	warSeq = warSeq + 1
+	return tostring(Social.origin) .. "-" .. tostring(math.floor(now())) .. "-" .. tostring(warSeq) .. "-" .. tostring(math.random(100000, 999999))
 end
 
 local function relKey(a, b)
@@ -375,29 +409,50 @@ local function claimMember(uid, id)
 	if not Social.enabled then
 		return true, true
 	end
-	local claimed = false
-	local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
-		claimed = false
-		if old ~= nil and old ~= 0 and old ~= id then
-			return nil
+	for attempt = 1, 3 do
+		local claimed = false
+		local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
+			claimed = false
+			if old ~= nil and old ~= 0 and old ~= id then
+				return nil
+			end
+			claimed = true
+			return id
+		end)
+		if ok then
+			return true, claimed
 		end
-		claimed = true
-		return id
-	end)
-	return ok, ok and claimed
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false, false
 end
 
 local function releaseMember(uid, id)
 	if not Social.enabled then
+		Social.pendingRelease[uid] = nil
 		return true
 	end
-	local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
-		if old == id then
-			return 0
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "m_" .. uid, function(old)
+			if old == id then
+				return 0
+			end
+			return nil
+		end)
+		if ok then
+			if Social.pendingRelease[uid] == id then
+				Social.pendingRelease[uid] = nil
+			end
+			return true
 		end
-		return nil
-	end)
-	return ok
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	Social.pendingRelease[uid] = id
+	return false
 end
 
 local function mutate(id, op)
@@ -446,7 +501,9 @@ local function mutate(id, op)
 			end
 			return "Альянс не найден"
 		end
-		task.wait(attempt)
+		if attempt < 4 then
+			jitterWait(attempt)
+		end
 	end
 	return "Сервер занят, попробуйте позже"
 end
@@ -457,12 +514,20 @@ local function takeId()
 		Social.nextId = id + 1
 		return id
 	end
-	local got = nil
-	dsCall("UpdateAsync", "counter", function(old)
-		got = (old or 0) + 1
-		return got
-	end)
-	return got
+	for attempt = 1, 3 do
+		local got = nil
+		local ok = dsCall("UpdateAsync", "counter", function(old)
+			got = (old or 0) + 1
+			return got
+		end)
+		if ok and got then
+			return got
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return nil
 end
 
 ---------------------------------------------------------------- создание, вступление, выход
@@ -483,7 +548,9 @@ function Social.create(uid, name)
 		return "Название альянса: от 3 до 18 символов"
 	end
 	local clean = Social.filter(uid, name)
-	if not clean or clean == "" then
+	clean = trim(clean or "")
+	local cleanLen = utf8.len(clean) or #clean
+	if clean == "" or cleanLen < 3 then
 		return "Название не прошло проверку"
 	end
 	local id = takeId()
@@ -686,7 +753,10 @@ function Social.transfer(leaderUid, targetUid)
 		return err
 	end
 	local rt = Session.rtOf(targetUid)
-	Session.announce("Новый лидер альянса: " .. (rt and rt.name or "игрок"), "info")
+	local a = Social.alliances[id]
+	local mi = a and a.memberInfo and a.memberInfo[tostring(targetUid)]
+	local tName = (rt and rt.name) or (mi and mi.name) or "игрок"
+	Session.announce("Новый лидер альянса: " .. tName, "info")
 	Social.publish("ally_sync", { id = id })
 	return nil
 end
@@ -720,15 +790,29 @@ local function inviteTtl()
 	return Social.INVITE_TTL or Config.InviteTTL or 300
 end
 
+local function pendingInviteTtl()
+	return Social.PENDING_INVITE_TTL or 60
+end
+
 local function pruneInvites(list, t)
 	local out = {}
 	if type(list) ~= "table" then
 		return out
 	end
+	local pTtl = pendingInviteTtl()
 	for _, inv in ipairs(list) do
 		if type(inv) == "table" and type(inv.id) == "number" then
 			local exp = inv.expiresAt or ((inv.t or 0) + inviteTtl())
 			if t < exp then
+				local pending = inv.pending == true
+				local pendingAt = tonumber(inv.pendingAt) or 0
+				local pendingBy = inv.pendingBy
+				-- автоматически сбрасываем зависшее резервирование (если другой сервер упал в середине вступления)
+				if pending and (t - pendingAt) >= pTtl then
+					pending = false
+					pendingAt = 0
+					pendingBy = nil
+				end
 				table.insert(out, {
 					token = inv.token or (tostring(inv.id) .. "_" .. tostring(exp)),
 					id = inv.id,
@@ -737,11 +821,106 @@ local function pruneInvites(list, t)
 					from = inv.from or 0,
 					createdAt = inv.createdAt or inv.t or t,
 					expiresAt = exp,
+					pending = pending or nil,
+					pendingAt = pending and pendingAt or nil,
+					pendingBy = pending and pendingBy or nil,
 				})
 			end
 		end
 	end
 	return out
+end
+
+local function queueInviteRemoval(uid, id, token)
+	Social.pendingInviteRem[uid] = Social.pendingInviteRem[uid] or {}
+	table.insert(Social.pendingInviteRem[uid], { id = id, token = token })
+end
+
+local function removeInviteFromStore(uid, id, token)
+	local t = now()
+	if not Social.enabled then
+		local clean = pruneInvites(Social.invites[uid] or {}, t)
+		for i, inv in ipairs(clean) do
+			if inv.id == id and (not token or inv.token == token) then
+				table.remove(clean, i)
+				break
+			end
+		end
+		Social.invites[uid] = clean
+		return true
+	end
+	for attempt = 1, 3 do
+		local afterList = nil
+		local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+			afterList = nil
+			local clean = pruneInvites(old or {}, t)
+			local rest = {}
+			local removed = false
+			for _, inv in ipairs(clean) do
+				if not removed and inv.id == id and (not token or inv.token == token) then
+					removed = true
+				else
+					table.insert(rest, inv)
+				end
+			end
+			if not removed and not (type(old) == "table" and #old ~= #clean) then
+				afterList = clean
+				return nil
+			end
+			afterList = rest
+			return rest
+		end)
+		if ok then
+			if afterList then
+				Social.invites[uid] = afterList
+			end
+			return true
+		end
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	queueInviteRemoval(uid, id, token)
+	return false
+end
+
+local function unreserveInvite(uid, id, token)
+	local t = now()
+	if not Social.enabled then
+		for _, inv in ipairs(Social.invites[uid] or {}) do
+			if inv.id == id and (not token or inv.token == token) then
+				inv.pending = nil
+				inv.pendingAt = nil
+				inv.pendingBy = nil
+				break
+			end
+		end
+		return true
+	end
+	local afterList = nil
+	local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+		afterList = nil
+		local clean = pruneInvites(old or {}, t)
+		local changed = false
+		for _, inv in ipairs(clean) do
+			if inv.id == id and (not token or inv.token == token) and inv.pending then
+				inv.pending = nil
+				inv.pendingAt = nil
+				inv.pendingBy = nil
+				changed = true
+				break
+			end
+		end
+		if not changed then
+			return nil
+		end
+		afterList = clean
+		return clean
+	end)
+	if ok and afterList then
+		Social.invites[uid] = afterList
+	end
+	return ok
 end
 
 -- Загружает приглашения игрока из DataStore (при входе, переподключении, сверке и приходе события)
@@ -757,6 +936,23 @@ function Social.loadInvites(uid)
 		return Social.invites[uid]
 	end
 	local clean = pruneInvites(raw or {}, t)
+	-- Восстановление после сбоя удаления уже погашенного приглашения
+	local curAlly = Social.byUid[uid]
+	if curAlly then
+		local rest = {}
+		local staleFound = false
+		for _, inv in ipairs(clean) do
+			if inv.id == curAlly then
+				staleFound = true
+			else
+				table.insert(rest, inv)
+			end
+		end
+		if staleFound then
+			clean = rest
+			removeInviteFromStore(uid, curAlly, nil)
+		end
+	end
 	Social.invites[uid] = clean
 	return clean
 end
@@ -766,7 +962,7 @@ end
 	Хранится в DataStore (inv_<toUid>) и мгновенно оповещает через MessagingService.
 ]]
 function Social.invite(fromUid, toUid)
-	if type(toUid) ~= "number" or toUid <= 0 or math.floor(toUid) ~= toUid then
+	if type(toUid) ~= "number" or toUid ~= toUid or toUid == math.huge or toUid <= 0 or math.floor(toUid) ~= toUid then
 		return "Укажите корректный ID игрока"
 	end
 	if toUid == fromUid then
@@ -806,7 +1002,7 @@ function Social.invite(fromUid, toUid)
 	local t = now()
 	local ttl = inviteTtl()
 	local entry = {
-		token = tostring(a.id) .. "_" .. tostring(t) .. "_" .. tostring(math.random(1000, 9999)),
+		token = generateGuid("inv"),
 		id = a.id,
 		name = a.name,
 		tag = a.tag,
@@ -885,71 +1081,151 @@ function Social.invitesOf(uid)
 	return out
 end
 
--- Принять приглашение: одноразовое атомарное погашение в DataStore + повторная проверка мест и одного альянса
+--[[
+	Принять приглашение (безопасный 7-этапный протокол):
+	1. Проверка существующего членства игрока.
+	2. Проверка существования и срока действия приглашения (без удаления!).
+	3. Проверка альянса и свободных мест.
+	4. Резервирование приглашения (pending = true с таймаутом для восстановления после сбоев).
+	5. Атомарный захват членства m_<uid> (исключает вступление одновременно в два альянса).
+	6. Подтверждение членства в документе альянса a_<id> (UpdateAsync, повторная проверка мест).
+	7. Удаление приглашения ТОЛЬКО после подтверждённого вступления; при ошибке — откат и сохранение приглашения.
+]]
 function Social.accept(uid, id)
+	-- 1. Проверка существующего членства
 	ensureLoaded(uid)
 	if Social.info(uid) then
 		return "Сначала выйдите из текущего альянса"
 	end
 	local t = now()
+	local token = nil
+
+	-- 2. Проверка наличия и срока действия приглашения (не удаляем!)
 	if Social.enabled then
-		local consumed, afterList = false, nil
-		local ok = dsCall("UpdateAsync", "inv_" .. uid, function(old)
-			consumed, afterList = false, nil
-			local clean = pruneInvites(old or {}, t)
-			local rest = {}
-			for _, inv in ipairs(clean) do
-				if not consumed and inv.id == id then
-					consumed = true
-				else
-					table.insert(rest, inv)
-				end
-			end
-			if not consumed then
-				-- если были просроченные записи — заодно очистим список, иначе не пишем зря
-				if type(old) == "table" and #old ~= #clean then
-					afterList = clean
-					return clean
-				end
-				return nil
-			end
-			afterList = rest
-			return rest
-		end)
-		if not ok then
+		local okR, raw = dsCall("GetAsync", "inv_" .. uid)
+		if not okR then
 			return "Сервер занят, попробуйте позже"
 		end
-		if afterList then
-			Social.invites[uid] = afterList
-		else
-			Social.invites[uid] = pruneInvites(Social.invites[uid] or {}, t)
+		local clean = pruneInvites(raw or {}, t)
+		Social.invites[uid] = clean
+		local foundInv = nil
+		for _, inv in ipairs(clean) do
+			if inv.id == id then
+				foundInv = inv
+				break
+			end
 		end
-		if not consumed then
+		if not foundInv then
 			return "Приглашение не найдено или истекло"
 		end
+		if foundInv.pending and foundInv.pendingBy ~= Social.origin then
+			return "Приглашение уже обрабатывается, попробуйте позже"
+		end
+		token = foundInv.token
 	else
 		local clean = pruneInvites(Social.invites[uid] or {}, t)
-		local found = nil
-		for i, inv in ipairs(clean) do
+		local foundInv = nil
+		for _, inv in ipairs(clean) do
 			if inv.id == id then
-				found = i
+				foundInv = inv
 				break
 			end
 		end
 		Social.invites[uid] = clean
-		if not found then
+		if not foundInv then
 			return "Приглашение не найдено или истекло"
 		end
-		table.remove(clean, found)
+		token = foundInv.token
 	end
 
-	local err = Social.join(uid, id)
+	-- 3. Проверка существования альянса и свободных мест
+	local a = Social.getAlliance(id, true)
+	if not a then
+		return "Альянс не найден"
+	end
+	if #a.members >= Social.MAX_MEMBERS then
+		return "В альянсе нет мест"
+	end
+
+	-- 4. Безопасное резервирование приглашения (не удаляем до подтверждения членства!)
+	if Social.enabled then
+		local resState = "missing"
+		local afterList = nil
+		local okRes = dsCall("UpdateAsync", "inv_" .. uid, function(old)
+			resState, afterList = "missing", nil
+			local clean = pruneInvites(old or {}, t)
+			for _, inv in ipairs(clean) do
+				if inv.id == id and inv.token == token then
+					if inv.pending and inv.pendingBy ~= Social.origin then
+						resState = "busy"
+						return nil
+					end
+					inv.pending = true
+					inv.pendingAt = t
+					inv.pendingBy = Social.origin
+					resState = "ok"
+					afterList = clean
+					return clean
+				end
+			end
+			return nil
+		end)
+		if not okRes then
+			return "Сервер занят, попробуйте позже"
+		end
+		if afterList then
+			Social.invites[uid] = afterList
+		end
+		if resState == "busy" then
+			return "Приглашение уже обрабатывается, попробуйте позже"
+		end
+		if resState ~= "ok" then
+			return "Приглашение не найдено или истекло"
+		end
+	end
+
+	-- 5. Атомарный захват m_<uid> (защита от двойного членства между серверами)
+	local okClaim, claimed = claimMember(uid, id)
+	if not okClaim then
+		unreserveInvite(uid, id, token)
+		return "Сервер занят, попробуйте позже"
+	end
+	if not claimed then
+		unreserveInvite(uid, id, token)
+		return "Вы уже состоите в другом альянсе"
+	end
+
+	-- 6. Подтверждение членства в DataStore документа альянса a_<id>
+	local summaryInfo = playerSummary(uid, nil)
+	local err = mutate(id, function(doc)
+		for _, m in ipairs(doc.members) do
+			if m == uid then
+				doc.memberInfo[tostring(uid)] = summaryInfo
+				return nil
+			end
+		end
+		if #doc.members >= Social.MAX_MEMBERS then
+			return "В альянсе нет мест"
+		end
+		table.insert(doc.members, uid)
+		doc.memberInfo[tostring(uid)] = summaryInfo
+		return nil
+	end)
 	if err then
+		-- Откат резервирования: игрок НЕ теряет приглашение при сбое DataStore или заполнении альянса!
+		releaseMember(uid, id)
+		unreserveInvite(uid, id, token)
 		return err
 	end
-	local a = Social.alliances[id]
-	if a then
-		Session.announce("[" .. a.tag .. "] " .. a.name .. ": новый участник — " .. (Session.rtOf(uid) and Session.rtOf(uid).name or "игрок"), "good")
+
+	-- 7. Удаление приглашения ТОЛЬКО ПОСЛЕ подтверждённого вступления
+	removeInviteFromStore(uid, id, token)
+	syncRank(Social.alliances[id])
+	Social.publish("ally_sync", { id = id })
+
+	local joined = Social.alliances[id]
+	if joined then
+		Session.announce("[" .. joined.tag .. "] " .. joined.name .. ": новый участник — " .. (Session.rtOf(uid) and Session.rtOf(uid).name or "игрок"), "good")
 	end
 	return nil
 end
@@ -1004,8 +1280,8 @@ end
 
 -- Загрузка членства И приглашений при входе/переподключении игрока
 function Social.loadFor(uid)
-	Social.loadInvites(uid)
 	if not Social.enabled then
+		Social.loadInvites(uid)
 		return
 	end
 	if Social.byUid[uid] then
@@ -1015,10 +1291,12 @@ function Social.loadFor(uid)
 		elseif a then
 			syncRank(a)
 		end
+		Social.loadInvites(uid)
 		return
 	end
 	local ok, id = dsCall("GetAsync", "m_" .. uid)
 	if not ok or type(id) ~= "number" or id == 0 then
+		Social.loadInvites(uid)
 		return
 	end
 	local a = Social.getAlliance(id, true)
@@ -1029,6 +1307,7 @@ function Social.loadFor(uid)
 			end
 			return nil
 		end)
+		Social.loadInvites(uid)
 		return
 	end
 	local inside = false
@@ -1050,6 +1329,7 @@ function Social.loadFor(uid)
 			end
 		end
 	end
+	Social.loadInvites(uid)
 end
 
 ---------------------------------------------------------------- дипломатия: разделение UI и боевых проверок
@@ -1231,7 +1511,9 @@ local function indexUpdate(key, add)
 			end
 			return true
 		end
-		task.wait(attempt)
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
 	end
 	if add then
 		Social.pendingIndexAdd[key] = true
@@ -1259,15 +1541,36 @@ local function linkAlliancePartner(aid, otherId, warId, addDeclAt)
 	end)
 end
 
-local function queueCredit(uid, credit)
-	dsCall("UpdateAsync", "pc_" .. uid, function(old)
-		local list = type(old) == "table" and old or {}
-		table.insert(list, credit)
-		while #list > 20 do
-			table.remove(list, 1)
+local function queueCredit(uid, credit, warId)
+	local payload = clone(credit)
+	local wKey = warId and tostring(warId) or (payload.warId and tostring(payload.warId)) or nil
+	if wKey then
+		payload.warId = wKey
+	end
+	for attempt = 1, 3 do
+		local ok = dsCall("UpdateAsync", "pc_" .. uid, function(old)
+			local list = type(old) == "table" and old or {}
+			if wKey then
+				for _, existing in ipairs(list) do
+					if type(existing) == "table" and tostring(existing.warId or "") == wKey then
+						return nil
+					end
+				end
+			end
+			table.insert(list, payload)
+			while #list > 20 do
+				table.remove(list, 1)
+			end
+			return list
+		end)
+		if ok then
+			return true
 		end
-		return list
-	end)
+		if attempt < 3 then
+			jitterWait(attempt)
+		end
+	end
+	return false
 end
 
 -- Выдаёт награды за войну warId участникам альянса РОВНО один раз (идемпотентно через doc.rewardedWars)
@@ -1283,7 +1586,13 @@ function Social.payMembers(aid, credit, warId)
 			doc.rewardedWars[wKey] = true
 			return nil
 		end)
-		if err or alreadyPaid then
+		if alreadyPaid then
+			return false
+		end
+		if err then
+			if err ~= "Альянс не найден" then
+				table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId })
+			end
 			return false
 		end
 	end
@@ -1295,7 +1604,7 @@ function Social.payMembers(aid, credit, warId)
 		if Session.get(uid) then
 			Session.credit(uid, credit)
 		else
-			queueCredit(uid, credit)
+			queueCredit(uid, credit, warId)
 		end
 	end
 	syncRank(a)
@@ -2129,6 +2438,31 @@ function Social.resync(id)
 	end
 end
 
+local function seenMessage(key)
+	if not key or key == "" then
+		return false
+	end
+	local t = now()
+	local prev = Social.seenMsgs[key]
+	if prev and (t - prev) < 300 then
+		return true
+	end
+	Social.seenMsgs[key] = t
+	-- ограниченная очистка кэша дедупликации
+	local count = 0
+	for k, ts in pairs(Social.seenMsgs) do
+		count = count + 1
+		if (t - ts) >= 300 then
+			Social.seenMsgs[k] = nil
+			count = count - 1
+		end
+	end
+	if count > 256 then
+		Social.seenMsgs = { [key] = t }
+	end
+	return false
+end
+
 function Social.onMessage(body)
 	if type(body) ~= "table" or body.origin == Social.origin then
 		return
@@ -2142,13 +2476,19 @@ function Social.onMessage(body)
 			Social.resync(d.id)
 		end
 		if d.kicked and d.uid then
-			Session.notify(d.uid, "Вас исключили из альянса", "warn")
+			local kickKey = "kick:" .. tostring(d.id) .. ":" .. tostring(d.uid)
+			if not seenMessage(kickKey) then
+				Session.notify(d.uid, "Вас исключили из альянса", "warn")
+			end
 		end
 	elseif body.kind == "ally_invite" then
 		local toUid = tonumber(d.toUid)
 		if toUid and Session.get(toUid) then
 			Social.loadInvites(toUid)
-			Session.notify(toUid, "Приглашение в альянс [" .. tostring(d.tag or "?") .. "] " .. tostring(d.name or "") .. " — откройте «Альянс»", "good")
+			local invKey = d.token and ("inv:" .. tostring(d.token)) or ("inv:" .. tostring(d.id) .. ":" .. tostring(toUid))
+			if not seenMessage(invKey) then
+				Session.notify(toUid, "Приглашение в альянс [" .. tostring(d.tag or "?") .. "] " .. tostring(d.name or "") .. " — откройте «Альянс»", "good")
+			end
 		end
 	elseif body.kind == "diplo" then
 		if d.key then
@@ -2157,16 +2497,26 @@ function Social.onMessage(body)
 				Social.knownWars[d.key] = nil
 			end
 		end
-		Session.announce("Дипломатия: [" .. tostring(d.a) .. "] и [" .. tostring(d.b) .. "] — " .. tostring(d.state), "info")
+		local ta = trim(tostring(d.a or ""))
+		local tb = trim(tostring(d.b or ""))
+		if ta ~= "" and tb ~= "" then
+			Session.announce("Дипломатия: [" .. ta .. "] и [" .. tb .. "] — " .. tostring(d.state), "info")
+		end
 	elseif body.kind == "war_end" then
 		if d.key then
 			Social.relCache[d.key] = nil
 			Social.knownWars[d.key] = nil
 		end
-		Session.announce(tostring(d.text), "info")
+		local wKey = "wend:" .. tostring(d.key or "") .. ":" .. tostring(d.text or "")
+		if not seenMessage(wKey) and d.text and d.text ~= "" then
+			Session.announce(tostring(d.text), "info")
+		end
 	elseif body.kind == "ally_new" then
 		Social.dirCache = nil
-		Session.announce("На арене новый альянс: [" .. tostring(d.tag) .. "] " .. tostring(d.name), "info")
+		local nKey = "anew:" .. tostring(d.id or "")
+		if not seenMessage(nKey) then
+			Session.announce("На арене новый альянс: [" .. tostring(d.tag) .. "] " .. tostring(d.name), "info")
+		end
 	end
 end
 
@@ -2182,11 +2532,50 @@ function Social.init()
 	return ok
 end
 
+-- Повтор отложенных операций: снятие членства, удаление погашенных приглашений, невыданные награды, индекс войн
+function Social.flushPending()
+	if not Social.enabled then
+		return 0
+	end
+	local done = 0
+	for uid, allyId in pairs(clone(Social.pendingRelease)) do
+		if releaseMember(uid, allyId) then
+			done = done + 1
+		end
+	end
+	for uid, list in pairs(clone(Social.pendingInviteRem)) do
+		Social.pendingInviteRem[uid] = nil
+		for _, item in ipairs(list) do
+			if removeInviteFromStore(uid, item.id, item.token) then
+				done = done + 1
+			end
+		end
+	end
+	if #Social.pendingPayouts > 0 then
+		local batch = Social.pendingPayouts
+		Social.pendingPayouts = {}
+		for _, job in ipairs(batch) do
+			if Social.payMembers(job.aid, job.credit, job.warId) then
+				done = done + 1
+			end
+		end
+	end
+	for id, val in pairs(clone(Social.pendingRankSync)) do
+		if rankCall("SetAsync", tostring(id), val) then
+			Social.pendingRankSync[id] = nil
+			done = done + 1
+		end
+	end
+	local rec = Social.recoverWarIndex()
+	return done + (rec or 0)
+end
+
 function Social.revalidate()
 	if not Social.enabled then
 		return 0
 	end
 	Social.stats.revalidated = Social.stats.revalidated + 1
+	Social.flushPending()
 	-- обновляем карточки и рейтинг альянсов онлайн-игроков
 	local touchedAllies = {}
 	for _, p in ipairs(Session.online()) do
@@ -2215,15 +2604,9 @@ function Social.revalidate()
 			syncRank(Social.alliances[id])
 		end
 	end
-	for id, val in pairs(clone(Social.pendingRankSync)) do
-		if rankCall("SetAsync", tostring(id), val) then
-			Social.pendingRankSync[id] = nil
-		end
-	end
 	local fixed = 0
 	for _, p in ipairs(Session.online()) do
 		local uid = p.uid
-		Social.loadInvites(uid)
 		local ok, ptr = dsCall("GetAsync", "m_" .. uid)
 		if ok then
 			local want = (type(ptr) == "number" and ptr ~= 0) and ptr or nil
@@ -2239,6 +2622,7 @@ function Social.revalidate()
 				end
 			end
 		end
+		Social.loadInvites(uid)
 	end
 	Social.relCache = {}
 	Social.dirCache = nil

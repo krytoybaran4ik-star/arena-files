@@ -29,7 +29,7 @@ for _, name in ipairs(Config.Remotes) do
 	R[name] = ev
 end
 
-local seed = math.random(1, 1000000)
+local seed = (os.time() % 1000000) + math.random(1, 999999)
 local map = MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
 Session.init(map, R)
 Session.vipCheck = Monetization.checkVip
@@ -45,11 +45,17 @@ Session.ready = true
 local function enter(player)
 	task.spawn(function()
 		Session.join(player)
+		if not Session.get(player.UserId) then
+			return
+		end
 		-- членство подгружается из DataStore (переживает рестарт сервера), затем — отложенные награды
 		Social.loadFor(player.UserId)
-		Social.drainCredits(player.UserId, function(c)
-			Session.credit(player.UserId, c)
-		end)
+		local rt = Session.rtOf(player.UserId)
+		if rt and not rt.noSave then
+			Social.drainCredits(player.UserId, function(c)
+				Session.credit(player.UserId, c)
+			end)
+		end
 	end)
 end
 
@@ -60,6 +66,7 @@ end
 Players.PlayerRemoving:Connect(function(player)
 	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером
 	Match.onLeave(player.UserId)
+	Commands.onLeave(player.UserId)
 	Session.leave(player)
 	Social.offline(player.UserId)
 end)
@@ -127,12 +134,20 @@ task.spawn(function()
 end)
 
 game:BindToClose(function()
+	local deadline = os.clock() + 25
+	pcall(Social.flushPending)
 	Session.saveAll(true)
-	for _ = 1, 3 do
-		if next(Session.pending) == nil then
+	for _ = 1, 6 do
+		if os.clock() >= deadline then
+			break
+		end
+		local hasPending = next(Session.pending) ~= nil
+		pcall(Social.flushPending)
+		if not hasPending then
 			break
 		end
 		Session.retryPending()
+		task.wait(0.25)
 	end
 end)
 
