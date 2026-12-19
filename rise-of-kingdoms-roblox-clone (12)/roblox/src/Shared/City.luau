@@ -250,7 +250,7 @@ function City.trainWhy(p, t, troop, n)
 	if #b.q >= Config.QueueMax then
 		return "Очередь обучения заполнена"
 	end
-	if n < 1 or n > 500 then
+	if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge or math.floor(n) ~= n or n < 1 or n > 500 then
 		return "Укажите от 1 до 500 бойцов"
 	end
 	if not City.canPay(p, Config.troopCost(troop, n)) then

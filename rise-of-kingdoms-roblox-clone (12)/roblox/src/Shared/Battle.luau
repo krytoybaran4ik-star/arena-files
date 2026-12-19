@@ -137,6 +137,7 @@ function Battle.step(A, B, dt, o)
 	end
 	if nB <= 0 then
 		-- защитников нет, но стена ещё стоит: атакующие бьют только по ней
+		local beforeA = counts(A)
 		if (o.tower or 0) > 0 then
 			-- башни продолжают обстреливать атакующих, пока стоит стена
 			distribute(A, (o.tower or 0) * K * dt)
@@ -157,6 +158,10 @@ function Battle.step(A, B, dt, o)
 			end
 			r.wallDmg = wd * K * dt
 			r.wall = math.max(0, wall0 - r.wallDmg)
+		end
+		local afterA = counts(A)
+		for i = 1, #A do
+			r.killsA[i] = beforeA[i] - afterA[i]
 		end
 		return r
 	end
