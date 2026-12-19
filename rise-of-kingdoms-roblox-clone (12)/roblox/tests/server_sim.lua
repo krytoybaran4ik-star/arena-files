@@ -269,6 +269,9 @@ local function makeServices()
 		MessagingService = msgSvc,
 		TextService = textSvc,
 		HttpService = httpSvc,
+		RunService = {
+			IsStudio = function() return world.isStudio == true end,
+		},
 	}
 	return services
 end
@@ -929,9 +932,10 @@ local function scenarioSaves()
 	check("владелец сервера загружает свой профиль", status2 == "ok" and data2 ~= nil, status2)
 	M.world().ds["p_5"] = { value = { data = "испорчено" } }
 	local joined5 = M.join(5)
-	check("повреждённый профиль не перезаписывается", M.Session.rtOf(5) and M.Session.rtOf(5).noSave == true)
-	check("игроку сообщено о проблеме с сохранением", M.hasNote(5, "Сохранения недоступны"))
-	local _ = joined5
+	check("повреждённый профиль не открывается и не перезаписывается",
+		M.Session.get(5) == nil and M.world().ds["p_5"].value.data == "испорчено")
+	check("игроку сообщено о причине отказа входа",
+		joined5 ~= nil and type(joined5.kicked) == "string" and joined5.kicked:find("Ошибка чтения профиля", 1, true) ~= nil)
 	M.setFailWrites(3)
 	local okFail = M.Session.save(1, false)
 	check("полный отказ записи сообщается вызывающему", okFail == false)
@@ -2396,6 +2400,195 @@ local function scenarioHardening631()
 	check("Commands отклоняет некорректный train и diplo без ошибок", #M.errlog == err0)
 end
 
+-- Надёжность наград: постоянная очередь, восстановление после сбоев/перезапуска, отсутствие потерь и дублей
+local function scenarioRewardReliability()
+	header("PR#1 Надёжность наград: постоянная очередь, сбои DataStore, авария, отключение, дедуп")
+	M.boot(4101)
+	M.join(1)
+	M.join(2)
+	local S = M.Social
+	assert(S.create(1, "Железный Легион") == nil)
+	local aid = S.info(1).id
+	assert(S.join(2, aid) == nil)
+	local p1 = M.Session.get(1)
+	local p2 = M.Session.get(2)
+	local g1, s1 = p1.res.gold, p1.score
+	local g2, s2 = p2.res.gold, p2.score
+
+	-- 1. Ошибка DataStore при записи pc_1 (queueCredit): НЕ помечает войну выплаченной и сохраняет план в doc.warPayouts
+	local war1 = S.newWarId()
+	M.world().failKeyWrites["pc_1"] = 5
+	local paidPartial = S.payMembers(aid, { score = 200, gold = 300 }, war1)
+	M.world().failKeyWrites["pc_1"] = 0
+	local aDoc1 = cloudDoc("a_" .. aid)
+	check("ошибка queueCredit: payMembers вернул false и НЕ пометил войну полностью выплаченной",
+		paidPartial == false and not (aDoc1.rewardedWars and aDoc1.rewardedWars[war1]))
+	check("ошибка queueCredit: незавершённая выплата сохранена в DataStore (warPayouts) и pendingCredits",
+		aDoc1.warPayouts ~= nil and aDoc1.warPayouts[war1] ~= nil and S.pendingCredits[1] ~= nil)
+	check("второй участник при этом уже получил награду ровно один раз",
+		p2.score == s2 + 200 and p2.res.gold == g2 + 300)
+
+	-- восстановление DataStore → flushPending доигрывает награду игроку 1 БЕЗ дубля для игрока 2
+	S.flushPending()
+	S.drainCredits(1)
+	local aDocAfter = cloudDoc("a_" .. aid)
+	check("после восстановления DataStore награда 1-му игроку выдана, 2-му не продублирована",
+		p1.score == s1 + 200 and p1.res.gold == g1 + 300 and p2.score == s2 + 200 and p2.res.gold == g2 + 300)
+	check("только после подтверждения ВСЕХ участников rewardedWars отмечен и warPayouts очищен",
+		aDocAfter.rewardedWars[war1] == true and (not aDocAfter.warPayouts or aDocAfter.warPayouts[war1] == nil))
+
+	-- 2. Отключение / сбой сохранения профиля во время drainCredits: откат и сохранение в pc_1
+	local g1b, s1b = p1.res.gold, p1.score
+	local okQ2, rid2 = S.queueCredit(1, { score = 150, gold = 250 })
+	check("queueCredit добавил отдельную награду с уникальным ID", okQ2 and type(rid2) == "string" and #rid2 > 4)
+	M.setFailWrites(5)
+	local cntFail, okDrainFail = S.drainCredits(1)
+	M.setFailWrites(0)
+	check("сбой сохранения профиля: drainCredits откатывает изменения и возвращает false",
+		cntFail == 0 and okDrainFail == false and p1.score == s1b and p1.res.gold == g1b)
+	check("сбой сохранения профиля: награда НЕ удалена из pc_1",
+		cloudDoc("pc_1") ~= nil and #cloudDoc("pc_1") == 1 and cloudDoc("pc_1")[1].id == rid2)
+	check("сбой сохранения профиля: claimedRewards не помечен при откате",
+		not (p1.claimedRewards and p1.claimedRewards[rid2]))
+
+	-- 3. Ошибка DataStore при чтении pc_1 (получение награды)
+	M.world().failReads = 5
+	local cntReadFail, okReadFail = S.drainCredits(1)
+	M.world().failReads = 0
+	check("ошибка чтения pc_1: drainCredits безопасно возвращает false, очередь цела",
+		cntReadFail == 0 and okReadFail == false and #cloudDoc("pc_1") == 1)
+
+	-- 4. Повторное подключение игрока после сбоя: награда выдаётся ровно один раз
+	M.Session.save(1, true)
+	M.Session.profiles[1] = nil
+	M.Session.rt[1] = nil
+	M.Session.plots[1].uid = nil
+	M.join(1)
+	p1 = M.Session.get(1)
+	local cntOk, okDrain = S.drainCredits(1)
+	check("после переподключения награда начислена и сохранена в профиле",
+		cntOk == 1 and okDrain == true and p1.score == s1b + 150 and p1.res.gold == g1b + 250)
+	check("после подтверждённого сохранения награда удалена из pc_1",
+		cloudDoc("pc_1") ~= nil and #cloudDoc("pc_1") == 0)
+
+	-- 5. Ошибка DataStore при удалении из pc_1 ПОСЛЕ успешного сохранения профиля: защита от дубля!
+	local g1c, s1c = p1.res.gold, p1.score
+	local okQ3, rid3 = S.queueCredit(1, { score = 100, gold = 50 })
+	assert(okQ3)
+	M.world().failKeyWrites["pc_1"] = 5
+	local cntSavedRemFail, okSavedRemFail = S.drainCredits(1)
+	M.world().failKeyWrites["pc_1"] = 0
+	check("награда сохранена в профиле даже если удаление из pc_1 временно упало",
+		cntSavedRemFail == 1 and okSavedRemFail == true and p1.score == s1c + 100 and p1.res.gold == g1c + 50)
+	check("зависшее удаление из pc_1 поставлено в pendingCreditRem",
+		S.pendingCreditRem[1] ~= nil and S.pendingCreditRem[1][rid3] == true and #cloudDoc("pc_1") == 1)
+	-- повторная обработка НЕ начисляет второй раз, а просто чистит pc_1
+	local cntDup, okDup = S.drainCredits(1)
+	check("повторный drainCredits не начисляет дубликат и очищает pc_1",
+		cntDup == 0 and okDup == true and p1.score == s1c + 100 and p1.res.gold == g1c + 50 and #cloudDoc("pc_1") == 0)
+
+	-- 6. Аварийное завершение сервера посреди payMembers и восстановление после рестарта
+	local warCrash = S.newWarId()
+	local aRaw = cloudDoc("a_" .. aid)
+	aRaw.warPayouts = aRaw.warPayouts or {}
+	aRaw.warPayouts[warCrash] = {
+		warId = warCrash,
+		aid = aid,
+		members = { 1, 2 },
+		credit = { score = 333, gold = 111 },
+		queued = { ["2"] = true }, -- имитация: сервер упал после 2-го участника, 1-й не получил
+		createdAt = 1000,
+	}
+	M.world().ds["a_" .. aid] = { value = aRaw }
+	local s1Pre, g1Pre = p1.score, p1.res.gold
+	M.restart(4101)
+	M.join(1)
+	M.join(2)
+	M.Social.loadFor(1)
+	M.Social.drainCredits(1)
+	local p1R = M.Session.get(1)
+	local aAfterRestart = cloudDoc("a_" .. aid)
+	check("после рестарта сервера незавершённая выплата автоматически доиграна",
+		p1R.score == s1Pre + 333 and p1R.res.gold == g1Pre + 111 and aAfterRestart.rewardedWars[warCrash] == true)
+
+	-- 7. Очередь НЕ обрезает старые невыплаченные награды (> 20 записей)
+	local offlineUid = 77
+	local sumScore = 0
+	for i = 1, 30 do
+		local ok = M.Social.queueCredit(offlineUid, { score = 10, gold = 5, id = "bulk:" .. i })
+		assert(ok)
+		sumScore = sumScore + 10
+	end
+	check("все 30 невыплаченных наград сохранены без усечения старых записей",
+		#(cloudDoc("pc_" .. offlineUid) or {}) == 30, tostring(#(cloudDoc("pc_" .. offlineUid) or {})))
+	-- добавляем устаревшую запись формата 6.2 (без id)
+	local curBulk = cloudDoc("pc_" .. offlineUid)
+	table.insert(curBulk, { score = 50, gold = 25, warId = 8888 })
+	M.world().ds["pc_" .. offlineUid] = { value = curBulk }
+	M.join(offlineUid)
+	local pOff = M.Session.get(offlineUid)
+	local offScore0 = pOff.score
+	local drainedN, okBulk = M.Social.drainCredits(offlineUid)
+	check("офлайн-игрок после входа получил ВСЕ 30 наград + старую запись без потерь",
+		drainedN == 31 and okBulk == true and pOff.score == offScore0 + sumScore + 50 and #cloudDoc("pc_" .. offlineUid) == 0,
+		string.format("получено=%d, очки=+%d", drainedN, pOff.score - offScore0))
+end
+
+-- Защита Session.join() при недоступности DataStore и отдельный тестовый режим Studio
+local function scenarioJoinProtection()
+	header("PR#1 Загрузка профилей: защита от перезаписи при сбое DataStore и режим Studio")
+	M.boot(4202, { jobId = "live-srv-1" })
+	M.world().isStudio = false
+
+	-- Сохраняем существующий профиль игрока 42
+	M.join(42)
+	local p42 = M.Session.get(42)
+	p42.score = 7777
+	p42.res.gold = 900
+	assert(M.Session.save(42, true) == true)
+	M.Session.profiles[42] = nil
+	M.Session.rt[42] = nil
+	M.Session.plots[1].uid = nil
+
+	-- 1. Временный сбой DataStore при входе существующего игрока (UpdateAsync p_42 падает)
+	M.world().failReads = 20
+	M.setFailWrites(20)
+	local jErr = M.join(42)
+	M.world().failReads = 0
+	M.setFailWrites(0)
+	check("при сбое DataStore игрок получает безопасный отказ (без нового профиля и noSave)",
+		jErr ~= nil and type(jErr.kicked) == "string" and jErr.kicked:find("недоступ", 1, true) ~= nil
+			and M.Session.get(42) == nil and M.Session.rtOf(42) == nil)
+	local stored42 = cloudDoc("p_42")
+	check("существующий сохранённый профиль не перезаписан",
+		stored42 and stored42.data and stored42.data.score == 7777 and stored42.data.res.gold == 900)
+
+	-- 2. После восстановления DataStore игрок заходит со старым прогрессом
+	M.join(42)
+	local p42Back = M.Session.get(42)
+	check("после восстановления DataStore загружен прежний прогресс",
+		p42Back ~= nil and p42Back.score == 7777 and p42Back.res.gold == 900)
+
+	-- 3. Отключённый DataStore на ЖИВОМ сервере: вход запрещён
+	local oldEnabled = M.Store.enabled
+	M.Store.enabled = false
+	M.world().isStudio = false
+	local j43 = M.join(43)
+	check("на живом сервере без DataStore вход в игру с noSave запрещён",
+		j43 ~= nil and type(j43.kicked) == "string" and j43.kicked:find("недоступ", 1, true) ~= nil
+			and M.Session.get(43) == nil and M.Session.rtOf(43) == nil)
+
+	-- 4. Отключённый DataStore в Roblox Studio: отдельный тестовый режим разрешён
+	M.world().isStudio = true
+	M.join(44)
+	check("в Roblox Studio без DataStore доступен отдельный тестовый режим",
+		M.Session.get(44) ~= nil and M.Session.rtOf(44) ~= nil and M.Session.rtOf(44).noSave == true)
+	check("в тестовом режиме Studio игрок получает явное предупреждение",
+		M.hasNote(44, "Тестовый режим Studio"))
+	M.Store.enabled = oldEnabled
+	M.world().isStudio = false
+end
+
 local function run()
 	print("Серверные тесты Blockdoms (эмуляция Roblox, реальные модули сервера)")
 	local realCheck = check
@@ -2438,6 +2631,8 @@ local function run()
 	scenarioWarIdGuid631()
 	scenarioSafeInvite631()
 	scenarioHardening631()
+	scenarioRewardReliability()
+	scenarioJoinProtection()
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)
