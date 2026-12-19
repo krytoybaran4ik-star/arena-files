@@ -121,6 +121,9 @@ local function carveLine(map, i0, j0, i1, j1)
 				local ii, jj = i + di, j + dj
 				if ii >= 3 and jj >= 3 and ii <= map.n - 2 and jj <= map.n - 2 then
 					local k = (jj - 1) * map.n + ii
+					if di == 0 and dj == 0 and map.tiles[k] == MapData.WATER and map.bridges then
+						map.bridges[#map.bridges + 1] = { i = ii, j = jj }
+					end
 					map.tiles[k] = MapData.ROAD
 					map.h[k] = 0
 				end
@@ -129,30 +132,56 @@ local function carveLine(map, i0, j0, i1, j1)
 	end
 end
 
+-- Определение биома региона по координатам (5 характерных природных зон)
+local BIOMES = { "meadow", "forest", "highland", "steppe", "tundra" }
+function MapData.biomeAt(map, x, z)
+	local i, j = MapData.worldToCell(map, x, z)
+	local seed = map.seed or 1
+	local m = fbm(i / 28 + 12, j / 28 + 19, seed + 101)
+	local dist = math.sqrt(((i - map.center.i) / (map.n / 2)) ^ 2 + ((j - map.center.j) / (map.n / 2)) ^ 2)
+	if dist > 0.78 and j < map.center.j then
+		return "tundra"
+	elseif m > 0.63 then
+		return "forest"
+	elseif m < 0.34 then
+		return "steppe"
+	elseif dist > 0.52 and m > 0.52 then
+		return "highland"
+	end
+	return "meadow"
+end
+
 --[[
-	Создаёт карту. cityCount — сколько городов расставить по кольцу.
-	Возвращает { n, tile, tiles, h, center = {i,j}, cities = { {i,j}... }, seed }.
+	Создаёт карту. cityCount — сколько городов расставить.
+	При cityCount <= 12 используется одно кольцо (обратная совместимость).
+	При cityCount > 12 (например, 30 игроков) используется двухкольцевая секторная схема:
+	  • внутреннее кольцо (12 городов, r = 0.40 * half)
+	  • внешнее кольцо (остальные, r = 0.72 * half со сдвигом фазы для равномерности)
+	Дороги связывают Цитадель с городами и оба кольца между собой; переправы через воду
+	фиксируются в map.bridges.
+	Возвращает { n, tile, tiles, h, center = {i,j}, cities = { {i,j,ring}... }, bridges = {...}, biomes = {...}, seed }.
 ]]
 function MapData.generate(seed, n, tile, cityCount)
-	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, seed = seed }
+	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, bridges = {}, biomes = {}, seed = seed }
 	local c = (n + 1) / 2
 	local half = n / 2
+	local noiseScale = n >= 160 and 14 or 10
 	for j = 1, n do
 		for i = 1, n do
 			local k = (j - 1) * n + i
 			local dx, dz = (i - c) / half, (j - c) / half
 			local d = math.sqrt(dx * dx + dz * dz)
-			local e = fbm(i / 10, j / 10, seed) - d * 0.16
-			local m = fbm(i / 9 + 40, j / 9 + 40, seed + 31)
+			local e = fbm(i / noiseScale, j / noiseScale, seed) - d * 0.16
+			local m = fbm(i / (noiseScale * 0.9) + 40, j / (noiseScale * 0.9) + 40, seed + 31)
 			local t, hh = MapData.GRASS, 0
 			if d > 1.1 or i <= 2 or j <= 2 or i >= n - 1 or j >= n - 1 then
 				t = MapData.WATER
 			elseif e > 0.64 then
 				t = MapData.ROCK
 				hh = 6 + math.floor(hash2(i, j, seed + 3) * 12)
-			elseif e < 0.26 then
+			elseif e < 0.25 then
 				t = MapData.WATER
-			elseif e < 0.31 then
+			elseif e < 0.30 then
 				t = MapData.SAND
 			elseif m > 0.6 then
 				t = MapData.FOREST
@@ -166,15 +195,73 @@ function MapData.generate(seed, n, tile, cityCount)
 	disk(map, ci0, ci0, 6, MapData.GRASS)
 	map.center = { i = ci0, j = ci0 }
 
-	for p = 1, cityCount do
-		local a = (p - 1) / cityCount * math.pi * 2 + 0.35
-		local ci = math.floor(c + math.cos(a) * half * 0.42 + 0.5)
-		local cj = math.floor(c + math.sin(a) * half * 0.42 + 0.5)
-		disk(map, ci, cj, 5, MapData.GRASS)
-		map.cities[p] = { i = ci, j = cj }
+	if cityCount <= 12 then
+		for p = 1, cityCount do
+			local a = (p - 1) / cityCount * math.pi * 2 + 0.35
+			local ci = math.floor(c + math.cos(a) * half * 0.42 + 0.5)
+			local cj = math.floor(c + math.sin(a) * half * 0.42 + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[p] = { i = ci, j = cj, ring = 1 }
+		end
+		for _, city in ipairs(map.cities) do
+			carveLine(map, ci0, ci0, city.i, city.j)
+		end
+	else
+		local innerCount = math.min(12, math.floor(cityCount * 0.4))
+		local outerCount = cityCount - innerCount
+		local rInner = half * 0.40
+		local rOuter = half * 0.72
+		local phase0 = (seed % 360) * math.pi / 180
+		for p = 1, innerCount do
+			local a = (p - 1) / innerCount * math.pi * 2 + phase0
+			local ci = math.floor(c + math.cos(a) * rInner + 0.5)
+			local cj = math.floor(c + math.sin(a) * rInner + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[#map.cities + 1] = { i = ci, j = cj, ring = 1 }
+		end
+		local outerShift = math.pi / outerCount
+		for p = 1, outerCount do
+			local a = (p - 1) / outerCount * math.pi * 2 + phase0 + outerShift
+			local ci = math.floor(c + math.cos(a) * rOuter + 0.5)
+			local cj = math.floor(c + math.sin(a) * rOuter + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[#map.cities + 1] = { i = ci, j = cj, ring = 2 }
+		end
+		-- Радиальные дороги к Цитадели и кольцевые связи между соседями
+		for p = 1, innerCount do
+			local cur = map.cities[p]
+			local nxt = map.cities[p % innerCount + 1]
+			carveLine(map, ci0, ci0, cur.i, cur.j)
+			carveLine(map, cur.i, cur.j, nxt.i, nxt.j)
+		end
+		-- Соединяем каждый внешний город с ближайшим внутренним и с соседями по внешнему кольцу
+		for p = 1, outerCount do
+			local cur = map.cities[innerCount + p]
+			local nxt = map.cities[innerCount + (p % outerCount) + 1]
+			carveLine(map, cur.i, cur.j, nxt.i, nxt.j)
+			local best, bd = nil, math.huge
+			for q = 1, innerCount do
+				local cand = map.cities[q]
+				local d2 = (cand.i - cur.i) ^ 2 + (cand.j - cur.j) ^ 2
+				if d2 < bd then
+					bd = d2
+					best = cand
+				end
+			end
+			if best then
+				carveLine(map, cur.i, cur.j, best.i, best.j)
+			end
+		end
+	end
+
+	-- Сохраняем сводку биомов по регионам (4×4 / 3×3)
+	for _, b in ipairs(BIOMES) do
+		map.biomes[b] = 0
 	end
 	for _, city in ipairs(map.cities) do
-		carveLine(map, ci0, ci0, city.i, city.j)
+		local x, z = MapData.cellToWorld(map, city.i, city.j)
+		local b = MapData.biomeAt(map, x, z)
+		map.biomes[b] = (map.biomes[b] or 0) + 1
 	end
 	return map
 end

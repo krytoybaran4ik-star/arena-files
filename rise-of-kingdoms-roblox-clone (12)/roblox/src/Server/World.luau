@@ -107,7 +107,9 @@ end
 
 local TREE_CAP = 240 -- общий лимит деревьев на карте: больше — нагрузка на клиентов без пользы
 local BUSH_CAP = 64
-local ROCK_CAP = 42
+local TREE_CAP = 320
+local BUSH_CAP = 120
+local ROCK_CAP = 80
 
 local function decorPart(folder, size, pos, color, mat, shape)
 	local p = Instance.new("Part")
@@ -145,11 +147,24 @@ local function buildCenterPlaza(folder)
 	end
 end
 
+local function buildBridges(folder, map)
+	if not map.bridges then
+		return
+	end
+	for _, b in ipairs(map.bridges) do
+		local x, z = MapData.cellToWorld(map, b.i, b.j)
+		decorPart(folder, Vector3.new(map.tile * 1.1, 0.5, map.tile * 1.1), Vector3.new(x, 0.15, z), Color3.fromRGB(146, 138, 126), Enum.Material.Cobblestone)
+		decorPart(folder, Vector3.new(0.7, 1.3, map.tile * 0.9), Vector3.new(x - map.tile * 0.52, 0.7, z), Color3.fromRGB(110, 104, 98), Enum.Material.Slate)
+		decorPart(folder, Vector3.new(0.7, 1.3, map.tile * 0.9), Vector3.new(x + map.tile * 0.52, 0.7, z), Color3.fromRGB(110, 104, 98), Enum.Material.Slate)
+	end
+end
+
 local function buildTrees(map)
 	local folder = Instance.new("Folder")
 	folder.Name = "Decor"
 	folder.Parent = Workspace
 	buildCenterPlaza(folder)
+	buildBridges(folder, map)
 	local n, count, bushes, rocks = map.n, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
@@ -160,21 +175,36 @@ local function buildTrees(map)
 			local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
 			local distSq = x * x + z * z
 			if distSq > 34 * 34 then
-				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.18 then
-					local s = 0.8 + math.random() * 0.6
-					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), Color3.fromRGB(110, 75, 40), Enum.Material.Wood)
-					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60), Enum.Material.Grass, Enum.PartType.Ball)
+				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.12 then
+					local biome = MapData.biomeAt(map, x, z)
+					local s = 0.8 + math.random() * 0.7
+					local trunkCol = biome == "tundra" and Color3.fromRGB(88, 66, 52) or Color3.fromRGB(110, 75, 40)
+					local leafCol = biome == "tundra" and Color3.fromRGB(165, 198, 204)
+						or (biome == "steppe" and Color3.fromRGB(122, 148, 68)
+						or (biome == "highland" and Color3.fromRGB(58, 118, 66)
+						or Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60)))
+					local leafMat = biome == "tundra" and Enum.Material.Snow or Enum.Material.Grass
+					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), trunkCol, Enum.Material.Wood)
+					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), leafCol, leafMat, Enum.PartType.Ball)
 					count = count + 1
 					if count % 40 == 0 then
 						task.wait()
 					end
-				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.012 then
+				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.008 then
+					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.8 + math.random() * 0.7
-					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56), Enum.Material.Grass, Enum.PartType.Ball)
+					local bCol = biome == "steppe" and Color3.fromRGB(142, 138, 72)
+						or (biome == "tundra" and Color3.fromRGB(148, 178, 182)
+						or Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56))
+					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), bCol, Enum.Material.Grass, Enum.PartType.Ball)
 					bushes = bushes + 1
-				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
-					local s = 0.7 + math.random() * 0.8
-					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)), Enum.Material.Rock)
+				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.006 then
+					local biome = MapData.biomeAt(map, x, z)
+					local s = 0.7 + math.random() * 0.9
+					local rCol = biome == "highland" and Color3.fromRGB(108, 112, 122)
+						or (biome == "steppe" and Color3.fromRGB(168, 146, 116)
+						or Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)))
+					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), rCol, Enum.Material.Rock)
 					rocks = rocks + 1
 				end
 			end

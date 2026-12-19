@@ -460,9 +460,16 @@ local function spawnFort()
 	}
 end
 
+local function mapRadius()
+	return S.map.n * S.map.tile / 2
+end
+
 local function spawnCamp()
-	local x, z = MapData.randomSpot(S.map, rng, 90, 260, function(px, pz)
-		return nearCity(px, pz, 90)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.20)
+	local rmax = math.floor(mr * 0.84)
+	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+		return nearCity(px, pz, 76)
 	end)
 	if not x then
 		return
@@ -489,8 +496,11 @@ local function spawnCamp()
 end
 
 local function spawnNode(kind)
-	local x, z = MapData.randomSpot(S.map, rng, 70, 230, function(px, pz)
-		return nearCity(px, pz, 60)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.16)
+	local rmax = math.floor(mr * 0.86)
+	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+		return nearCity(px, pz, 54)
 	end)
 	if not x then
 		return
@@ -537,14 +547,21 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	for _ = 1, 6 do
+	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18/42/8)
+	local isLarge = #map.cities >= 20
+	local campCount = isLarge and 18 or 6
+	local nodeRounds = isLarge and 3 or 1
+	local postCount = isLarge and 8 or 4
+	for _ = 1, campCount do
 		spawnCamp()
 	end
-	for _, kind in ipairs(NODE_KINDS) do
-		spawnNode(kind)
+	for _ = 1, nodeRounds do
+		for _, kind in ipairs(NODE_KINDS) do
+			spawnNode(kind)
+		end
 	end
 	Territory.init(map, rng)
-	for _ = 1, 4 do
+	for _ = 1, postCount do
 		spawnPostCamp(S.wl + 2)
 	end
 	Session.territory = {
