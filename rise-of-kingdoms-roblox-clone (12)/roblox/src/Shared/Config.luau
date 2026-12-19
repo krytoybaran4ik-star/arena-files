@@ -1,0 +1,419 @@
+--[[
+	Blockdoms — общая конфигурация (ReplicatedStorage/Shared/Config).
+	Все числа баланса находятся здесь. Модуль не обращается к сервисам Roblox,
+	поэтому его можно проверять отдельно: см. roblox/tests/run.lua.
+	Перед публикацией замените нули в Products и Vip.id на ID из Creator Hub.
+]]
+local Config = {}
+
+Config.Name = "Blockdoms"
+Config.Schema = 2
+Config.DataStoreName = "Blockdoms_Profile_v2"
+Config.AllianceStoreName = "Blockdoms_Alliances_v1"
+Config.DiploTopic = "BlockdomsDiplo"
+Config.RegionGrid = 3 -- регионов по каждой оси (3×3 = 9)
+Config.PostTroopMul = 2.2 -- крепость: во сколько раз сильнее лагеря того же уровня
+Config.PostWallMul = 2.5
+Config.PostLootMul = 3
+Config.PostRespawn = 180
+Config.Music = { id = "rbxasset://sounds/unsheath.wav", vol = 0.12, name = "Фоновая музыка" }
+Config.BoardName = "Blockdoms_Score_v2"
+Config.MaxPlayers = 8
+Config.MapSize = 112
+Config.Tile = 8
+Config.TickStep = 0.25
+Config.MoveRate = 0.2
+Config.FxRate = 0.5
+Config.SaveEvery = 60
+Config.LockStale = 120
+Config.MarchSpeed = 8
+Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20 }
+Config.Remotes = { "Cmd", "Me", "World", "Moves", "Fx", "Notify", "Rank" }
+
+-- Бой
+Config.BattleK = 0.06 -- общий множитель урона (подобран tests/tune.lua)
+Config.SiegeWall = 2.5 -- осадные орудия бьют по стенам сильнее
+Config.WallSplit = 0.5 -- доля урона обычных войск, уходящая в стену
+Config.WallDefMul = 1.15 -- бонус защиты, пока стена цела
+Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150 } -- секунды до отступления
+
+-- Войны между игроками
+Config.WarDur = 900 -- сек. игрового времени, сколько длится объявленная война
+Config.WarMax = 2 -- одновременных войн на игрока (атакующий)
+Config.WarMaxDef = 3 -- сколько войн может вести защитник, чтобы его не «завалили»
+Config.WarServerMax = 12 -- общий лимит войн на сервере: защита производительности
+Config.Protect = 900 -- защита новичка от нападений, сек. (только для новых профилей)
+Config.CityLootPct = 0.12 -- доля ресурсов, которую можно вывезти из города за победу
+Config.CityHallPct = 0.12 -- урон Ратуше за взятие города (доля максимальной прочности)
+Config.WarPointsWin = 2 -- очки войны за разорение города
+Config.WarPointsDef = 1 -- очки войны за отбитое нападение
+Config.FortRespawn = 40
+Config.CampRespawn = 60
+Config.NodeRespawn = 150
+
+-- Ресурсы
+Config.Res = { "food", "wood", "stone", "gold" }
+Config.ResName = { food = "Еда", wood = "Дерево", stone = "Камень", gold = "Золото" }
+Config.ResLetter = { food = "Е", wood = "Д", stone = "К", gold = "З" }
+Config.ResColor = {
+	food = { 245, 197, 66 },
+	wood = { 160, 110, 60 },
+	stone = { 205, 211, 220 },
+	gold = { 255, 214, 64 },
+}
+
+-- Цвета команд (город игрока и его войска)
+Config.Palette = {
+	{ 47, 111, 237 },
+	{ 210, 60, 60 },
+	{ 60, 170, 90 },
+	{ 150, 80, 210 },
+	{ 240, 140, 40 },
+	{ 40, 170, 170 },
+	{ 230, 100, 160 },
+	{ 230, 200, 50 },
+}
+
+-- Войска
+Config.TroopOrder = { "inf", "arc", "cav", "siege" }
+Config.Troops = {
+	inf = { name = "Пехота", short = "П", hp = 100, atk = 9, cost = { food = 2, wood = 1 }, time = 0.2, color = { 190, 200, 215 } },
+	arc = { name = "Лучники", short = "Л", hp = 60, atk = 12, cost = { wood = 3, food = 1 }, time = 0.2, color = { 120, 190, 90 } },
+	cav = { name = "Кавалерия", short = "К", hp = 85, atk = 11, cost = { food = 3, gold = 2 }, time = 0.3, color = { 160, 110, 70 } },
+	siege = { name = "Осадные", short = "О", hp = 140, atk = 16, cost = { wood = 5, stone = 4 }, time = 0.6, color = { 70, 70, 80 } },
+}
+
+-- Множители урона: строка — атакующий тип, столбец — защитник
+Config.Counter = {
+	inf = { inf = 1, arc = 0.9, cav = 1.5, siege = 0.8 },
+	arc = { inf = 1.5, arc = 1, cav = 0.8, siege = 0.7 },
+	cav = { inf = 1.2, arc = 1.5, cav = 1, siege = 1.4 },
+	siege = { inf = 0.6, arc = 0.6, cav = 0.6, siege = 1 },
+}
+
+-- Командиры: специализация даёт +3% урона за уровень, навык активируется от накопленной ярости
+Config.Commanders = {
+	{ id = "bran", name = "Бран", title = "Страж Севера", spec = "inf", skill = "wall", color = { 63, 127, 224 } },
+	{ id = "roland", name = "Роланд", title = "Рыцарь зари", spec = "cav", skill = "charge", color = { 240, 165, 43 } },
+	{ id = "elara", name = "Элара", title = "Соколиный глаз", spec = "arc", skill = "volley", color = { 76, 175, 80 } },
+	{ id = "grom", name = "Громобой", title = "Мастер осад", spec = "siege", skill = "barrage", color = { 156, 107, 74 } },
+	{ id = "aurel", name = "Аурелий", title = "Верховный король", spec = "all", skill = "decree", color = { 176, 90, 209 } },
+}
+
+Config.Skills = {
+	wall = { name = "Железная стена", dur = 6, atk = 1, taken = 0.6, heal = 0.08, wall = 1, desc = "Урон по войскам -40%, исцеление 8%." },
+	charge = { name = "Сокрушительный натиск", dur = 5, atk = 1.4, taken = 1, heal = 0.12, wall = 1, desc = "Урон +40%, исцеление 12%." },
+	volley = { name = "Ливень стрел", dur = 5, atk = 1.6, taken = 1, heal = 0, wall = 1, desc = "Урон +60% на 5 секунд." },
+	barrage = { name = "Осадный залп", dur = 5, atk = 1.2, taken = 1, heal = 0, wall = 3, desc = "Урон по стенам ×3." },
+	decree = { name = "Королевский приказ", dur = 6, atk = 1.2, taken = 0.85, heal = 0.1, wall = 1, desc = "Урон +20%, защита +15%, исцеление 10%." },
+}
+
+-- Здания. cat — раздел меню, special — стена и башня стоят по периметру города.
+Config.Categories = {
+	{ id = "city", name = "Город" },
+	{ id = "econ", name = "Экономика" },
+	{ id = "mil", name = "Армия" },
+	{ id = "def", name = "Оборона" },
+}
+Config.Buildings = {
+	hall = { name = "Ратуша", cat = "city", req = 0, base = { food = 200, wood = 200, stone = 120, gold = 80 }, time = 10, color = { 235, 235, 235 }, roof = { 47, 111, 237 }, desc = "Сердце города: от уровня зависят армия, склад и прочность." },
+	academy = { name = "Академия", cat = "city", req = 2, base = { wood = 170, stone = 130, gold = 70 }, time = 8, color = { 230, 220, 200 }, roof = { 47, 90, 180 }, desc = "+3% к атаке войск за каждый уровень." },
+	hospital = { name = "Госпиталь", cat = "city", req = 2, base = { wood = 130, stone = 90 }, time = 6, color = { 245, 245, 245 }, roof = { 229, 115, 115 }, desc = "Лечит раненых после боёв." },
+	farm = { name = "Ферма", cat = "econ", req = 1, base = { wood = 50, food = 25 }, time = 4, res = "food", rate = 12, color = { 240, 210, 90 }, roof = { 180, 60, 50 }, desc = "Производит еду." },
+	lumber = { name = "Лесопилка", cat = "econ", req = 1, base = { food = 35, wood = 50 }, time = 4, res = "wood", rate = 12, color = { 160, 110, 60 }, roof = { 90, 60, 35 }, desc = "Производит дерево." },
+	quarry = { name = "Каменоломня", cat = "econ", req = 1, base = { wood = 80, food = 35 }, time = 5, res = "stone", rate = 7.5, color = { 200, 205, 212 }, roof = { 120, 125, 135 }, desc = "Производит камень." },
+	mine = { name = "Золотая шахта", cat = "econ", req = 1, base = { wood = 110, stone = 55 }, time = 6, res = "gold", rate = 6, color = { 110, 100, 90 }, roof = { 255, 205, 60 }, desc = "Производит золото." },
+	barracks = { name = "Казарма", cat = "mil", req = 1, base = { food = 90, wood = 90 }, time = 6, trains = "inf", color = { 200, 70, 60 }, roof = { 120, 30, 30 }, desc = "Обучает пехоту." },
+	archery = { name = "Стрельбище", cat = "mil", req = 1, base = { wood = 120, food = 50 }, time = 6, trains = "arc", color = { 90, 170, 80 }, roof = { 50, 110, 50 }, desc = "Обучает лучников." },
+	stable = { name = "Конюшня", cat = "mil", req = 2, base = { food = 160, wood = 100, gold = 50 }, time = 8, trains = "cav", color = { 120, 85, 55 }, roof = { 70, 50, 30 }, desc = "Обучает кавалерию." },
+	siege = { name = "Осадная мастерская", cat = "mil", req = 3, base = { wood = 260, stone = 200, gold = 100 }, time = 10, trains = "siege", color = { 90, 90, 100 }, roof = { 50, 50, 60 }, desc = "Создаёт катапульты для штурма стен." },
+	wall = { name = "Стена", cat = "def", req = 1, base = { wood = 160, stone = 120 }, time = 8, special = true, color = { 150, 110, 70 }, roof = { 150, 110, 70 }, desc = "Защищает город от налётов." },
+	tower = { name = "Башня", cat = "def", req = 2, base = { wood = 130, stone = 100, gold = 45 }, time = 8, special = true, color = { 120, 120, 130 }, roof = { 47, 111, 237 }, desc = "Обстреливает налётчиков у стен." },
+}
+Config.BuildOrder = { "hall", "farm", "lumber", "quarry", "mine", "barracks", "archery", "stable", "siege", "academy", "hospital", "wall", "tower" }
+
+Config.Builders = { base = 2 }
+Config.QueueMax = 6
+
+-- Донаты. id = 0 — товар не настроен (покупка заблокирована с подсказкой).
+Config.Vip = { id = 0, name = "VIP", mul = 1.25, builders = 1, slots = 1, storage = 1.2 }
+Config.Products = {
+	{ key = "gold_bag", id = 0, name = "Мешок золота", desc = "+800 золота", grant = { res = { gold = 800 } } },
+	{ key = "res_chest", id = 0, name = "Сундук ресурсов", desc = "Еда и дерево +3000, камень +1800, золото +600", grant = { res = { food = 3000, wood = 3000, stone = 1800, gold = 600 } } },
+	{ key = "instant", id = 0, name = "Мгновенная стройка", desc = "Сразу завершает стройки и обучение", grant = { instant = true } },
+	{ key = "cmd_pack", id = 0, name = "Пакет командиров", desc = "+800 опыта каждому командиру", grant = { xp = 800 } },
+	{ key = "king_pack", id = 0, name = "Королевский набор", desc = "Ресурсы, мгновенная стройка и опыт", grant = { res = { food = 5000, wood = 5000, stone = 3000, gold = 2000 }, instant = true, xp = 400 } },
+	{ key = "starter", id = 0, name = "Стартовый набор", desc = "Один раз: ресурсы и 300 бойцов", once = true, grant = { res = { food = 4000, wood = 4000, stone = 2500, gold = 1500 }, troops = { inf = 200, arc = 100 } } },
+}
+
+-- Звуки. Используются встроенные ассеты Roblox (rbxasset). Замените id на свои загруженные аудио,
+-- если нужен другой звук: Creator Hub → Audio → скопируйте ID и вставьте сюда.
+Config.Sounds = {
+	click = { id = "rbxasset://sounds/button.wav", vol = 0.5, pitch = 1.2, gap = 0.05 },
+	build = { id = "rbxasset://sounds/snap.wav", vol = 0.6, pitch = 0.9, gap = 0.2 },
+	done = { id = "rbxasset://sounds/electronicpingshort.wav", vol = 0.7, pitch = 1.0, gap = 0.3 },
+	train = { id = "rbxasset://sounds/clickfast.wav", vol = 0.45, pitch = 1.1, gap = 0.15 },
+	arrow = { id = "rbxasset://sounds/swoosh.wav", vol = 0.35, pitch = 1.3, gap = 0.12 },
+	hit = { id = "rbxasset://sounds/unsheath.wav", vol = 0.4, pitch = 1.1, gap = 0.1 },
+	boom = { id = "rbxasset://sounds/impact_water.mp3", vol = 0.9, pitch = 0.7, gap = 0.4 },
+	tower = { id = "rbxasset://sounds/swoosh.wav", vol = 0.3, pitch = 0.6, gap = 0.2 },
+	skill = { id = "rbxasset://sounds/electronicpingshort.wav", vol = 0.6, pitch = 0.6, gap = 0.5 },
+	horn = { id = "rbxasset://sounds/bass.wav", vol = 0.9, pitch = 0.8, gap = 1.5 },
+	warn = { id = "rbxasset://sounds/bass.wav", vol = 0.6, pitch = 1.1, gap = 1.0 },
+	win = { id = "rbxasset://sounds/victory.wav", vol = 0.8, pitch = 1.0, gap = 2.0 },
+	lose = { id = "rbxasset://sounds/impact_water.mp3", vol = 0.6, pitch = 0.5, gap = 2.0 },
+	coin = { id = "rbxasset://sounds/electronicpingshort.wav", vol = 0.5, pitch = 1.6, gap = 0.1 },
+}
+
+-- Мировые события: случайно включаются на несколько минут
+Config.WorldEvents = {
+	{ key = "gold", name = "Золотая лихорадка", text = "Добыча золота ×2 на 3 минуты", dur = 180 },
+	{ key = "raids", name = "Ночь налётов", text = "Налёты врага вдвое чаще на 2 минуты", dur = 120 },
+	{ key = "forge", name = "Закалка цитадели", text = "Стены цитадели ×1.5 и добыча ×1.5 на 3 минуты", dur = 180 },
+}
+
+-- Ежедневные задания: в день выпадает QuestCount случайных из пула
+Config.QuestCount = 3
+Config.QuestPool = {
+	{ key = "build", text = "Постройте или улучшите здания", target = 3, reward = { gold = 120, xp = 30 } },
+	{ key = "train", text = "Обучите войска", target = 60, reward = { food = 400, wood = 300 } },
+	{ key = "march", text = "Отправьте походы", target = 3, reward = { stone = 300, gold = 80 } },
+	{ key = "camp", text = "Разрушьте лагеря варваров", target = 2, reward = { gold = 200, food = 300 } },
+	{ key = "gather", text = "Соберите ресурсы на карте", target = 600, reward = { food = 500, wood = 500 } },
+	{ key = "fort", text = "Участвуйте в штурме цитадели", target = 1, reward = { gold = 300, stone = 300, xp = 60 } },
+	{ key = "defend", text = "Отразите налёт врага", target = 1, reward = { gold = 150, xp = 40 } },
+}
+
+-- Ежедневный вход: награда по дню серии (7 дней, затем цикл)
+Config.LoginRewards = {
+	{ food = 300, wood = 300 },
+	{ food = 500, wood = 500, stone = 100 },
+	{ gold = 100, stone = 200 },
+	{ food = 800, wood = 800, gold = 150 },
+	{ gold = 250, stone = 400 },
+	{ food = 1500, wood = 1500, stone = 600, gold = 300 },
+	{ gold = 600, stone = 800, xp = 150 },
+}
+
+-- Обучение для новичков: шаги проверяет сервер
+Config.Tutorial = {
+	{ id = "barracks", text = "Постройте Казарму: откройте «Строить» и выберите Казарму." },
+	{ id = "train", text = "Обучите 20 пехотинцев в Казарме." },
+	{ id = "camp", text = "Разрушьте лагерь варваров: выберите его на карте и отправьте поход." },
+	{ id = "gather", text = "Соберите 100 ресурсов: отправьте поход к ресурсу на карте." },
+	{ id = "hall2", text = "Улучшите Ратушу до 2 уровня." },
+	{ id = "fort", text = "Участвуйте в штурме цитадели вместе с другими игроками." },
+}
+Config.TutorialReward = { gold = 100, food = 200, wood = 200 }
+
+-- ---------------------------------------------------------------- формулы
+
+function Config.buildCost(t, lv)
+	local out = {}
+	local m = 1.3 ^ (lv - 1)
+	for k, v in pairs(Config.Buildings[t].base) do
+		out[k] = math.floor(v * m + 0.5)
+	end
+	return out
+end
+
+function Config.buildTime(t, lv)
+	return math.floor(Config.Buildings[t].time * 1.2 ^ (lv - 1) * 10 + 0.5) / 10
+end
+
+function Config.rate(t, lv)
+	local b = Config.Buildings[t]
+	if not b.res or lv <= 0 then
+		return 0
+	end
+	return b.rate * 1.2 ^ (lv - 1)
+end
+
+function Config.maxLevel(t, hall)
+	if t == "hall" then
+		return 10
+	end
+	return hall
+end
+
+function Config.troopCost(t, n)
+	local out = {}
+	for k, v in pairs(Config.Troops[t].cost) do
+		out[k] = v * n
+	end
+	return out
+end
+
+function Config.troopTime(t, n, barracksLv)
+	return n * Config.Troops[t].time / 2 ^ (math.max(1, barracksLv) - 1)
+end
+
+function Config.marchCap(hall, cmdLv)
+	return math.floor(250 * 1.3 ^ (hall - 1) + 25 * cmdLv)
+end
+
+function Config.slotsFor(hall)
+	local n = 2 + (hall >= 3 and 1 or 0) + (hall >= 5 and 1 or 0) + (hall >= 8 and 1 or 0)
+	return math.min(5, n)
+end
+
+function Config.resCap(hall)
+	return math.floor(1500 * 2.2 ^ (hall - 1))
+end
+
+function Config.hallHp(lv)
+	return math.floor(3000 * 1.8 ^ (lv - 1))
+end
+
+function Config.wallHp(lv)
+	if lv <= 0 then
+		return 0
+	end
+	return math.floor(4000 * 1.5 ^ (lv - 1))
+end
+
+function Config.towerDps(lv)
+	if lv <= 0 then
+		return 0
+	end
+	return math.floor(20 * lv * 1.3 ^ (lv - 1))
+end
+
+function Config.hospitalCap(lv)
+	if lv <= 0 then
+		return 0
+	end
+	return math.floor(200 * lv * 1.3 ^ (lv - 1))
+end
+
+function Config.healRate(lv)
+	if lv <= 0 then
+		return 0
+	end
+	return 0.5 + 0.5 * lv
+end
+
+function Config.xpNeed(lv)
+	return math.floor(120 * 1.6 ^ (lv - 1))
+end
+
+function Config.allyBonus(n)
+	return math.min(0.16, 0.04 * math.max(0, n - 1))
+end
+
+function Config.campTroops(lv)
+	return math.floor(40 * 1.45 ^ (lv - 1))
+end
+
+function Config.campWall(lv)
+	return math.floor(600 * 1.35 ^ (lv - 1))
+end
+
+function Config.campLoot(lv)
+	return math.floor(300 * 1.4 ^ (lv - 1))
+end
+
+function Config.fortTroops(wl, n)
+	return math.floor(520 * 1.35 ^ (wl - 1) * (1 + 0.25 * (n - 1)))
+end
+
+function Config.fortWall(wl, n)
+	return math.floor(4000 * 1.5 ^ (wl - 1) * (1 + 0.2 * (n - 1)))
+end
+
+function Config.fortTower(wl)
+	return math.floor(15 * wl * 1.3 ^ (wl - 1))
+end
+
+function Config.raidTroops(wl, n)
+	return math.floor(120 * 1.3 ^ (wl - 1) * (1 + 0.15 * (n - 1)))
+end
+
+function Config.raidInterval(wl)
+	return math.max(45, 130 - 7 * wl)
+end
+
+local NODE_FACTOR = { food = 1, wood = 1, stone = 0.7, gold = 0.45 }
+function Config.nodeAmount(t, wl)
+	return math.floor(900 * NODE_FACTOR[t] * (1 + 0.1 * wl))
+end
+
+-- 6.0–6.2: альянсовые войны, межсерверный каталог, приглашения, территории, бюджет графики
+Config.AllianceRankStoreName = "Blockdoms_AllianceRank_v1" -- OrderedDataStore рейтинга и пагинации альянсов
+Config.AllyPageSize = 8 -- размер страницы межсерверного списка альянсов
+Config.InviteTTL = 300 -- срок действия межсерверного приглашения в альянс, сек.
+
+Config.AllyWarDur = 1800 -- длительность альянсовой войны, сек. реального времени
+Config.AllyWarMaxTotal = 16 -- максимум одновременно активных альянсовых войн в мире
+Config.AllyWarMaxPerAlliance = 2 -- максимум одновременных войн одного альянса
+Config.AllyWarCooldown = 120 -- перерыв между повторными объявлениями войны той же паре, сек.
+Config.AllyWarRateWindow = 120 -- окно защиты от массового объявления войн одним альянсом, сек.
+Config.AllyWarRateMax = 2 -- максимум объявлений войн одним альянсом за окно AllyWarRateWindow
+Config.AllyPtsWin = 3 -- очки альянса за взятый город
+Config.AllyPtsDef = 1 -- очки альянса за отбитый штурм
+Config.AllyWarWinScore = 500 -- награда участникам победившего альянса (очки)
+Config.AllyWarWinGold = 800 -- награда участникам победившего альянса (золото)
+Config.AllyWarLoseScore = 150 -- утешительные очки участникам проигравшего альянса
+
+Config.WorldPartBudget = 11000 -- жёсткий предел деталей геометрии на весь мир (режим HIGH)
+Config.PartsPerModel = 440 -- предел деталей на один объект; декор до 80% (352): город макс. уровня занимает ~348
+Config.PartFloor = 12 -- минимальный силуэт каждого объекта мира при нехватке бюджета
+Config.FxBudget = 120 -- одновременных временных эффектов боя (стрелы, обломки, вспышки, надписи)
+Config.AnchorBudget = 200 -- отдельный жёсткий бюджет невидимых опорных деталей (подписи и кольцо выбора)
+
+-- Три режима качества графики: слабые (low), стандартные (medium) и мощные (high) устройства
+Config.QualityPresets = {
+	low = {
+		world = 3600,
+		perModel = 190,
+		decorShare = 0.0,
+		fx = 30,
+		anchors = 120,
+		units = 4,
+		coneSteps = 1,
+		shadows = false,
+		lights = false,
+		flags = false,
+		windows = false,
+		projectiles = false,
+		debris = 0,
+		streamMin = 512,
+		streamTarget = 1024,
+	},
+	medium = {
+		world = 6800,
+		perModel = 320,
+		decorShare = 0.68,
+		fx = 70,
+		anchors = 160,
+		units = 6,
+		coneSteps = 2,
+		shadows = true,
+		lights = false,
+		flags = true,
+		windows = true,
+		projectiles = true,
+		debris = 3,
+		streamMin = 768,
+		streamTarget = 1536,
+	},
+	high = {
+		world = 11000,
+		perModel = 440,
+		decorShare = 0.80,
+		fx = 120,
+		anchors = 200,
+		units = 8,
+		coneSteps = 3,
+		shadows = true,
+		lights = true,
+		flags = true,
+		windows = true,
+		projectiles = true,
+		debris = 5,
+		streamMin = 1024,
+		streamTarget = 2048,
+	},
+}
+
+return Config

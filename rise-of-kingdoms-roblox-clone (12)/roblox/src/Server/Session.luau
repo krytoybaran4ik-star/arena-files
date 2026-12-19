@@ -1,0 +1,420 @@
+--[[
+	Blockdoms — сессии игроков (ServerScriptService/Server/Session).
+	Вход: загрузка профиля с блокировкой, выдача города (участка на карте), ежедневная награда.
+	Выход: возврат походов, сохранение и освобождение участка.
+	Профиль — чистые данные (сохраняются в DataStore). Служебные поля — в Session.rt.
+]]
+local RS = game:GetService("ReplicatedStorage")
+local Shared = RS:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local MapData = require(Shared:WaitForChild("MapData"))
+local Util = require(Shared:WaitForChild("Util"))
+local City = require(Shared:WaitForChild("City"))
+local Store = require(script.Parent:WaitForChild("Store"))
+local Progress = require(script.Parent:WaitForChild("Progress"))
+
+local Session = {
+	pending = {}, -- uid -> { p, tries }: профили, которые не удалось сохранить при выходе (повтор записи)
+	profiles = {}, -- uid -> профиль
+	rt = {}, -- uid -> { plot, name, player, color, noSave }
+	plots = {}, -- участки городов: { x, z, uid, index }
+	remotes = nil,
+	ready = false,
+	vipCheck = nil, -- функция(uid) -> boolean, задаётся при запуске
+}
+
+function Session.init(map, remotes)
+	Session.remotes = remotes
+	Session.plots = {}
+	for i, c in ipairs(map.cities) do
+		local x, z = MapData.cellToWorld(map, c.i, c.j)
+		Session.plots[i] = { x = x, z = z, uid = nil, index = i }
+	end
+end
+
+function Session.defaultProfile(uid)
+	local p = {
+		v = Config.Schema,
+		uid = uid,
+		res = { food = 300, wood = 300, stone = 150, gold = 100 },
+		blds = { { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} } },
+		home = { inf = 40, arc = 0, cav = 0, siege = 0 },
+		wounded = { inf = 0, arc = 0, cav = 0, siege = 0 },
+		hallHp = Config.hallHp(1),
+		wallHp = 0,
+		healAcc = 0,
+		cmds = {},
+		score = 0,
+		best = 0,
+		stats = { kills = 0, dead = 0, camps = 0, forts = 0, raids = 0, gathered = 0, trained = 0, built = 0, marches = 0, cityHits = 0, cityLost = 0, warWins = 0, warLosses = 0 },
+		quests = { day = 0, list = {} },
+		login = { day = 0, streak = 0 },
+		tut = 1,
+		tutDone = false,
+		receipts = {},
+		protectUntil = 0,
+		carry = { inf = 0, arc = 0, cav = 0, siege = 0 },
+		pend = { inf = 0, arc = 0, cav = 0, siege = 0 },
+		starter = false,
+		intro = false,
+		vip = false,
+	}
+	for _, c in ipairs(Config.Commanders) do
+		p.cmds[c.id] = { lv = 1, xp = 0 }
+	end
+	return p
+end
+
+function Session.get(uid)
+	return Session.profiles[uid]
+end
+
+function Session.rtOf(uid)
+	return Session.rt[uid]
+end
+
+function Session.playerOf(uid)
+	local r = Session.rt[uid]
+	return r and r.player or nil
+end
+
+function Session.count()
+	local n = 0
+	for _ in pairs(Session.profiles) do
+		n = n + 1
+	end
+	return n
+end
+
+-- Игроки онлайн в порядке участков
+function Session.online()
+	local out = {}
+	for _, pl in ipairs(Session.plots) do
+		local p = pl.uid and Session.profiles[pl.uid]
+		if p then
+			table.insert(out, p)
+		end
+	end
+	return out
+end
+
+function Session.notify(uid, text, kind)
+	local pl = Session.playerOf(uid)
+	if pl and Session.remotes then
+		Session.remotes.Notify:FireClient(pl, text, kind or "info")
+	end
+end
+
+function Session.announce(text, kind)
+	if Session.remotes then
+		Session.remotes.Notify:FireAllClients(text, kind or "info")
+	end
+end
+
+function Session.kick(player, msg)
+	pcall(function()
+		player:Kick(msg)
+	end)
+end
+
+-- Сохраняет профиль; release = true снимает блокировку
+function Session.save(uid, release)
+	local p = Session.profiles[uid]
+	local rt = Session.rt[uid]
+	if not p or not rt or rt.noSave then
+		return true
+	end
+	local ok, status = Store.save(uid, p, release)
+	if ok then
+		Store.setScore(uid, p.score)
+		return true
+	end
+	if status == "lost" and rt.player then
+		Session.kick(rt.player, "Профиль открыт на другом сервере. Зайдите снова.")
+	end
+	return false
+end
+
+function Session.saveAll(release)
+	for uid in pairs(Session.profiles) do
+		Session.save(uid, release)
+	end
+end
+
+local function placeCharacter(player, uid)
+	local rt = Session.rt[uid]
+	local pl = rt and Session.plots[rt.plot]
+	if not pl then
+		return
+	end
+	local function place(char)
+		task.wait(0.2)
+		if char.Parent and pl then
+			char:PivotTo(CFrame.new(pl.x, 10, pl.z + 30))
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				hrp.Anchored = true -- игрок управляет камерой, персонаж стоит на месте
+			end
+		end
+	end
+	if player.Character then
+		task.spawn(place, player.Character)
+	end
+	player.CharacterAdded:Connect(place)
+end
+
+-- Загрузка профиля с повторами, если профиль занят другим сервером
+local function loadProfile(player)
+	local uid = player.UserId
+	local data, status
+	for _ = 1, 8 do
+		data, status = Store.load(uid)
+		if status ~= "locked" then
+			break
+		end
+		task.wait(3)
+		if not player.Parent then
+			return nil, "gone"
+		end
+	end
+	return data, status
+end
+
+-- Приводит загруженный профиль к безопасному виду: чинит типы, обрезает отрицательные значения,
+-- возвращает список исправлений. Ничего не выбрасывает: сохранённый прогресс игрока не теряется.
+function Session.validate(p)
+	local fixes = {}
+	local num = function(v, def)
+		if type(v) ~= "number" or v ~= v or v == math.huge or v < 0 then
+			return def
+		end
+		return v
+	end
+	if type(p.res) ~= "table" then
+		p.res = {}
+		table.insert(fixes, "res")
+	end
+	local cap = City.cap(p)
+	for _, k in ipairs(Config.Res) do
+		local v = num(p.res[k], 0)
+		if v > cap then
+			v = cap
+		end
+		if v ~= p.res[k] then
+			table.insert(fixes, "res." .. k)
+		end
+		p.res[k] = v
+	end
+	for _, name in ipairs({ "home", "wounded", "carry", "pend" }) do
+		if type(p[name]) ~= "table" then
+			p[name] = { inf = 0, arc = 0, cav = 0, siege = 0 }
+			table.insert(fixes, name)
+		end
+		for _, t in ipairs(Config.TroopOrder) do
+			local v = math.floor(num(p[name][t], 0))
+			if v ~= p[name][t] then
+				table.insert(fixes, name .. "." .. t)
+			end
+			p[name][t] = v
+		end
+	end
+	if type(p.blds) ~= "table" or #p.blds == 0 then
+		p.blds = { { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} } }
+		table.insert(fixes, "blds")
+	else
+		local hall = false
+		for i = #p.blds, 1, -1 do
+			local b = p.blds[i]
+			if type(b) ~= "table" or type(b.t) ~= "string" or not Config.Buildings[b.t] then
+				table.remove(p.blds, i)
+				table.insert(fixes, "blds[" .. i .. "]")
+			else
+				b.lv = math.floor(num(b.lv, 0))
+				b.to = math.floor(num(b.to, b.lv))
+				b.left = num(b.left, 0)
+				if type(b.q) ~= "table" then
+					b.q = {}
+				end
+				if b.t == "hall" then
+					hall = true
+				end
+			end
+		end
+		if not hall then
+			table.insert(p.blds, { t = "hall", s = 13, lv = 1, to = 1, left = 0, q = {} })
+			table.insert(fixes, "blds.hall")
+		end
+	end
+	p.hallHp = num(p.hallHp, Config.hallHp(City.hall(p)))
+	if p.hallHp <= 0 then
+		p.hallHp = Config.hallHp(City.hall(p))
+		table.insert(fixes, "hallHp")
+	end
+	p.wallHp = num(p.wallHp, 0)
+	if p.stats == nil or type(p.stats) ~= "table" then
+		p.stats = {}
+		table.insert(fixes, "stats")
+	end
+	if p.cmds == nil or type(p.cmds) ~= "table" then
+		p.cmds = {}
+		table.insert(fixes, "cmds")
+	end
+	for _, c in ipairs(Config.Commanders) do
+		local st = p.cmds[c.id]
+		if type(st) ~= "table" then
+			p.cmds[c.id] = { lv = 1, xp = 0 }
+			table.insert(fixes, "cmds." .. c.id)
+		else
+			st.lv = Util.clamp(math.floor(num(st.lv, 1)), 1, 10)
+			st.xp = math.floor(num(st.xp, 0))
+		end
+	end
+	if type(p.receipts) ~= "table" then
+		p.receipts = {}
+		table.insert(fixes, "receipts")
+	else
+		for i = #p.receipts, 1, -1 do
+			if type(p.receipts[i]) ~= "string" then
+				table.remove(p.receipts, i)
+			end
+		end
+	end
+	p.quests = p.quests or { day = 0, list = {} }
+	p.login = p.login or { day = 0, streak = 0 }
+	p.score = math.floor(num(p.score, 0))
+	p.healAcc = num(p.healAcc, 0)
+	p.protectUntil = math.floor(num(p.protectUntil, 0))
+	return fixes
+end
+
+function Session.join(player)
+	local uid = player.UserId
+	while not Session.ready do
+		task.wait(0.5)
+		if not player.Parent then
+			return
+		end
+	end
+	if Session.profiles[uid] or not player.Parent then
+		return
+	end
+
+	-- профиль, не сохранённый при прошлом выходе (сбой DataStore), — самая свежая копия: берём её
+	local pend = Session.pending[uid]
+	local data, status
+	if pend then
+		Session.pending[uid] = nil
+		data, status = pend.p, "ok"
+	else
+		data, status = loadProfile(player)
+	end
+	if not player.Parent then
+		return
+	end
+	if status == "locked" then
+		Session.kick(player, "Профиль открыт на другом сервере. Попробуйте через минуту.")
+		return
+	end
+
+	local slot = nil
+	for i, pl in ipairs(Session.plots) do
+		if not pl.uid then
+			slot = i
+			break
+		end
+	end
+	if not slot then
+		Session.kick(player, "Все города заняты. Попробуйте другой сервер.")
+		return
+	end
+
+	local p
+	local noSave = false
+	if status == "ok" then
+		p = Util.defaults(data, Session.defaultProfile(uid))
+		local fixes = Session.validate(p)
+		if #fixes > 0 then
+			warn("[Blockdoms] профиль " .. uid .. " исправлен: " .. table.concat(fixes, ", "))
+		end
+	elseif status == "new" then
+		p = Session.defaultProfile(uid)
+		-- новый игрок защищён от нападений первые Config.Protect секунд
+		p.protectUntil = os.time() + Config.Protect
+	else
+		p = Session.defaultProfile(uid)
+		noSave = true
+	end
+	p.uid = uid
+	p.vip = Session.vipCheck and Session.vipCheck(uid) or false
+
+	Session.profiles[uid] = p
+	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
+	Session.plots[slot].uid = uid
+	placeCharacter(player, uid)
+
+	for _, msg in ipairs(Progress.dailyLogin(p)) do
+		Session.notify(uid, msg.text, msg.kind)
+	end
+	for _, msg in ipairs(Progress.ensureQuests(p) and { { text = "Новые ежедневные задания открыты", kind = "info" } } or {}) do
+		Session.notify(uid, msg.text, msg.kind)
+	end
+	if noSave then
+		Session.notify(uid, "Сохранения недоступны: включите Enable Studio Access to API Services (см. инструкцию)", "warn")
+	else
+		Session.notify(uid, "Добро пожаловать в Blockdoms! Ваш город ждёт.", "good")
+	end
+end
+
+function Session.leave(player)
+	local uid = player.UserId
+	local p = Session.profiles[uid]
+	if not p then
+		return
+	end
+	local rt = Session.rt[uid]
+	if rt and not rt.noSave then
+		local ok = Session.save(uid, true)
+		if not ok then
+			-- DataStore недоступен: профиль остаётся в памяти и будет записан при следующей попытке
+			Session.pending[uid] = { p = p, tries = 1 }
+			warn("[Blockdoms] профиль " .. uid .. " не сохранён при выходе — повтор записи поставлен в очередь")
+		end
+	end
+	if rt and Session.plots[rt.plot] then
+		Session.plots[rt.plot].uid = nil
+	end
+	Session.profiles[uid] = nil
+	Session.rt[uid] = nil
+end
+
+-- Повтор записи профилей, не сохранённых при выходе. Возвращает число успешно записанных.
+function Session.retryPending()
+	local done = 0
+	for uid, e in pairs(Session.pending) do
+		local ok = Store.save(uid, e.p, true)
+		if ok then
+			Session.pending[uid] = nil
+			Store.setScore(uid, e.p.score)
+			done = done + 1
+		else
+			e.tries = e.tries + 1
+		end
+	end
+	return done
+end
+
+-- Награда за альянсовую войну: очки и золото (игрок онлайн на этом сервере)
+function Session.credit(uid, c)
+	local p = Session.get(uid)
+	if not p or type(c) ~= "table" then
+		return
+	end
+	if c.score then
+		p.score = p.score + c.score
+	end
+	if c.gold then
+		City.addRes(p, { gold = c.gold })
+	end
+end
+
+return Session
