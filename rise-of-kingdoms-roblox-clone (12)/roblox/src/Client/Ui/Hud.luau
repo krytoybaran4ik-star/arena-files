@@ -766,14 +766,26 @@ local function hpColor(frac)
 	return C.red
 end
 
--- Карточка для выбранного объекта: текст, до двух кнопок и реальный прогресс { frac, col } | nil
+-- Строгая клиентская проверка доступности марша: полностью совпадает с Match.isMarchAvailable на сервере.
+-- Занятые армии (gather, out с заданием, fight, back, осады, перехваты, подкрепления, алтарь, бой) не считаются свободными.
 local function isClientMarchFree(m, uid)
 	if not m or m.uid ~= uid then return false end
 	if m.free == false then return false end
-	if m.st == "back" or m.st == "fight" then return false end
-	if m.fieldBattleId or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId then
+	if m.st ~= "wait" then return false end
+	if m.fieldBattleId or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId then
 		return false
 	end
+	if m.kind ~= nil or m.tid ~= nil then
+		return false
+	end
+	return (m.n or 0) > 0
+end
+
+local function isClientMarchRedirectable(m, uid)
+	if not m or m.uid ~= uid then return false end
+	if m.redirectable == false then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId then return false end
 	return (m.n or 0) > 0
 end
 
@@ -785,6 +797,18 @@ function Hud.freeMarches()
 	if not me or not w then return out end
 	for _, m in ipairs(w.marches or {}) do
 		if isClientMarchFree(m, me.uid) then
+			out[#out + 1] = m
+		end
+	end
+	return out
+end
+
+function Hud.redirectableMarches()
+	local out = {}
+	local me, w = App.me, App.world
+	if not me or not w then return out end
+	for _, m in ipairs(w.marches or {}) do
+		if isClientMarchRedirectable(m, me.uid) then
 			out[#out + 1] = m
 		end
 	end
@@ -813,7 +837,12 @@ end
 local function runWithFreeMarch(fn)
 	local m = Hud.pickFreeMarch()
 	if not m then
-		App.emit("notify", { text = "Нет свободных армий (все заняты или возвращаются)", kind = "warn" })
+		local redir = Hud.redirectableMarches()
+		if #redir > 0 then
+			App.emit("notify", { text = "Нет свободных армий (все заняты задачами: сбор/поход/осада). Выберите армию для явного перенаправления.", kind = "warn" })
+		else
+			App.emit("notify", { text = "Нет свободных армий (все в бою или возвращаются)", kind = "warn" })
+		end
 		return
 	end
 	fn(m)

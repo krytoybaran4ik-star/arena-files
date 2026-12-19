@@ -483,12 +483,12 @@ handlers.repair_flag = function(p, _, flagId)
 	return nil, "Флаг отремонтирован"
 end
 
-handlers.reinforce_battle = function(p, _, battleId, marchId)
+handlers.reinforce_battle = function(p, _, battleId, marchId, redirect)
 	local bid, mid = finiteInt(battleId), finiteInt(marchId)
 	if not bid or not mid then
 		return "Неверные данные подкрепления"
 	end
-	local err, msg = Match.reinforceFieldBattle(p, bid, mid)
+	local err, msg = Match.reinforceFieldBattle(p, bid, mid, redirect == true)
 	if err then
 		return err
 	end
@@ -509,37 +509,37 @@ handlers.retreat_march = function(p, _, marchId)
 	return "Армия не найдена"
 end
 
-handlers.attack_march = function(p, _, myMarchId, targetMarchId)
+handlers.attack_march = function(p, _, myMarchId, targetMarchId, redirect)
 	local mid, tid = finiteInt(myMarchId), finiteInt(targetMarchId)
 	if not mid or not tid or mid == tid then
 		return "Неверные армии"
 	end
-	local err, msg = Match.interceptMarch(p, mid, tid)
+	local err, msg = Match.interceptMarch(p, mid, tid, redirect == true)
 	if err then
 		return err
 	end
 	return nil, msg or "Армия направлена на перехват!"
 end
 
-handlers.attack_flag = function(p, _, marchId, flagId)
+handlers.attack_flag = function(p, _, marchId, flagId, redirect)
 	local mid, fid = finiteInt(marchId), finiteInt(flagId)
 	if not mid or not fid then
 		return "Неверные данные атаки на флаг"
 	end
 	-- Серверная проверка прав, войны, маршрута, частоты ударов и подсчёт урона через Config.TroopOrder
-	local err, msg = Match.siegeFlag(p, mid, fid)
+	local err, msg = Match.siegeFlag(p, mid, fid, redirect == true)
 	if err then
 		return err
 	end
 	return nil, msg or "Осада флага начата!"
 end
 
-handlers.attack_hq = function(p, _, marchId, targetAllyId)
+handlers.attack_hq = function(p, _, marchId, targetAllyId, redirect)
 	local mid, aid = finiteInt(marchId), finiteInt(targetAllyId)
 	if not mid or not aid then
 		return "Неверные данные атаки на штаб"
 	end
-	local err, msg = Match.siegeHq(p, mid, aid)
+	local err, msg = Match.siegeHq(p, mid, aid, redirect == true)
 	if err then
 		return err
 	end

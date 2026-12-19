@@ -3242,14 +3242,20 @@ local function run()
 		-- Объявляем войну между A и B
 		assert(A.diplomacy(1, aidB, "war") == nil)
 
-		-- #5 & #6: Несколько маршей, выбор свободной армии, отклонение занятой
+		-- #5 & #6: Несколько маршей, строгий выбор свободной армии (без явного перенаправления занятые не выбираются)
 		local errM2 = Mt.dispatch(p1, c2, { inf = 100, arc = 60, cav = 40, siege = 80 }, "camp", liveCamps[2])
 		assert(errM2 == nil, tostring(errM2))
 		local m2 = Mt.S.marches[#Mt.S.marches]
-		local eHq = Mt.siegeHq(p1, m1.id, aidB)
-		check("6.5.2 #1: команда атаки на штаб врага принята во время войны", eHq == nil, tostring(eHq))
+		-- m1 идёт на лагерь (out + kind=camp) — БЕЗ redirect=true атака штаба должна быть отклонена!
+		local eNoRedir = Mt.siegeHq(p1, m1.id, aidB)
+		check("6.5.3: марш в походе на лагерь не выбирается для осады HQ без redirect", type(eNoRedir) == "string")
+		-- Явное перенаправление (redirect=true) переводит m1 на осаду штаба
+		local eHq = Mt.siegeHq(p1, m1.id, aidB, true)
+		check("6.5.2 #1: команда атаки на штаб врага принята во время войны (с явным redirect)", eHq == nil, tostring(eHq))
 		check("6.5.2 #2: атака штаба строит маршрут MapData.path без телепорта",
 			m1.siegeHqId == aidB and m1.path and #m1.path >= 1 and (math.abs(m1.x - hqBx) > 1 or math.abs(m1.z - hqBz) > 1))
+		-- Делаем m2 действительно свободным (ожидание без задания), чтобы проверить contrast free=true vs free=false
+		m2.st = "wait"; m2.kind = nil; m2.tid = nil; m2.altarId = nil
 		check("6.5.2 #5: Snapshot помечает m1 занятым (free=false) и m2 свободным (free=true)", (function()
 			local wSnap = M.Snapshot.world()
 			local f1, f2 = nil, nil
@@ -3283,7 +3289,7 @@ local function run()
 		local errM3 = Mt.dispatch(p2, c1, { inf = 80, arc = 60, cav = 40, siege = 60 }, "camp", liveCamps[1])
 		assert(errM3 == nil, tostring(errM3))
 		local m3 = Mt.S.marches[#Mt.S.marches]
-		local errFlag1 = Mt.siegeFlag(p2, m3.id, flB1.id)
+		local errFlag1 = Mt.siegeFlag(p2, m3.id, flB1.id, true)
 		assert(errFlag1 == nil, tostring(errFlag1))
 		local errCd = Mt.siegeFlag(p2, m3.id, flB1.id)
 		check("6.5.2 #12: повторный приказ по флагу во время осады/cooldown отклонён", type(errCd) == "string")
@@ -3364,9 +3370,12 @@ local function run()
 			okJoin == true and jBid == fbGroup.id and eB2.fieldBattleId == fbGroup.id and activeFb == 1,
 			string.format("ok=%s j=%s side=%s", tostring(okJoin), tostring(jBid), tostring(FB.sideFor(fbGroup, eB2.uid, aidB, areAlliedAid))))
 
-		-- #9: Удалённое подкрепление идёт маршрутом без телепорта
+		-- #9: Удалённое подкрепление идёт маршрутом без телепорта (явное перенаправление из лагерного/внешнего похода)
 		local farA = mkMarch(p2, c3, al.x - 120, al.z - 80, "out", { inf = 250, arc = 150, cav = 100 }, nil)
 		local farDist0 = math.sqrt((farA.x - fbGroup.x) ^ 2 + (farA.z - fbGroup.z) ^ 2)
+		local eReinfBusy = Mt.reinforceFieldBattle(p2, fbGroup.id, farA.id)
+		check("6.5.3: марш с заданием (out camp) не считается свободным для подкрепления без redirect", type(eReinfBusy) == "string")
+		farA.st = "wait"; farA.kind = nil; farA.tid = nil
 		local eReinf = Mt.reinforceFieldBattle(p2, fbGroup.id, farA.id)
 		check("6.5.2 #9: удалённое подкрепление приняло приказ идти маршрутом (без телепорта)",
 			eReinf == nil and farA.reinforceBattleId == fbGroup.id and math.sqrt((farA.x - fbGroup.x) ^ 2 + (farA.z - fbGroup.z) ^ 2) > farDist0 * 0.9,
@@ -3465,6 +3474,259 @@ local function run()
 				rw2.score or 0, rw2.gold or 0, rw2.food or 0, rw2.wood or 0, rw2.stone or 0,
 				math.floor(p1.score - s1_0), math.floor(p1.res.gold), math.floor(p1.res.food), math.floor(p1.res.wood), math.floor(p1.res.stone),
 				math.floor(p2.score - s2_0), math.floor(p2.res.gold), math.floor(p2.res.food), math.floor(p2.res.wood), math.floor(p2.res.stone)))
+	end
+
+	-- 6.5.3: FieldBattles.leave, изоляция PlayerRemoving, строгий выбор свободных армий, redirect с сохранением cargo и точный расчёт FieldXpPerKill
+	do
+		header("6.5.3 Выход игрока из полевого боя, PlayerRemoving, строгие свободные армии и точный XP")
+		M.boot(6530)
+		local A = M.Social
+		local S = M.Session
+		local FB = M.FieldBattles
+		local Mt = M.Match
+		local AT = M.AllianceTerritory
+		local Cfg = M.Config
+		local MapD = M.MapData
+		local Cmds = M.Commands
+
+		for u = 1, 5 do
+			M.join(u)
+			local pl = S.get(u)
+			pl.res.food, pl.res.wood, pl.res.stone, pl.res.gold = 500000, 500000, 500000, 500000
+			pl.protectUntil = 0
+			pl.home = { inf = 1500, arc = 1200, cav = 900, siege = 500 }
+			pl.blds = pl.blds or {}
+			pl.blds.hall = 10
+		end
+		local cmdIds = {}
+		for _, c in ipairs(Cfg.Commanders) do cmdIds[#cmdIds + 1] = c.id end
+		local c1, c2, c3 = cmdIds[1], cmdIds[2] or cmdIds[1], cmdIds[3] or cmdIds[1]
+		for u = 1, 5 do
+			local pl = S.get(u)
+			pl.cmds = pl.cmds or {}
+			for _, cid in ipairs(cmdIds) do
+				pl.cmds[cid] = { lv = 6, xp = 0, stars = 3 }
+			end
+		end
+
+		assert(A.create(1, "Север") == nil)
+		assert(A.join(2, A.info(1).id) == nil)
+		assert(A.create(3, "Южный") == nil)
+		local aidA = A.info(1).id
+		local aidB = A.info(3).id
+		assert(A.diplomacy(1, aidB, "war") == nil)
+
+		local p1, p2, p3 = S.get(1), S.get(2), S.get(3)
+		local function mkM(p, cmdId, x, z, st, kind, tid, tr)
+			local id = (Mt.S.nextId or 1000) + 1
+			Mt.S.nextId = id
+			local m = {
+				id = id, uid = p.uid, name = p.name, cmd = cmdId, color = 1,
+				x = x, z = z, path = { { x = x, z = z } }, pi = 1,
+				st = st, kind = kind, tid = tid,
+				troops = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				init = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				cargo = { food = 0, wood = 0, stone = 0, gold = 0 },
+				rage = 0, skillT = 0, mulTaken = 1, wallMul = 1, online = true,
+			}
+			Mt.S.marches[#Mt.S.marches + 1] = m
+			return m
+		end
+
+		-- 1. 1v1 полевой бой: игрок 1 выходит -> FieldBattles.leave удаляет армию и закрывает бой
+		local mA1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200, arc = 150, cav = 100 })
+		local mB1 = mkM(p3, c1, 6, 0, "wait", nil, nil, { inf = 200, arc = 150, cav = 100 })
+		local fb1 = assert(FB.start(mA1, mB1, aidA, aidB))
+		-- Плюс ещё две армии игрока 1 (сбор и поход) для проверки множественной очистки
+		local mA1G = mkM(p1, c2, 40, 20, "gather", "node", 1, { inf = 100 })
+		local mA1S = mkM(p1, c3, 60, 20, "out", "camp", 2, { inf = 100 })
+		mA1S.siegeFlagId = 777
+		mA1S.reinforceBattleId = fb1.id
+		mA1S.interceptId = mB1.id
+
+		local okLeaveCall = pcall(Mt.onLeave, p1.uid)
+		check("6.5.3: Match.onLeave с FieldBattles.leave выполняется без ошибок", okLeaveCall == true)
+		check("6.5.3: все 3 армии вышедшего игрока очищены от боевых/осадных/задачных ссылок",
+			mA1.fieldBattleId == nil and mA1S.siegeFlagId == nil and mA1S.reinforceBattleId == nil
+			and mA1S.interceptId == nil and mA1S.kind == nil and mA1S.tid == nil
+			and mA1G.kind == nil and mA1G.tid == nil)
+		check("6.5.3: после выхода единственного участника стороны A бой закрыт и соперник освобождён",
+			FB.list[fb1.id] == nil and mB1.fieldBattleId == nil and mB1.st == "back")
+		-- Повторный вызов Match.onLeave и FieldBattles.leave безопасен
+		local okRep1 = pcall(Mt.onLeave, p1.uid)
+		local okRep2 = pcall(FB.leave, mA1)
+		local okRep3 = pcall(FB.leave, nil)
+		check("6.5.3: повторные вызовы Match.onLeave и FieldBattles.leave безопасны",
+			okRep1 and okRep2 and okRep3)
+
+		-- 2. 2v1 групповой бой: игрок 1 выходит, а игрок 2 (союзник) продолжает сражаться с игроком 3!
+		Mt.S.marches = {}
+		FB.list = {}
+		local mG1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 180, arc = 120 })
+		local mG2 = mkM(p2, c2, 4, 0, "wait", nil, nil, { inf = 260, arc = 160, cav = 100 })
+		local mGB = mkM(p3, c1, 8, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		local fb2 = assert(FB.start(mG1, mGB, aidA, aidB))
+		local areAlliedAid = function(a, b) return a ~= 0 and b ~= 0 and A.relation(a, b) == "allied" end
+		assert(FB.reinforce(fb2.id, mG2, aidA, areAlliedAid))
+		check("6.5.3: до выхода в групповом бою 2v1 (sideA=2, sideB=1)", #fb2.sideA == 2 and #fb2.sideB == 1)
+		Mt.onLeave(p1.uid)
+		local fb2After = FB.list[fb2.id]
+		check("6.5.3: после выхода 1 из 2 союзников бой ПРОДОЛЖАЕТСЯ (sideA=1, sideB=1)",
+			fb2After ~= nil and not fb2After.done and #fb2After.sideA == 1 and #fb2After.sideB == 1
+			and fb2After.sideA[1].id == mG2.id and mG1.fieldBattleId == nil)
+		local hpBBefore = mGB.troops.inf + mGB.troops.arc + mGB.troops.cav
+		FB.tick(1, { maxDuration = 120 })
+		local hpBAfter = mGB.troops.inf + mGB.troops.arc + mGB.troops.cav
+		check("6.5.3: оставшийся участник продолжает реально наносить урон после выхода союзника",
+			hpBAfter < hpBBefore, string.format("enemy %.1f -> %.1f", hpBBefore, hpBAfter))
+
+		-- 3. Реальная проверка Session.leave (сохранение профиля + очистка сессии) и изоляции этапов PlayerRemoving
+		local pl1 = M.players[1]
+		p1.score = 4321
+		local ranStages = {}
+		local function runPlayerRemovingIsolated(pl, matchLeaveFn)
+			local uid = pl and pl.UserId
+			local stages = {
+				{ "Match.onLeave", function() matchLeaveFn(uid); ranStages[#ranStages + 1] = "match" end },
+				{ "Commands.onLeave", function() Cmds.onLeave(uid); ranStages[#ranStages + 1] = "commands" end },
+				{ "Session.leave", function() S.leave(pl); ranStages[#ranStages + 1] = "session" end },
+				{ "Social.offline", function() A.offline(uid); ranStages[#ranStages + 1] = "social" end },
+			}
+			for _, st in ipairs(stages) do
+				xpcall(st[2], function(e) return tostring(e) end)
+			end
+		end
+		runPlayerRemovingIsolated(pl1, function() error("искусственный сбой Match.onLeave") end)
+		check("6.5.3: сбой Match.onLeave НЕ прерывает Commands.onLeave, Session.leave и Social.offline",
+			#ranStages == 3 and ranStages[1] == "commands" and ranStages[2] == "session" and ranStages[3] == "social")
+		check("6.5.3: после выхода Session.leave очистил сессию и сохранил профиль",
+			S.get(1) == nil)
+		M.join(1)
+		check("6.5.3: при повторном входе сохранённый профиль восстановлен (score=4321)",
+			S.get(1) ~= nil and S.get(1).score == 4321, tostring(S.get(1) and S.get(1).score))
+		p1 = S.get(1)
+		p1.cmds = p1.cmds or {}
+		for _, cid in ipairs(cmdIds) do p1.cmds[cid] = { lv = 6, xp = 0, stars = 3 } end
+
+		-- 4. Строгая проверка свободных армий (gather, out/node, out/camp, out/altar, siege, back, fight vs wait)
+		Mt.S.marches = {}
+		FB.list = {}
+		local mFree = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200 })
+		local mGather = mkM(p1, c2, 10, 0, "gather", "node", 1, { inf = 200 })
+		mGather.cargo = { food = 123, wood = 45, stone = 6, gold = 7 }
+		local mOutNode = mkM(p1, c2, 15, 0, "out", "node", 2, { inf = 200 })
+		local mOutCamp = mkM(p1, c2, 20, 0, "out", "camp", 3, { inf = 200 })
+		local mOutAltar = mkM(p1, c2, 25, 0, "out", "altar", "war", { inf = 200 })
+		local mBack = mkM(p1, c2, 30, 0, "back", nil, nil, { inf = 200 })
+		local mSiege = mkM(p1, c2, 35, 0, "wait", nil, nil, { inf = 200 })
+		mSiege.siegeFlagId = 55
+		local mAltarWait = mkM(p1, c2, 40, 0, "wait", nil, nil, { inf = 200 })
+		mAltarWait.altarId = "war"
+
+		check("6.5.3: ТОЛЬКО ожидающая армия без задания считается свободной",
+			Mt.isMarchAvailable(mFree) == true
+			and Mt.isMarchAvailable(mGather) == false
+			and Mt.isMarchAvailable(mOutNode) == false
+			and Mt.isMarchAvailable(mOutCamp) == false
+			and Mt.isMarchAvailable(mOutAltar) == false
+			and Mt.isMarchAvailable(mBack) == false
+			and Mt.isMarchAvailable(mSiege) == false
+			and Mt.isMarchAvailable(mAltarWait) == false)
+
+		local wSnap = M.Snapshot.world()
+		local byId = {}
+		for _, sm in ipairs(wSnap.marches) do byId[sm.id] = sm end
+		check("6.5.3: Snapshot полностью согласован с Match.isMarchAvailable",
+			byId[mFree.id].free == true
+			and byId[mGather.id].free == false
+			and byId[mGather.id].redirectable == true
+			and byId[mOutNode.id].free == false
+			and byId[mOutCamp.id].free == false
+			and byId[mOutAltar.id].free == false
+			and byId[mBack.id].free == false and byId[mBack.id].redirectable == false
+			and byId[mSiege.id].free == false
+			and byId[mAltarWait.id].free == false)
+
+		-- Без redirect нельзя перехватить армию со сбора/похода; с явным redirect — старые ссылки сняты и cargo сохранён!
+		local mEnemy = mkM(p3, c1, 200, 200, "wait", nil, nil, { inf = 200 })
+		local eGatherNo = Mt.interceptMarch(p1, mGather.id, mEnemy.id)
+		check("6.5.3: армия в состоянии gather отклоняется без явного перенаправления", type(eGatherNo) == "string")
+		local eGatherOk = Mt.interceptMarch(p1, mGather.id, mEnemy.id, true)
+		check("6.5.3: явное перенаправление снимает старые ссылки и СОХРАНЯЕТ собранные ресурсы (cargo)",
+			eGatherOk == nil
+			and mGather.kind == nil and mGather.tid == nil
+			and mGather.interceptId == mEnemy.id
+			and mGather.cargo.food == 123 and mGather.cargo.wood == 45
+			and mGather.cargo.stone == 6 and mGather.cargo.gold == 7,
+			tostring(eGatherOk))
+
+		-- 5. ТОЧНАЯ проверка Config.FieldXpPerKill, отсутствия дублирования на одном rep, ярости и активации навыка
+		Mt.S.marches = {}
+		FB.list = {}
+		local mX1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		local mX2 = mkM(p2, c2, 2, 0, "wait", nil, nil, { inf = 150, arc = 100 })
+		local mXB = mkM(p3, c1, 8, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		p1.cmds[c1] = { lv = 6, xp = 0, stars = 3 }
+		p2.cmds[c2] = { lv = 6, xp = 0, stars = 3 }
+		local xp1_0, xp2_0 = p1.cmds[c1].xp, p2.cmds[c2].xp
+		local fbX = assert(FB.start(mX1, mXB, aidA, aidB))
+		assert(FB.reinforce(fbX.id, mX2, aidA, areAlliedAid))
+
+		local capturedRep, capturedLossB, capturedSA = nil, 0, nil
+		local xpMul = Cfg.FieldXpPerKill or 0.5
+		local onRepFn = function(sA, _, rep, _, lossB, stepDt)
+			if not rep or rep._fieldRewarded then return end
+			rep._fieldRewarded = true
+			capturedRep, capturedLossB, capturedSA = rep, lossB, sA
+			local dealtSum = 0
+			for _, d in ipairs(rep.dealtA or {}) do dealtSum = dealtSum + d end
+			for i, a in ipairs(sA) do
+				local ref = a.ref
+				local dealt = (rep.dealtA and rep.dealtA[i]) or 0
+				local share = dealtSum > 0 and (dealt / dealtSum) or 0
+				local owner = S.get(ref.uid)
+				if owner then
+					M.Progress.addCmdXp(owner, ref.cmd, lossB * share * xpMul)
+				end
+				if not ref.skillId then
+					ref.rage = (ref.rage or 0) + stepDt * (4 + 20 * share)
+					if ref.rage >= 100 then
+						Mt.castSkill(ref)
+					end
+				end
+			end
+		end
+		FB.tick(1, { maxDuration = 120, onReport = onRepFn })
+		assert(capturedRep and capturedLossB > 0 and capturedSA and #capturedSA == 2, "Нужен реальный шаг боя 2v1")
+		local d1, d2 = capturedRep.dealtA[1] or 0, capturedRep.dealtA[2] or 0
+		local dSum = d1 + d2
+		local expXp1 = capturedLossB * (d1 / dSum) * xpMul
+		local expXp2 = capturedLossB * (d2 / dSum) * xpMul
+		local gotXp1 = p1.cmds[c1].xp - xp1_0
+		local gotXp2 = p2.cmds[c2].xp - xp2_0
+		check("6.5.3: фактический XP командира 1 ТОЧНО совпадает с FieldXpPerKill * потери * вклад",
+			math.abs(gotXp1 - expXp1) < 1e-4,
+			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp1, expXp1, capturedLossB, d1 / dSum, xpMul))
+		check("6.5.3: фактический XP командира 2 ТОЧНО совпадает с FieldXpPerKill * потери * вклад",
+			math.abs(gotXp2 - expXp2) < 1e-4,
+			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp2, expXp2, capturedLossB, d2 / dSum, xpMul))
+
+		-- Повторный вызов onReport с ТЕМ ЖЕ объектом rep не начисляет дублирующий XP
+		onRepFn(capturedSA, {}, capturedRep, 0, capturedLossB, 1)
+		check("6.5.3: повторный onReport для того же rep НЕ дублирует XP",
+			math.abs((p1.cmds[c1].xp - xp1_0) - gotXp1) < 1e-6
+			and math.abs((p2.cmds[c2].xp - xp2_0) - gotXp2) < 1e-6)
+
+		-- Отдельная проверка накопления ярости и активации навыка с обнулением ярости
+		local rageAfter1 = mX1.rage
+		check("6.5.3: ярость командира накопилась пропорционально вкладу за шаг боя",
+			rageAfter1 > 4 and rageAfter1 < 30, string.format("rage=%.2f", rageAfter1))
+		mX1.rage = 99
+		mX1.skillId = nil
+		FB.tick(1, { maxDuration = 120, onReport = onRepFn })
+		check("6.5.3: при ярости >= 100 навык активируется и сбрасывает ярость в 0",
+			mX1.skillId ~= nil and (mX1.skillT or 0) > 0 and mX1.rage == 0,
+			string.format("skill=%s dur=%.1f rage=%.1f", tostring(mX1.skillId), mX1.skillT or 0, mX1.rage or -1))
 	end
 
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }

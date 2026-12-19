@@ -237,10 +237,83 @@ function FieldBattles.retreat(m, nowT)
 	m.reinforceBattleId = nil
 	m.siegeFlagId = nil
 	m.siegeHqId = nil
+	m.altarId = nil
 	m.st = "back"
 	m.fieldNeedHome = true
 	m.retreatImmuneUntil = (nowT or 0) + (Config.FieldRetreatImmunity or 12)
 	return true
+end
+
+-- Безопасный выход марша из полевого боя (отключение игрока, повторный вызов, удаление из sideA/sideB).
+-- Если одна из сторон опустела, бой закрывается и выжившие участники освобождаются.
+-- Если обе стороны ещё не пусты, оставшиеся участники продолжают бой без перебоев.
+function FieldBattles.leave(m)
+	if not m then return false end
+	local targetBid = m.fieldBattleId
+	local removed = false
+
+	local function removeFromList(list)
+		if not list then return false end
+		local found = false
+		for i = #list, 1, -1 do
+			local x = list[i]
+			if x and x.id == m.id then
+				table.remove(list, i)
+				found = true
+			end
+		end
+		return found
+	end
+
+	local function checkClose(bid, fb)
+		if not fb or fb.done then
+			if bid then FieldBattles.list[bid] = nil end
+			return
+		end
+		if #fb.sideA == 0 or #fb.sideB == 0 then
+			fb.done = true
+			for _, x in ipairs(fb.sideA) do
+				if x then
+					x.fieldBattleId = nil
+					x.st = "back"
+					x.fieldNeedHome = true
+				end
+			end
+			for _, x in ipairs(fb.sideB) do
+				if x then
+					x.fieldBattleId = nil
+					x.st = "back"
+					x.fieldNeedHome = true
+				end
+			end
+			FieldBattles.list[bid] = nil
+		end
+	end
+
+	if targetBid and FieldBattles.list[targetBid] then
+		local fb = FieldBattles.list[targetBid]
+		if removeFromList(fb.sideA) then removed = true end
+		if removeFromList(fb.sideB) then removed = true end
+		checkClose(targetBid, fb)
+	else
+		-- Защита от рассинхрона: если fieldBattleId уже снят, всё равно вычищаем марш из активных боёв
+		for bid, fb in pairs(FieldBattles.list) do
+			local rA = removeFromList(fb.sideA)
+			local rB = removeFromList(fb.sideB)
+			if rA or rB then
+				removed = true
+				checkClose(bid, fb)
+			end
+		end
+	end
+
+	m.fieldBattleId = nil
+	m.reinforceBattleId = nil
+	m.interceptId = nil
+	m.siegeFlagId = nil
+	m.siegeHqId = nil
+	m.altarId = nil
+	return removed
 end
 
 local function pruneDead(side)

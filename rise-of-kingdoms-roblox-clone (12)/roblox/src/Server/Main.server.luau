@@ -155,11 +155,21 @@ for _, player in ipairs(Players:GetPlayers()) do
 	enter(player)
 end
 Players.PlayerRemoving:Connect(function(player)
-	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером
-	Match.onLeave(player.UserId)
-	Commands.onLeave(player.UserId)
-	Session.leave(player)
-	Social.offline(player.UserId)
+	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером.
+	-- Каждый этап защищён xpcall, чтобы сбой одного этапа гарантированно НЕ пропускал следующие.
+	local uid = player and player.UserId
+	local stages = {
+		{ "Match.onLeave", function() Match.onLeave(uid) end },
+		{ "Commands.onLeave", function() Commands.onLeave(uid) end },
+		{ "Session.leave", function() Session.leave(player) end },
+		{ "Social.offline", function() Social.offline(uid) end },
+	}
+	for _, st in ipairs(stages) do
+		local ok, err = xpcall(st[2], debug.traceback)
+		if not ok then
+			warn(string.format("[Blockdoms] PlayerRemoving этап %s (uid=%s) завершился ошибкой: %s", st[1], tostring(uid), tostring(err)))
+		end
+	end
 end)
 
 -- Симуляция мира с фиксированным шагом

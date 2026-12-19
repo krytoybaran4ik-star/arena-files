@@ -166,6 +166,7 @@ function Snapshot.world()
 			z = m.z,
 			skill = m.skillId,
 			free = Match.isMarchAvailable(m),
+			redirectable = Match.canRedirectMarch(m),
 			fieldBattleId = m.fieldBattleId,
 			siegeFlagId = m.siegeFlagId,
 			siegeHqId = m.siegeHqId,

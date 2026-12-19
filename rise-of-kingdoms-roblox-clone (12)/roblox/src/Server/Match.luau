@@ -2026,6 +2026,8 @@ function Match.tick(dt)
 			return mulFor(list, m), takenMulFor(m)
 		end,
 		onReport = function(sA, sB, rep, lossA, lossB, stepDt)
+			if not rep or rep._fieldRewarded then return end
+			rep._fieldRewarded = true
 			local xpMul = Config.FieldXpPerKill or 0.5
 			if #sA > 0 and lossB > 0 then
 				rewardSide(sA, rep.dealtA, lossB, stepDt, "pvp", xpMul)
@@ -2263,23 +2265,30 @@ function Match.recall(p, mid)
 	return nil
 end
 
--- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются
+-- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются.
+-- Повторный вызов безопасен; сбой на одном марше не прерывает очистку остальных.
 function Match.onLeave(uid)
 	for _, m in ipairs(marchesOf(uid)) do
-		if m.battle then
-			removeFrom(m.battle.A, m)
-			removeFrom(m.battle.B, m)
-			m.battle = nil
-		end
-		if m.fieldBattleId then
+		local okM, errM = pcall(function()
+			if m.battle then
+				removeFrom(m.battle.A, m)
+				removeFrom(m.battle.B, m)
+				m.battle = nil
+			end
+			-- Безопасно удаляем армию из полевого боя (даже если fieldBattleId уже снят)
 			FieldBattles.leave(m)
+			m.siegeFlagId = nil
+			m.siegeHqId = nil
+			m.interceptId = nil
+			m.reinforceBattleId = nil
+			m.altarId = nil
+			m.kind = nil
+			m.tid = nil
+			homeMarch(m)
+		end)
+		if not okM then
+			warn("[Blockdoms] Match.onLeave ошибка очистки марша " .. tostring(m and m.id) .. ": " .. tostring(errM))
 		end
-		m.siegeFlagId = nil
-		m.siegeHqId = nil
-		m.interceptId = nil
-		m.reinforceBattleId = nil
-		m.altarId = nil
-		homeMarch(m)
 	end
 	for _, r in ipairs(S.raids) do
 		if r.uid == uid then
@@ -2288,7 +2297,7 @@ function Match.onLeave(uid)
 	end
 	local p = Session.get(uid)
 	if p then
-		flushPending(p)
+		pcall(flushPending, p)
 	end
 	-- регионы одиночки без альянса освобождаются: воевать с владельцем, которого нет на сервере, нельзя
 	for _, reg in pairs(Territory.regions) do
@@ -2332,7 +2341,7 @@ end
 ---------------------------------------------------------------- 6.5.1: ПЕРЕХВАТ, ПОДКРЕПЛЕНИЕ, ОСАДА ФЛАГОВ
 
 -- Ручной перехват вражеского марша (без телепорта — строит маршрут MapData.path и бьёт при сближении)
-function Match.interceptMarch(p, myMarchId, targetMarchId)
+function Match.interceptMarch(p, myMarchId, targetMarchId, redirect)
 	local m1, m2 = nil, nil
 	for _, m in ipairs(S.marches) do
 		if m.id == myMarchId and m.uid == p.uid then m1 = m end
@@ -2341,7 +2350,7 @@ function Match.interceptMarch(p, myMarchId, targetMarchId)
 	if not m1 or not m2 then
 		return "Цель не найдена или уже вернулась"
 	end
-	if not Match.isMarchAvailable(m1) then
+	if not Match.isMarchAvailable(m1) and not (redirect == true and Match.canRedirectMarch(m1)) then
 		return "Ваша армия занята или возвращается"
 	end
 	if m2.fieldBattleId or m2.st == "back" then
@@ -2355,6 +2364,7 @@ function Match.interceptMarch(p, myMarchId, targetMarchId)
 	end
 	local rng = Config.FieldInterceptRange or 22
 	if dist(m1.x, m1.z, m2.x, m2.z) <= rng then
+		m1.siegeFlagId, m1.siegeHqId, m1.interceptId, m1.reinforceBattleId, m1.altarId, m1.kind, m1.tid = nil, nil, nil, nil, nil, nil, nil
 		local fb, err = FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
 		if not fb then return err end
 		return nil, "Полевой бой начат!"
@@ -2363,10 +2373,8 @@ function Match.interceptMarch(p, myMarchId, targetMarchId)
 	if not path then
 		return "Нет маршрута к вражеской армии"
 	end
+	m1.siegeFlagId, m1.siegeHqId, m1.reinforceBattleId, m1.altarId, m1.kind, m1.tid = nil, nil, nil, nil, nil, nil
 	m1.interceptId = m2.id
-	m1.reinforceBattleId = nil
-	m1.siegeFlagId = nil
-	m1.altarId = nil
 	m1.st = "out"
 	m1.path = path
 	m1.pi = 2
@@ -2374,7 +2382,7 @@ function Match.interceptMarch(p, myMarchId, targetMarchId)
 end
 
 -- Подкрепление существующего полевого боя: рядом вступает сразу, далеко — идёт маршрутом MapData.path
-function Match.reinforceFieldBattle(p, battleId, marchId)
+function Match.reinforceFieldBattle(p, battleId, marchId, redirect)
 	local fb = FieldBattles.list[battleId]
 	if not fb or fb.done then
 		return "Сражение уже завершено"
@@ -2389,11 +2397,12 @@ function Match.reinforceFieldBattle(p, battleId, marchId)
 	if not m then
 		return "Армия не найдена"
 	end
-	if not Match.isMarchAvailable(m) then
+	if not Match.isMarchAvailable(m) and not (redirect == true and Match.canRedirectMarch(m)) then
 		return "Армия занята или возвращается"
 	end
 	local ok, res = FieldBattles.reinforce(battleId, m, Social.allyOf(p.uid), alliesByAid)
 	if ok then
+		m.siegeFlagId, m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil, nil
 		return nil, "Подкрепление вступило в бой"
 	end
 	if res == "too_far" then
@@ -2401,10 +2410,8 @@ function Match.reinforceFieldBattle(p, battleId, marchId)
 		if not path then
 			return "Нет маршрута к месту боя"
 		end
+		m.siegeFlagId, m.siegeHqId, m.interceptId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
 		m.reinforceBattleId = battleId
-		m.interceptId = nil
-		m.siegeFlagId = nil
-		m.altarId = nil
 		m.st = "out"
 		m.path = path
 		m.pi = 2
@@ -2414,7 +2421,7 @@ function Match.reinforceFieldBattle(p, battleId, marchId)
 end
 
 -- Временная осада вражеского флага: армия подходит, встаёт рядом и бьёт по таймеру Config.FlagAttackCooldown
-function Match.siegeFlag(p, marchId, flagId)
+function Match.siegeFlag(p, marchId, flagId, redirect)
 	local aid = Social.allyOf(p.uid)
 	if aid == 0 then
 		return "Нужен альянс для атаки на флаг"
@@ -2426,7 +2433,7 @@ function Match.siegeFlag(p, marchId, flagId)
 			break
 		end
 	end
-	if not Match.isMarchAvailable(m) then
+	if not Match.isMarchAvailable(m) and not (redirect == true and Match.canRedirectMarch(m)) then
 		return "Свободная армия не найдена или занята"
 	end
 	local fl = AllianceTerritory.flags[flagId]
@@ -2455,10 +2462,8 @@ function Match.siegeFlag(p, marchId, flagId)
 		if m.siegeFlagId == flagId and S.t - (m.flagHitAt or -cd) < cd then
 			return "Орудия перезаряжаются, следующая атака через несколько секунд"
 		end
+		m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
 		m.siegeFlagId = flagId
-		m.interceptId = nil
-		m.reinforceBattleId = nil
-		m.altarId = nil
 		m.st = "wait"
 		m.flagHitAt = S.t
 		local siege = m.troops.siege or 0
@@ -2476,29 +2481,62 @@ function Match.siegeFlag(p, marchId, flagId)
 	if not path then
 		return "Нет маршрута к вражескому флагу"
 	end
+	m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
 	m.siegeFlagId = flagId
-	m.siegeHqId = nil
-	m.interceptId = nil
-	m.reinforceBattleId = nil
-	m.altarId = nil
 	m.st = "out"
 	m.path = path
 	m.pi = 2
 	return nil, "Армия движется на осаду флага"
 end
 
--- Единая серверная проверка доступности марша для нового боевого приказа
+-- Единая строгая серверная проверка: армия считается СВОБОДНОЙ только в ожидании без активных заданий.
+-- Походы на ресурс (out/gather), лагерь, крепость, алтарь, осады, перехваты, подкрепления и бои — заняты!
 function Match.isMarchAvailable(m)
 	if not m then return false end
-	if m.st == "back" or m.st == "fight" then return false end
-	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId then
+	if m.st ~= "wait" then return false end
+	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId then
+		return false
+	end
+	if m.kind ~= nil or m.tid ~= nil then
 		return false
 	end
 	return count(m.troops) > 0
 end
 
+-- Можно ли ЯВНО (осознанно) перенаправить занятую армию на новую боевую цель:
+-- нельзя дёргать возвращающуюся домой армию или армию, запертую в активном бою.
+function Match.canRedirectMarch(m)
+	if not m then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId or m.battle then return false end
+	return count(m.troops) > 0
+end
+
+-- Очистка предыдущего задания при явном перенаправлении.
+-- Собранные ресурсы (m.cargo) СОХРАНЯЮТСЯ на армии и будут зачислены по возвращении домой!
+local function clearTaskForRedirect(m)
+	if not m then return end
+	m.siegeFlagId = nil
+	m.siegeHqId = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.altarId = nil
+	m.kind = nil
+	m.tid = nil
+end
+
+local function canUseMarch(m, redirect)
+	if Match.isMarchAvailable(m) then
+		return true
+	end
+	if redirect == true and Match.canRedirectMarch(m) then
+		return true
+	end
+	return false
+end
+
 -- Временная осада вражеского штаба альянса (война, маршрут MapData.path, cooldown, Config.TroopOrder)
-function Match.siegeHq(p, marchId, targetAllyId)
+function Match.siegeHq(p, marchId, targetAllyId, redirect)
 	local aid = Social.allyOf(p.uid)
 	if aid == 0 then
 		return "Нужен альянс для атаки на штаб"
@@ -2510,7 +2548,7 @@ function Match.siegeHq(p, marchId, targetAllyId)
 			break
 		end
 	end
-	if not Match.isMarchAvailable(m) then
+	if not canUseMarch(m, redirect) then
 		return "Свободная армия не найдена или занята"
 	end
 	local hq = AllianceTerritory.hqs[targetAllyId]
@@ -2536,11 +2574,8 @@ function Match.siegeHq(p, marchId, targetAllyId)
 		if m.siegeHqId == targetAllyId and S.t - (m.hqHitAt or -cd) < cd then
 			return "Орудия перезаряжаются, следующая атака через несколько секунд"
 		end
+		clearTaskForRedirect(m)
 		m.siegeHqId = targetAllyId
-		m.siegeFlagId = nil
-		m.interceptId = nil
-		m.reinforceBattleId = nil
-		m.altarId = nil
 		m.st = "wait"
 		m.hqHitAt = S.t
 		local siege = m.troops.siege or 0
@@ -2559,11 +2594,8 @@ function Match.siegeHq(p, marchId, targetAllyId)
 	if not path then
 		return "Нет маршрута к вражескому штабу"
 	end
+	clearTaskForRedirect(m)
 	m.siegeHqId = targetAllyId
-	m.siegeFlagId = nil
-	m.interceptId = nil
-	m.reinforceBattleId = nil
-	m.altarId = nil
 	m.st = "out"
 	m.path = path
 	m.pi = 2
