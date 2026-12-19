@@ -378,15 +378,21 @@ function City.addRes(p, r)
 	end
 end
 
+-- Бонус академии к экономическому производству (1.00 — без академии, +2.5% за уровень)
+function City.economyMul(p)
+	return 1 + 0.025 * City.lv(p, "academy")
+end
+
 function City.rates(p)
 	local out = {}
 	for _, r in ipairs(RES) do
 		out[r] = 0
 	end
+	local mul = City.mul(p) * City.economyMul(p)
 	for _, b in ipairs(p.blds) do
 		local d = Config.Buildings[b.t]
 		if d.res and b.lv > 0 then
-			out[d.res] = out[d.res] + Config.rate(b.t, b.lv) * City.mul(p)
+			out[d.res] = out[d.res] + Config.rate(b.t, b.lv) * mul
 		end
 	end
 	return out
@@ -643,15 +649,15 @@ Config.Schema = 2
 Config.DataStoreName = "Blockdoms_Profile_v2"
 Config.AllianceStoreName = "Blockdoms_Alliances_v1"
 Config.DiploTopic = "BlockdomsDiplo"
-Config.RegionGrid = 3 -- регионов по каждой оси (3×3 = 9)
+Config.RegionGrid = 4 -- регионов по каждой оси (4×4 = 16 для карты на 30 игроков)
 Config.PostTroopMul = 2.2 -- крепость: во сколько раз сильнее лагеря того же уровня
 Config.PostWallMul = 2.5
 Config.PostLootMul = 3
 Config.PostRespawn = 180
 Config.Music = { id = "rbxasset://sounds/unsheath.wav", vol = 0.12, name = "Фоновая музыка" }
 Config.BoardName = "Blockdoms_Score_v2"
-Config.MaxPlayers = 8
-Config.MapSize = 112
+Config.MaxPlayers = 30
+Config.MapSize = 192
 Config.Tile = 8
 Config.TickStep = 0.25
 Config.MoveRate = 0.2
@@ -673,7 +679,7 @@ Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150 } -- с
 Config.WarDur = 900 -- сек. игрового времени, сколько длится объявленная война
 Config.WarMax = 2 -- одновременных войн на игрока (атакующий)
 Config.WarMaxDef = 3 -- сколько войн может вести защитник, чтобы его не «завалили»
-Config.WarServerMax = 12 -- общий лимит войн на сервере: защита производительности
+Config.WarServerMax = 30 -- общий лимит войн на сервере на 30 игроков: защита производительности
 Config.Protect = 900 -- защита новичка от нападений, сек. (только для новых профилей)
 Config.CityLootPct = 0.12 -- доля ресурсов, которую можно вывезти из города за победу
 Config.CityHallPct = 0.12 -- урон Ратуше за взятие города (доля максимальной прочности)
@@ -694,7 +700,7 @@ Config.ResColor = {
 	gold = { 255, 214, 64 },
 }
 
--- Цвета команд (город игрока и его войска)
+-- Цвета команд (30 уникальных, хорошо различимых цветов для карты на 30 игроков)
 Config.Palette = {
 	{ 47, 111, 237 },
 	{ 210, 60, 60 },
@@ -704,22 +710,44 @@ Config.Palette = {
 	{ 40, 170, 170 },
 	{ 230, 100, 160 },
 	{ 230, 200, 50 },
+	{ 96, 152, 255 },
+	{ 245, 92, 112 },
+	{ 95, 212, 130 },
+	{ 188, 120, 240 },
+	{ 255, 174, 82 },
+	{ 72, 214, 204 },
+	{ 255, 146, 198 },
+	{ 196, 224, 72 },
+	{ 38, 86, 186 },
+	{ 168, 42, 42 },
+	{ 42, 132, 74 },
+	{ 118, 56, 176 },
+	{ 196, 102, 28 },
+	{ 28, 128, 142 },
+	{ 182, 58, 118 },
+	{ 188, 160, 36 },
+	{ 120, 185, 232 },
+	{ 226, 126, 98 },
+	{ 126, 186, 102 },
+	{ 164, 146, 226 },
+	{ 232, 192, 118 },
+	{ 108, 152, 168 },
 }
 
--- Войска
+-- Войска (каждый ресурс играет свою роль: еда+дерево база, камень — осада и тяжёлая кавалерия, золото — элита)
 Config.TroopOrder = { "inf", "arc", "cav", "siege" }
 Config.Troops = {
-	inf = { name = "Пехота", short = "П", hp = 100, atk = 9, cost = { food = 2, wood = 1 }, time = 0.2, color = { 190, 200, 215 } },
-	arc = { name = "Лучники", short = "Л", hp = 60, atk = 12, cost = { wood = 3, food = 1 }, time = 0.2, color = { 120, 190, 90 } },
-	cav = { name = "Кавалерия", short = "К", hp = 85, atk = 11, cost = { food = 3, gold = 2 }, time = 0.3, color = { 160, 110, 70 } },
-	siege = { name = "Осадные", short = "О", hp = 140, atk = 16, cost = { wood = 5, stone = 4 }, time = 0.6, color = { 70, 70, 80 } },
+	inf = { name = "Пехота", short = "П", hp = 100, atk = 9, cost = { food = 3, wood = 1 }, time = 0.35, color = { 190, 200, 215 } },
+	arc = { name = "Лучники", short = "Л", hp = 60, atk = 12, cost = { wood = 4, food = 1 }, time = 0.4, color = { 120, 190, 90 } },
+	cav = { name = "Кавалерия", short = "К", hp = 88, atk = 11.5, cost = { food = 4, stone = 1, gold = 3 }, time = 0.55, color = { 160, 110, 70 } },
+	siege = { name = "Осадные", short = "О", hp = 145, atk = 17, cost = { wood = 6, stone = 5, gold = 2 }, time = 0.9, color = { 70, 70, 80 } },
 }
 
--- Множители урона: строка — атакующий тип, столбец — защитник
+-- Множители урона (симметричный треугольник: Пехота > Кавалерия > Лучники > Пехота; Кавалерия > Осада)
 Config.Counter = {
-	inf = { inf = 1, arc = 0.9, cav = 1.5, siege = 0.8 },
-	arc = { inf = 1.5, arc = 1, cav = 0.8, siege = 0.7 },
-	cav = { inf = 1.2, arc = 1.5, cav = 1, siege = 1.4 },
+	inf = { inf = 1, arc = 0.85, cav = 1.5, siege = 0.85 },
+	arc = { inf = 1.5, arc = 1, cav = 0.85, siege = 0.75 },
+	cav = { inf = 0.85, arc = 1.5, cav = 1, siege = 1.45 },
 	siege = { inf = 0.6, arc = 0.6, cav = 0.6, siege = 1 },
 }
 
@@ -748,19 +776,19 @@ Config.Categories = {
 	{ id = "def", name = "Оборона" },
 }
 Config.Buildings = {
-	hall = { name = "Ратуша", cat = "city", req = 0, base = { food = 200, wood = 200, stone = 120, gold = 80 }, time = 10, color = { 235, 235, 235 }, roof = { 47, 111, 237 }, desc = "Сердце города: от уровня зависят армия, склад и прочность." },
-	academy = { name = "Академия", cat = "city", req = 2, base = { wood = 170, stone = 130, gold = 70 }, time = 8, color = { 230, 220, 200 }, roof = { 47, 90, 180 }, desc = "+3% к атаке войск за каждый уровень." },
-	hospital = { name = "Госпиталь", cat = "city", req = 2, base = { wood = 130, stone = 90 }, time = 6, color = { 245, 245, 245 }, roof = { 229, 115, 115 }, desc = "Лечит раненых после боёв." },
-	farm = { name = "Ферма", cat = "econ", req = 1, base = { wood = 50, food = 25 }, time = 4, res = "food", rate = 12, color = { 240, 210, 90 }, roof = { 180, 60, 50 }, desc = "Производит еду." },
-	lumber = { name = "Лесопилка", cat = "econ", req = 1, base = { food = 35, wood = 50 }, time = 4, res = "wood", rate = 12, color = { 160, 110, 60 }, roof = { 90, 60, 35 }, desc = "Производит дерево." },
-	quarry = { name = "Каменоломня", cat = "econ", req = 1, base = { wood = 80, food = 35 }, time = 5, res = "stone", rate = 7.5, color = { 200, 205, 212 }, roof = { 120, 125, 135 }, desc = "Производит камень." },
-	mine = { name = "Золотая шахта", cat = "econ", req = 1, base = { wood = 110, stone = 55 }, time = 6, res = "gold", rate = 6, color = { 110, 100, 90 }, roof = { 255, 205, 60 }, desc = "Производит золото." },
-	barracks = { name = "Казарма", cat = "mil", req = 1, base = { food = 90, wood = 90 }, time = 6, trains = "inf", color = { 200, 70, 60 }, roof = { 120, 30, 30 }, desc = "Обучает пехоту." },
-	archery = { name = "Стрельбище", cat = "mil", req = 1, base = { wood = 120, food = 50 }, time = 6, trains = "arc", color = { 90, 170, 80 }, roof = { 50, 110, 50 }, desc = "Обучает лучников." },
-	stable = { name = "Конюшня", cat = "mil", req = 2, base = { food = 160, wood = 100, gold = 50 }, time = 8, trains = "cav", color = { 120, 85, 55 }, roof = { 70, 50, 30 }, desc = "Обучает кавалерию." },
-	siege = { name = "Осадная мастерская", cat = "mil", req = 3, base = { wood = 260, stone = 200, gold = 100 }, time = 10, trains = "siege", color = { 90, 90, 100 }, roof = { 50, 50, 60 }, desc = "Создаёт катапульты для штурма стен." },
-	wall = { name = "Стена", cat = "def", req = 1, base = { wood = 160, stone = 120 }, time = 8, special = true, color = { 150, 110, 70 }, roof = { 150, 110, 70 }, desc = "Защищает город от налётов." },
-	tower = { name = "Башня", cat = "def", req = 2, base = { wood = 130, stone = 100, gold = 45 }, time = 8, special = true, color = { 120, 120, 130 }, roof = { 47, 111, 237 }, desc = "Обстреливает налётчиков у стен." },
+	hall = { name = "Ратуша", cat = "city", req = 0, base = { food = 240, wood = 240, stone = 150, gold = 100 }, time = 10, color = { 235, 235, 235 }, roof = { 47, 111, 237 }, desc = "Сердце города: от уровня зависят армия, склад и прочность." },
+	academy = { name = "Академия", cat = "city", req = 2, base = { wood = 180, stone = 140, gold = 80 }, time = 8, color = { 230, 220, 200 }, roof = { 47, 90, 180 }, desc = "+3% к атаке войск и +2.5% к производству ресурсов за уровень." },
+	hospital = { name = "Госпиталь", cat = "city", req = 2, base = { wood = 140, stone = 100, food = 80 }, time = 6, color = { 245, 245, 245 }, roof = { 229, 115, 115 }, desc = "Лечит раненых после боёв." },
+	farm = { name = "Ферма", cat = "econ", req = 1, base = { wood = 60, food = 30 }, time = 4, res = "food", rate = 4.5, color = { 240, 210, 90 }, roof = { 180, 60, 50 }, desc = "Производит еду для армии и развития." },
+	lumber = { name = "Лесопилка", cat = "econ", req = 1, base = { food = 55, wood = 40 }, time = 4, res = "wood", rate = 4.2, color = { 160, 110, 60 }, roof = { 90, 60, 35 }, desc = "Производит дерево для строек, лучников и осады." },
+	quarry = { name = "Каменоломня", cat = "econ", req = 1, base = { wood = 95, food = 60 }, time = 5, res = "stone", rate = 3.0, color = { 200, 205, 212 }, roof = { 120, 125, 135 }, desc = "Производит камень для стен, башен, шахт и осадных машин." },
+	mine = { name = "Золотая шахта", cat = "econ", req = 1, base = { wood = 120, stone = 85, food = 50 }, time = 6, res = "gold", rate = 2.0, color = { 110, 100, 90 }, roof = { 255, 205, 60 }, desc = "Добывает золото для кавалерии, науки и высоких уровней." },
+	barracks = { name = "Казарма", cat = "mil", req = 1, base = { food = 90, wood = 90 }, time = 6, trains = "inf", color = { 200, 70, 60 }, roof = { 120, 30, 30 }, desc = "Обучает пехоту (сильна против кавалерии)." },
+	archery = { name = "Стрельбище", cat = "mil", req = 1, base = { wood = 130, food = 60 }, time = 6, trains = "arc", color = { 90, 170, 80 }, roof = { 50, 110, 50 }, desc = "Обучает лучников (сильны против пехоты)." },
+	stable = { name = "Конюшня", cat = "mil", req = 2, base = { food = 170, wood = 120, stone = 60, gold = 70 }, time = 8, trains = "cav", color = { 120, 85, 55 }, roof = { 70, 50, 30 }, desc = "Обучает кавалерию (сильна против лучников и осады)." },
+	siege = { name = "Осадная мастерская", cat = "mil", req = 3, base = { wood = 260, stone = 220, gold = 120 }, time = 10, trains = "siege", color = { 90, 90, 100 }, roof = { 50, 50, 60 }, desc = "Создаёт катапульты и осадные орудия для штурма стен." },
+	wall = { name = "Стена", cat = "def", req = 1, base = { wood = 150, stone = 150 }, time = 8, special = true, color = { 150, 110, 70 }, roof = { 150, 110, 70 }, desc = "Защищает город от налётов и осад." },
+	tower = { name = "Башня", cat = "def", req = 2, base = { wood = 130, stone = 120, gold = 55 }, time = 8, special = true, color = { 120, 120, 130 }, roof = { 47, 111, 237 }, desc = "Обстреливает налётчиков и армии у стен." },
 }
 Config.BuildOrder = { "hall", "farm", "lumber", "quarry", "mine", "barracks", "archery", "stable", "siege", "academy", "hospital", "wall", "tower" }
 
@@ -768,7 +796,7 @@ Config.Builders = { base = 2 }
 Config.QueueMax = 6
 
 -- Донаты. id = 0 — товар не настроен (покупка заблокирована с подсказкой).
-Config.Vip = { id = 0, name = "VIP", mul = 1.25, builders = 1, slots = 1, storage = 1.2 }
+Config.Vip = { id = 0, name = "VIP", mul = 1.2, builders = 1, slots = 1, storage = 1.2 }
 Config.Products = {
 	{ key = "gold_bag", id = 0, name = "Мешок золота", desc = "+800 золота", grant = { res = { gold = 800 } } },
 	{ key = "res_chest", id = 0, name = "Сундук ресурсов", desc = "Еда и дерево +3000, камень +1800, золото +600", grant = { res = { food = 3000, wood = 3000, stone = 1800, gold = 600 } } },
@@ -842,7 +870,7 @@ Config.TutorialReward = { gold = 100, food = 200, wood = 200 }
 
 function Config.buildCost(t, lv)
 	local out = {}
-	local m = 1.3 ^ (lv - 1)
+	local m = 1.42 ^ (lv - 1)
 	for k, v in pairs(Config.Buildings[t].base) do
 		out[k] = math.floor(v * m + 0.5)
 	end
@@ -850,7 +878,7 @@ function Config.buildCost(t, lv)
 end
 
 function Config.buildTime(t, lv)
-	return math.floor(Config.Buildings[t].time * 1.2 ^ (lv - 1) * 10 + 0.5) / 10
+	return math.floor(Config.Buildings[t].time * 1.38 ^ (lv - 1) * 10 + 0.5) / 10
 end
 
 function Config.rate(t, lv)
@@ -858,7 +886,7 @@ function Config.rate(t, lv)
 	if not b.res or lv <= 0 then
 		return 0
 	end
-	return b.rate * 1.2 ^ (lv - 1)
+	return b.rate * 1.28 ^ (lv - 1)
 end
 
 function Config.maxLevel(t, hall)
@@ -890,7 +918,7 @@ function Config.slotsFor(hall)
 end
 
 function Config.resCap(hall)
-	return math.floor(1500 * 2.2 ^ (hall - 1))
+	return math.floor(2400 * 1.9 ^ (hall - 1))
 end
 
 function Config.hallHp(lv)
@@ -942,7 +970,7 @@ function Config.campWall(lv)
 end
 
 function Config.campLoot(lv)
-	return math.floor(300 * 1.4 ^ (lv - 1))
+	return math.floor(260 * 1.38 ^ (lv - 1))
 end
 
 function Config.fortTroops(wl, n)
@@ -965,9 +993,9 @@ function Config.raidInterval(wl)
 	return math.max(45, 130 - 7 * wl)
 end
 
-local NODE_FACTOR = { food = 1, wood = 1, stone = 0.7, gold = 0.45 }
+local NODE_FACTOR = { food = 1, wood = 1, stone = 0.8, gold = 0.55 }
 function Config.nodeAmount(t, wl)
-	return math.floor(900 * NODE_FACTOR[t] * (1 + 0.1 * wl))
+	return math.floor(1100 * NODE_FACTOR[t] * (1 + 0.14 * wl))
 end
 
 -- 6.0–6.2: альянсовые войны, межсерверный каталог, приглашения, территории, бюджет графики
@@ -976,7 +1004,7 @@ Config.AllyPageSize = 8 -- размер страницы межсерверно�
 Config.InviteTTL = 300 -- срок действия межсерверного приглашения в альянс, сек.
 
 Config.AllyWarDur = 1800 -- длительность альянсовой войны, сек. реального времени
-Config.AllyWarMaxTotal = 16 -- максимум одновременно активных альянсовых войн в мире
+Config.AllyWarMaxTotal = 24 -- максимум одновременно активных альянсовых войн в мире на 30 игроков
 Config.AllyWarMaxPerAlliance = 2 -- максимум одновременных войн одного альянса
 Config.AllyWarCooldown = 120 -- перерыв между повторными объявлениями войны той же паре, сек.
 Config.AllyWarRateWindow = 120 -- окно защиты от массового объявления войн одним альянсом, сек.
@@ -984,23 +1012,23 @@ Config.AllyWarRateMax = 2 -- максимум объявлений войн од
 Config.AllyPtsWin = 3 -- очки альянса за взятый город
 Config.AllyPtsDef = 1 -- очки альянса за отбитый штурм
 Config.AllyWarWinScore = 500 -- награда участникам победившего альянса (очки)
-Config.AllyWarWinGold = 800 -- награда участникам победившего альянса (золото)
+Config.AllyWarWinGold = 550 -- награда участникам победившего альянса (золото, сбалансировано против инфляции)
 Config.AllyWarLoseScore = 150 -- утешительные очки участникам проигравшего альянса
 
-Config.WorldPartBudget = 11000 -- жёсткий предел деталей геометрии на весь мир (режим HIGH)
-Config.PartsPerModel = 440 -- предел деталей на один объект; декор до 80% (352): город макс. уровня занимает ~348
+Config.WorldPartBudget = 18000 -- жёсткий предел деталей геометрии на весь мир на 30 игроков (режим HIGH)
+Config.PartsPerModel = 460 -- предел деталей на один объект; декор до 80%: город макс. уровня ~355
 Config.PartFloor = 12 -- минимальный силуэт каждого объекта мира при нехватке бюджета
 Config.FxBudget = 120 -- одновременных временных эффектов боя (стрелы, обломки, вспышки, надписи)
-Config.AnchorBudget = 200 -- отдельный жёсткий бюджет невидимых опорных деталей (подписи и кольцо выбора)
+Config.AnchorBudget = 340 -- отдельный жёсткий бюджет невидимых опорных деталей (30 городов + лагеря + жилы + походы)
 
--- Три режима качества графики: слабые (low), стандартные (medium) и мощные (high) устройства
+-- Три режима качества графики: слабые (low), стандартные (medium) и мощные (high) устройства (калибровано на 30 игроков)
 Config.QualityPresets = {
 	low = {
-		world = 3600,
-		perModel = 190,
+		world = 5400,
+		perModel = 210,
 		decorShare = 0.0,
 		fx = 30,
-		anchors = 120,
+		anchors = 180,
 		units = 4,
 		coneSteps = 1,
 		shadows = false,
@@ -1013,11 +1041,11 @@ Config.QualityPresets = {
 		streamTarget = 1024,
 	},
 	medium = {
-		world = 6800,
+		world = 10500,
 		perModel = 320,
 		decorShare = 0.68,
 		fx = 70,
-		anchors = 160,
+		anchors = 260,
 		units = 6,
 		coneSteps = 2,
 		shadows = true,
@@ -1030,11 +1058,11 @@ Config.QualityPresets = {
 		streamTarget = 1536,
 	},
 	high = {
-		world = 11000,
-		perModel = 440,
+		world = 18000,
+		perModel = 460,
 		decorShare = 0.80,
 		fx = 120,
-		anchors = 200,
+		anchors = 340,
 		units = 8,
 		coneSteps = 3,
 		shadows = true,
@@ -1178,6 +1206,9 @@ local function carveLine(map, i0, j0, i1, j1)
 				local ii, jj = i + di, j + dj
 				if ii >= 3 and jj >= 3 and ii <= map.n - 2 and jj <= map.n - 2 then
 					local k = (jj - 1) * map.n + ii
+					if di == 0 and dj == 0 and map.tiles[k] == MapData.WATER and map.bridges then
+						map.bridges[#map.bridges + 1] = { i = ii, j = jj }
+					end
 					map.tiles[k] = MapData.ROAD
 					map.h[k] = 0
 				end
@@ -1186,30 +1217,56 @@ local function carveLine(map, i0, j0, i1, j1)
 	end
 end
 
+-- Определение биома региона по координатам (5 характерных природных зон)
+local BIOMES = { "meadow", "forest", "highland", "steppe", "tundra" }
+function MapData.biomeAt(map, x, z)
+	local i, j = MapData.worldToCell(map, x, z)
+	local seed = map.seed or 1
+	local m = fbm(i / 28 + 12, j / 28 + 19, seed + 101)
+	local dist = math.sqrt(((i - map.center.i) / (map.n / 2)) ^ 2 + ((j - map.center.j) / (map.n / 2)) ^ 2)
+	if dist > 0.78 and j < map.center.j then
+		return "tundra"
+	elseif m > 0.63 then
+		return "forest"
+	elseif m < 0.34 then
+		return "steppe"
+	elseif dist > 0.52 and m > 0.52 then
+		return "highland"
+	end
+	return "meadow"
+end
+
 --[[
-	Создаёт карту. cityCount — сколько городов расставить по кольцу.
-	Возвращает { n, tile, tiles, h, center = {i,j}, cities = { {i,j}... }, seed }.
+	Создаёт карту. cityCount — сколько городов расставить.
+	При cityCount <= 12 используется одно кольцо (обратная совместимость).
+	При cityCount > 12 (например, 30 игроков) используется двухкольцевая секторная схема:
+	  • внутреннее кольцо (12 городов, r = 0.40 * half)
+	  • внешнее кольцо (остальные, r = 0.72 * half со сдвигом фазы для равномерности)
+	Дороги связывают Цитадель с городами и оба кольца между собой; переправы через воду
+	фиксируются в map.bridges.
+	Возвращает { n, tile, tiles, h, center = {i,j}, cities = { {i,j,ring}... }, bridges = {...}, biomes = {...}, seed }.
 ]]
 function MapData.generate(seed, n, tile, cityCount)
-	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, seed = seed }
+	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, bridges = {}, biomes = {}, seed = seed }
 	local c = (n + 1) / 2
 	local half = n / 2
+	local noiseScale = n >= 160 and 14 or 10
 	for j = 1, n do
 		for i = 1, n do
 			local k = (j - 1) * n + i
 			local dx, dz = (i - c) / half, (j - c) / half
 			local d = math.sqrt(dx * dx + dz * dz)
-			local e = fbm(i / 10, j / 10, seed) - d * 0.16
-			local m = fbm(i / 9 + 40, j / 9 + 40, seed + 31)
+			local e = fbm(i / noiseScale, j / noiseScale, seed) - d * 0.16
+			local m = fbm(i / (noiseScale * 0.9) + 40, j / (noiseScale * 0.9) + 40, seed + 31)
 			local t, hh = MapData.GRASS, 0
 			if d > 1.1 or i <= 2 or j <= 2 or i >= n - 1 or j >= n - 1 then
 				t = MapData.WATER
 			elseif e > 0.64 then
 				t = MapData.ROCK
 				hh = 6 + math.floor(hash2(i, j, seed + 3) * 12)
-			elseif e < 0.26 then
+			elseif e < 0.25 then
 				t = MapData.WATER
-			elseif e < 0.31 then
+			elseif e < 0.30 then
 				t = MapData.SAND
 			elseif m > 0.6 then
 				t = MapData.FOREST
@@ -1223,15 +1280,73 @@ function MapData.generate(seed, n, tile, cityCount)
 	disk(map, ci0, ci0, 6, MapData.GRASS)
 	map.center = { i = ci0, j = ci0 }
 
-	for p = 1, cityCount do
-		local a = (p - 1) / cityCount * math.pi * 2 + 0.35
-		local ci = math.floor(c + math.cos(a) * half * 0.42 + 0.5)
-		local cj = math.floor(c + math.sin(a) * half * 0.42 + 0.5)
-		disk(map, ci, cj, 5, MapData.GRASS)
-		map.cities[p] = { i = ci, j = cj }
+	if cityCount <= 12 then
+		for p = 1, cityCount do
+			local a = (p - 1) / cityCount * math.pi * 2 + 0.35
+			local ci = math.floor(c + math.cos(a) * half * 0.42 + 0.5)
+			local cj = math.floor(c + math.sin(a) * half * 0.42 + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[p] = { i = ci, j = cj, ring = 1 }
+		end
+		for _, city in ipairs(map.cities) do
+			carveLine(map, ci0, ci0, city.i, city.j)
+		end
+	else
+		local innerCount = math.min(12, math.floor(cityCount * 0.4))
+		local outerCount = cityCount - innerCount
+		local rInner = half * 0.40
+		local rOuter = half * 0.72
+		local phase0 = (seed % 360) * math.pi / 180
+		for p = 1, innerCount do
+			local a = (p - 1) / innerCount * math.pi * 2 + phase0
+			local ci = math.floor(c + math.cos(a) * rInner + 0.5)
+			local cj = math.floor(c + math.sin(a) * rInner + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[#map.cities + 1] = { i = ci, j = cj, ring = 1 }
+		end
+		local outerShift = math.pi / outerCount
+		for p = 1, outerCount do
+			local a = (p - 1) / outerCount * math.pi * 2 + phase0 + outerShift
+			local ci = math.floor(c + math.cos(a) * rOuter + 0.5)
+			local cj = math.floor(c + math.sin(a) * rOuter + 0.5)
+			disk(map, ci, cj, 5, MapData.GRASS)
+			map.cities[#map.cities + 1] = { i = ci, j = cj, ring = 2 }
+		end
+		-- Радиальные дороги к Цитадели и кольцевые связи между соседями
+		for p = 1, innerCount do
+			local cur = map.cities[p]
+			local nxt = map.cities[p % innerCount + 1]
+			carveLine(map, ci0, ci0, cur.i, cur.j)
+			carveLine(map, cur.i, cur.j, nxt.i, nxt.j)
+		end
+		-- Соединяем каждый внешний город с ближайшим внутренним и с соседями по внешнему кольцу
+		for p = 1, outerCount do
+			local cur = map.cities[innerCount + p]
+			local nxt = map.cities[innerCount + (p % outerCount) + 1]
+			carveLine(map, cur.i, cur.j, nxt.i, nxt.j)
+			local best, bd = nil, math.huge
+			for q = 1, innerCount do
+				local cand = map.cities[q]
+				local d2 = (cand.i - cur.i) ^ 2 + (cand.j - cur.j) ^ 2
+				if d2 < bd then
+					bd = d2
+					best = cand
+				end
+			end
+			if best then
+				carveLine(map, cur.i, cur.j, best.i, best.j)
+			end
+		end
+	end
+
+	-- Сохраняем сводку биомов по регионам (4×4 / 3×3)
+	for _, b in ipairs(BIOMES) do
+		map.biomes[b] = 0
 	end
 	for _, city in ipairs(map.cities) do
-		carveLine(map, ci0, ci0, city.i, city.j)
+		local x, z = MapData.cellToWorld(map, city.i, city.j)
+		local b = MapData.biomeAt(map, x, z)
+		map.biomes[b] = (map.biomes[b] or 0) + 1
 	end
 	return map
 end
@@ -2946,9 +3061,16 @@ local function spawnFort()
 	}
 end
 
+local function mapRadius()
+	return S.map.n * S.map.tile / 2
+end
+
 local function spawnCamp()
-	local x, z = MapData.randomSpot(S.map, rng, 90, 260, function(px, pz)
-		return nearCity(px, pz, 90)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.20)
+	local rmax = math.floor(mr * 0.84)
+	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+		return nearCity(px, pz, 76)
 	end)
 	if not x then
 		return
@@ -2975,8 +3097,11 @@ local function spawnCamp()
 end
 
 local function spawnNode(kind)
-	local x, z = MapData.randomSpot(S.map, rng, 70, 230, function(px, pz)
-		return nearCity(px, pz, 60)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.16)
+	local rmax = math.floor(mr * 0.86)
+	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+		return nearCity(px, pz, 54)
 	end)
 	if not x then
 		return
@@ -3023,14 +3148,21 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	for _ = 1, 6 do
+	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18/42/8)
+	local isLarge = #map.cities >= 20
+	local campCount = isLarge and 18 or 6
+	local nodeRounds = isLarge and 3 or 1
+	local postCount = isLarge and 8 or 4
+	for _ = 1, campCount do
 		spawnCamp()
 	end
-	for _, kind in ipairs(NODE_KINDS) do
-		spawnNode(kind)
+	for _ = 1, nodeRounds do
+		for _, kind in ipairs(NODE_KINDS) do
+			spawnNode(kind)
+		end
 	end
 	Territory.init(map, rng)
-	for _ = 1, 4 do
+	for _ = 1, postCount do
 		spawnPostCamp(S.wl + 2)
 	end
 	Session.territory = {
@@ -9881,7 +10013,9 @@ end
 
 local TREE_CAP = 240 -- общий лимит деревьев на карте: больше — нагрузка на клиентов без пользы
 local BUSH_CAP = 64
-local ROCK_CAP = 42
+local TREE_CAP = 320
+local BUSH_CAP = 120
+local ROCK_CAP = 80
 
 local function decorPart(folder, size, pos, color, mat, shape)
 	local p = Instance.new("Part")
@@ -9919,11 +10053,24 @@ local function buildCenterPlaza(folder)
 	end
 end
 
+local function buildBridges(folder, map)
+	if not map.bridges then
+		return
+	end
+	for _, b in ipairs(map.bridges) do
+		local x, z = MapData.cellToWorld(map, b.i, b.j)
+		decorPart(folder, Vector3.new(map.tile * 1.1, 0.5, map.tile * 1.1), Vector3.new(x, 0.15, z), Color3.fromRGB(146, 138, 126), Enum.Material.Cobblestone)
+		decorPart(folder, Vector3.new(0.7, 1.3, map.tile * 0.9), Vector3.new(x - map.tile * 0.52, 0.7, z), Color3.fromRGB(110, 104, 98), Enum.Material.Slate)
+		decorPart(folder, Vector3.new(0.7, 1.3, map.tile * 0.9), Vector3.new(x + map.tile * 0.52, 0.7, z), Color3.fromRGB(110, 104, 98), Enum.Material.Slate)
+	end
+end
+
 local function buildTrees(map)
 	local folder = Instance.new("Folder")
 	folder.Name = "Decor"
 	folder.Parent = Workspace
 	buildCenterPlaza(folder)
+	buildBridges(folder, map)
 	local n, count, bushes, rocks = map.n, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
@@ -9934,21 +10081,36 @@ local function buildTrees(map)
 			local z = (j - 0.5) * tile - off + (math.random() - 0.5) * tile * 0.5
 			local distSq = x * x + z * z
 			if distSq > 34 * 34 then
-				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.18 then
-					local s = 0.8 + math.random() * 0.6
-					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), Color3.fromRGB(110, 75, 40), Enum.Material.Wood)
-					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60), Enum.Material.Grass, Enum.PartType.Ball)
+				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.12 then
+					local biome = MapData.biomeAt(map, x, z)
+					local s = 0.8 + math.random() * 0.7
+					local trunkCol = biome == "tundra" and Color3.fromRGB(88, 66, 52) or Color3.fromRGB(110, 75, 40)
+					local leafCol = biome == "tundra" and Color3.fromRGB(165, 198, 204)
+						or (biome == "steppe" and Color3.fromRGB(122, 148, 68)
+						or (biome == "highland" and Color3.fromRGB(58, 118, 66)
+						or Color3.fromRGB(70 + math.random(0, 30), 150 + math.random(0, 40), 60)))
+					local leafMat = biome == "tundra" and Enum.Material.Snow or Enum.Material.Grass
+					decorPart(folder, Vector3.new(1, 5 * s, 1), Vector3.new(x, 2.5 * s, z), trunkCol, Enum.Material.Wood)
+					decorPart(folder, Vector3.new(5 * s, 5 * s, 5 * s), Vector3.new(x, 6.5 * s, z), leafCol, leafMat, Enum.PartType.Ball)
 					count = count + 1
 					if count % 40 == 0 then
 						task.wait()
 					end
-				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.012 then
+				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.008 then
+					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.8 + math.random() * 0.7
-					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56), Enum.Material.Grass, Enum.PartType.Ball)
+					local bCol = biome == "steppe" and Color3.fromRGB(142, 138, 72)
+						or (biome == "tundra" and Color3.fromRGB(148, 178, 182)
+						or Color3.fromRGB(64 + math.random(0, 26), 132 + math.random(0, 34), 56))
+					decorPart(folder, Vector3.new(2.8 * s, 1.8 * s, 2.6 * s), Vector3.new(x, 0.8 * s, z), bCol, Enum.Material.Grass, Enum.PartType.Ball)
 					bushes = bushes + 1
-				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
-					local s = 0.7 + math.random() * 0.8
-					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)), Enum.Material.Rock)
+				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.006 then
+					local biome = MapData.biomeAt(map, x, z)
+					local s = 0.7 + math.random() * 0.9
+					local rCol = biome == "highland" and Color3.fromRGB(108, 112, 122)
+						or (biome == "steppe" and Color3.fromRGB(168, 146, 116)
+						or Color3.fromRGB(122 + math.random(0, 24), 120 + math.random(0, 20), 116 + math.random(0, 20)))
+					decorPart(folder, Vector3.new(2.4 * s, 1.4 * s, 2.0 * s), Vector3.new(x, 0.5 * s, z), rCol, Enum.Material.Rock)
 					rocks = rocks + 1
 				end
 			end
@@ -13873,9 +14035,9 @@ root.Parent = Workspace
 
 -- Профиль качества графики: low (слабые), medium (стандартные), high (мощные устройства)
 local DEFAULT_PRESETS = {
-	low = { world = 3600, perModel = 190, decorShare = 0.0, fx = 30, anchors = 120, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
-	medium = { world = 6800, perModel = 320, decorShare = 0.68, fx = 70, anchors = 160, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
-	high = { world = 11000, perModel = 440, decorShare = 0.80, fx = 120, anchors = 200, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
+	low = { world = 5400, perModel = 210, decorShare = 0.0, fx = 30, anchors = 180, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
+	medium = { world = 10500, perModel = 320, decorShare = 0.68, fx = 70, anchors = 260, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
+	high = { world = 18000, perModel = 460, decorShare = 0.80, fx = 120, anchors = 340, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
 }
 
 local function presetFor(mode)
@@ -14466,12 +14628,16 @@ local function citySig(c)
 	return table.concat(parts, "|")
 end
 
--- Стройплощадка: леса и фундамент вместо здания, пока оно строится (уровень 0)
+-- Стройплощадка: леса, перекрестные распорки и фундамент вместо здания, пока оно строится (уровень 0)
 local function buildSite(m, x, z)
 	part(m, Vector3.new(4.2, 0.5, 4.2), CFrame.new(x, 0.5, z), SAND, Enum.Material.Sand)
 	part(m, Vector3.new(3.0, 0.9, 3.0), CFrame.new(x, 0.95, z), STONE, Enum.Material.Concrete)
 	for _, o in ipairs({ { -1.8, -1.8 }, { 1.8, -1.8 }, { -1.8, 1.8 }, { 1.8, 1.8 } }) do
 		part(m, Vector3.new(0.3, 4.4, 0.3), CFrame.new(x + o[1], 2.6, z + o[2]), WOOD, Enum.Material.Wood)
+	end
+	if not lowDetail() then
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z - 1.8) * CFrame.Angles(0, 0, 0.48), WOOD_D, Enum.Material.Wood)
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z + 1.8) * CFrame.Angles(0, 0, -0.48), WOOD_D, Enum.Material.Wood)
 	end
 end
 
@@ -14512,6 +14678,17 @@ local function buildCity(it, c)
 		end
 	end
 	buildWalls(m, c.x, c.z, c.wall, c.tower, it)
+	-- Визуальное состояние повреждений: проломы и завалы у стен/ратуши при осаде
+	if c.wallMax and c.wallMax > 0 and c.wallHp < c.wallMax * 0.55 then
+		part(m, Vector3.new(3.6, 1.1, 2.2), CFrame.new(c.x + 12, 0.55, c.z + 25), Color3.fromRGB(96, 90, 84), Enum.Material.Slate)
+		part(m, Vector3.new(2.2, 0.9, 2.0), CFrame.new(c.x - 14, 0.45, c.z - 25), Color3.fromRGB(108, 102, 94), Enum.Material.Slate)
+		if curPreset().lights ~= false then
+			part(m, Vector3.new(1.0, 0.9, 1.0), CFrame.new(c.x + 12, 1.35, c.z + 25), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+	if c.hallMax and c.hallMax > 0 and c.hallHp < c.hallMax * 0.65 then
+		part(m, Vector3.new(2.4, 0.8, 2.4), CFrame.new(c.x - 4.8, 0.8, c.z + 4.8), Color3.fromRGB(64, 58, 56), Enum.Material.Slate)
+	end
 	flag(m, c.x + 5.5, 1, c.z - 5.5, rgb(team), 0.5)
 	return changed
 end
@@ -14808,8 +14985,40 @@ local function siegeTower(m, x, z, tc)
 end
 
 -- Отряд: смесь фигурок по составу, максимум UNITS_MAX фигурок (меньше в «низкой» графике)
+-- Уникальная фигурка командира во главе отряда (плащ, наплечники, гребень, оружие по специализации)
+local function unitCommander(m, x, z, tc, cmdId, sw)
+	local g = Instance.new("Model")
+	g.Parent = m
+	local GOLD_TRIM = Color3.fromRGB(238, 196, 68)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x - 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x + 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(1.2, 1.35, 0.78), CFrame.new(x, 1.62, z), tc, Enum.Material.Metal)
+	part(g, Vector3.new(1.45, 0.36, 0.84), CFrame.new(x, 2.22, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(1.15, 1.6, 0.16), CFrame.new(x, 1.55, z - 0.48), tc, Enum.Material.Fabric)
+	part(g, Vector3.new(0.88, 0.88, 0.88), CFrame.new(x, 2.75, z), SKIN)
+	part(g, Vector3.new(1.0, 0.48, 1.0), CFrame.new(x, 3.12, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(0.22, 0.68, 0.56), CFrame.new(x, 3.55, z), Color3.fromRGB(210, 56, 52), Enum.Material.Fabric)
+	local wep = nil
+	if cmdId == "elara" then
+		wep = part(g, Vector3.new(0.16, 2.4, 0.16), CFrame.new(x + 0.95, 2.0, z + 0.22), GOLD_TRIM, Enum.Material.Metal)
+	elseif cmdId == "grom" then
+		wep = part(g, Vector3.new(0.2, 2.4, 0.2), CFrame.new(x + 1.0, 2.1, z), WOOD_D, Enum.Material.Wood)
+		part(g, Vector3.new(0.85, 0.72, 0.18), CFrame.new(x + 1.0, 3.0, z + 0.18), IRON, Enum.Material.Metal)
+	elseif cmdId == "aurel" then
+		wep = part(g, Vector3.new(0.16, 3.4, 0.16), CFrame.new(x + 0.95, 2.4, z), GOLD_TRIM, Enum.Material.Metal)
+		part(g, Vector3.new(1.2, 0.8, 0.12), CFrame.new(x + 1.5, 3.7, z), tc, Enum.Material.Fabric)
+	else
+		wep = part(g, Vector3.new(0.18, 2.1, 0.18), CFrame.new(x + 1.02, 2.2, z), IRON, Enum.Material.Metal)
+		part(g, Vector3.new(1.05, 1.45, 0.18), CFrame.new(x - 0.88, 1.7, z + 0.12), GOLD_TRIM, Enum.Material.Metal)
+	end
+	if sw and wep then
+		sw[#sw + 1] = { w = wep, base = wep.CFrame, ph = 0.25, kind = "inf" }
+	end
+	return g
+end
+
 local UNITS_MAX = 8
-local function buildArmy(it, tr, team, raid, kind)
+local function buildArmy(it, tr, team, raid, kind, cmdId)
 	local m = it.model
 	clearItem(it)
 	local total = tr.inf + tr.arc + tr.cav + tr.siege
@@ -14828,6 +15037,9 @@ local function buildArmy(it, tr, team, raid, kind)
 		kinds[#kinds + 1] = "inf"
 	end
 	local sw = {}
+	if cmdId and cmdId ~= "" and not raid and not lowDetail() then
+		unitCommander(m, 0, 2.8, bodyCol, cmdId, sw)
+	end
 	local builders = { inf = unitInf, arc = unitArc, cav = unitCav, siege = unitSiege }
 	local col, row = 0, 0
 	local siegeUsed = false
@@ -14859,8 +15071,8 @@ local function buildArmy(it, tr, team, raid, kind)
 	it.mode = it.mode or "out"
 end
 
-local function armySig(tr, team, raid, kind)
-	return string.format("%d/%d/%d/%d/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind))
+local function armySig(tr, team, raid, kind, cmdId)
+	return string.format("%d/%d/%d/%d/%s/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind), tostring(cmdId or ""))
 end
 
 local function setLabel(it, text)
@@ -14961,10 +15173,10 @@ local function applyWorldInternal(w)
 		local key = "march:" .. m.id
 		local it = getItem(key, "march", m.x, m.z, 6)
 		local team = rgb(Config.Palette[m.color] or Config.Palette[1])
-		local sig = armySig(m.tr, m.color, false, m.kind)
+		local sig = armySig(m.tr, m.color, false, m.kind, m.cmd)
 		if it.sig ~= sig then
 			it.sig = sig
-			buildArmy(it, m.tr, team, false, m.kind)
+			buildArmy(it, m.tr, team, false, m.kind, m.cmd)
 		end
 		it.mode = m.st
 		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор", back = "Возвращается", wait = "Ждёт" })[m.st] or ""

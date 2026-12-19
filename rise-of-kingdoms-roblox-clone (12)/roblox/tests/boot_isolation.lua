@@ -662,7 +662,7 @@ do
 	check("5. Сервер завершает старт даже при двойном сбое", r.okMain and r.mainStatus == "dead" and r.session.ready == true)
 	check("5. Ошибка Terrain выведена явно (не скрыта)", hasLog(r.warns, "[BOOT] ERROR in buildTerrain:") and hasLog(r.warns, "Simulated Terrain failure"))
 	local fb = r.workspace:FindFirstChild("FallbackGround")
-	check("5. Создана резервная платформа FallbackGround 896×4×896", fb ~= nil and fb.Anchored and fb.CanCollide and fb.Size.X == 896 and fb.Size.Y == 4 and fb.Size.Z == 896)
+	check("5. Создана резервная платформа FallbackGround 1536×4×1536", fb ~= nil and fb.Anchored and fb.CanCollide and fb.Size.X == 1536 and fb.Size.Y == 4 and fb.Size.Z == 1536)
 	check("5. Match.init выполнен и [BOOT] Server ready напечатан", r.calls.matchInit == 1 and hasLog(r.prints, "[BOOT] Server ready"))
 end
 

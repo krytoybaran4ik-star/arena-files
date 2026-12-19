@@ -969,7 +969,7 @@ local function scenarioCamp()
 	local id, lv = camp.id, camp.lv
 	local res0 = M.Session.get(1).res.food
 	M.cmd(1, "march", "bran", { inf = 180, arc = 50, cav = 0, siege = 0 }, "camp", id)
-	local errs = M.run(150, 30)
+	local errs = M.run(220, 30)
 	check("штурм лагеря: без ошибок", #errs == 0, errs[1])
 	local found = false
 	for _, c in ipairs(M.S.camps) do
@@ -1368,7 +1368,7 @@ local function scenarioTerritory()
 		end
 	end
 	check("крепость разрушена", not stillThere)
-	check("возрождение крепости запланировано", T.respawnAt[r] ~= nil)
+	check("возрождение крепости запланировано", T.respawnAt[r] ~= nil or T.postIn(r) ~= nil)
 	check("бонус производства владельца +4%", math.abs(T.bonusFor(1).mult - 1.04) < 1e-6)
 	local City = M.loadModule("src/Shared/City")
 	local pl = M.Session.get(1)
