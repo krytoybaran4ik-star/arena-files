@@ -984,6 +984,33 @@ local function buildAltar(it, al)
 	end
 end
 
+-- Стратегический проход Tarveld30: 3 уровня (T1 застава, T2 двойная башня, T3 цитадельные врата)
+local function buildGate(it, g)
+	local m = it.model
+	clearItem(it)
+	local tier = g.tier or 1
+	local isOwned = (g.ownerAlly or 0) ~= 0
+	local stone = tier == 3 and Color3.fromRGB(238, 226, 202) or (tier == 2 and Color3.fromRGB(168, 168, 184) or Color3.fromRGB(154, 134, 110))
+	local accent = isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
+		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))
+	local h = tier == 3 and 18 or (tier == 2 and 14 or 10)
+	local span = tier == 3 and 11 or 9.5
+	local ang = math.rad(g.angle or 0)
+	local rot = (g.kind == "inner" or g.kind == "crater") and (-ang + math.pi * 0.5) or (-ang)
+	local base = CFrame.new(g.x, 0, g.z) * CFrame.Angles(0, rot, 0)
+	-- Две боковые башни + перемычка + полотно ворот (если закрыт — массивная решётка, если открыт — поднята)
+	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 + 4.8, 3.2, 4.6), base * CFrame.new(0, h - 1.2, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 - 4.2, isOwned and 2.0 or (h - 3.6), 1.4), base * CFrame.new(0, isOwned and (h - 3.4) or ((h - 3.6) * 0.5), 0), isOwned and accent or Color3.fromRGB(92, 62, 40), Enum.Material.SmoothPlastic)
+	-- Читаемый флаг/кристалл принадлежности над центром ворот
+	part(m, Vector3.new(3.2, 3.2, 3.2), base * CFrame.new(0, h + 2.4, 0), accent, isOwned and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
+	if tier >= 2 then
+		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(-span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+	end
+end
+
 local function buildFieldBattle(it, fb)
 	local m = it.model
 	clearItem(it)
@@ -1359,6 +1386,18 @@ local function applyWorldInternal(w)
 			or (al.ownerAlly and al.ownerAlly ~= 0) and ("Владелец #" .. tostring(al.ownerAlly))
 			or (pct > 0 and ("Захват: " .. pct .. "%") or "Свободен")
 		setLabel(it, string.format("<b>%s</b> · %s · %s", al.name, al.desc, st))
+	end
+	for _, g in ipairs(w.gates or {}) do
+		local key = "gate:" .. g.id
+		local it = getItem(key, "gate", g.x, g.z, 22)
+		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.guard > 0 and 1 or 0)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildGate(it, g)
+		end
+		local gst = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d", g.guard, g.guardMax or g.guard)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Альянс #" .. tostring(g.ownerAlly)) or "Открыт")
+		setLabel(it, string.format("<b>Проход #%d (ур.%d)</b> · %s", g.id, g.tier or 1, gst))
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do
 		local key = "fb:" .. fb.id

@@ -23,11 +23,13 @@ local Territory = require(script.Parent:WaitForChild("Territory"))
 local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
 local Altars = require(script.Parent:WaitForChild("Altars"))
 local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 
 local Match = {}
 Match.AllianceTerritory = AllianceTerritory
 Match.Altars = Altars
 Match.FieldBattles = FieldBattles
+Match.Gates = Gates
 local TYPES = Config.TroopOrder
 local RES = Config.Res
 local NODE_KINDS = { "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood" }
@@ -631,20 +633,100 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18 лагерей / 72 жилы / 8 крепостей)
+	-- Масштабируем число лагерей, жил и крепостей под размер карты
+	-- На Tarveld30: 18 лагерей / 80 жил (40 равных стартовых + 30 богатых срединных + 10 редких в кратере) / 8 крепостей / 30 проходов
 	local isLarge = #map.cities >= 20
+	local isTarveld = (map.profile == "tarveld30")
 	local campCount = isLarge and 18 or 6
 	local postCount = isLarge and 8 or 4
+	if isTarveld then
+		Gates.init(map)
+	else
+		Gates.list = {}
+		Gates.byId = {}
+	end
 	for _ = 1, campCount do
 		spawnCamp()
 	end
-	if isLarge then
+	if isTarveld then
+		-- Вспомогательный спавнер узла внутри конкретной провинции Tarveld30
+		local function spawnNodeInProvince(kind, pid, forcedTier)
+			local tiers = Config.NodeTiers or {}
+			local tierKey = forcedTier or "common"
+			local d = tiers[tierKey] or { mul = 1.0, rateMul = 1.0, respawn = 150 }
+			local prov = map.provincesById and map.provincesById[pid]
+			if not prov then return end
+			local cityClear = Config.NodeCityClear or 48
+			local minSpace = Config.NodeMinSpacing or 44
+			local rmin, rmax, a0, aSpan
+			if prov.ring == 1 then
+				rmin, rmax = map.layout.R2 + 28, map.layout.R_EDGE - 60
+				a0, aSpan = math.rad(prov.angle - 14), math.rad(28)
+			elseif prov.ring == 2 then
+				rmin, rmax = map.layout.R1 + 28, map.layout.R2 - 28
+				a0, aSpan = math.rad(prov.angle - 28), math.rad(56)
+			else
+				rmin, rmax = 42, map.layout.R1 - 28
+				a0, aSpan = 0, math.pi * 2
+			end
+			local x, z = nil, nil
+			for attempt = 1, 140 do
+				local a = a0 + rng:NextNumber() * aSpan
+				local r = rmin + rng:NextNumber() * (rmax - rmin)
+				local tx, tz = math.cos(a) * r, math.sin(a) * r
+				local i, j = MapData.worldToCell(map, tx, tz)
+				local k = (j - 1) * map.n + i
+				local spacing = (attempt > 90) and (minSpace * 0.65) or minSpace
+				if MapData.passable(map, i, j, { ignoreGates = true })
+					and MapData.tileAt(map, i, j) ~= MapData.ROAD
+					and not (map.gateByCell and map.gateByCell[k])
+					and (not map.provCells or map.provCells[k] == pid) then
+					local wx, wz = MapData.cellToWorld(map, i, j)
+					if not nearCity(wx, wz, cityClear) and not nodeTooClose(wx, wz, spacing) then
+						x, z = wx, wz
+						break
+					end
+				end
+			end
+			if not x then return end
+			local amount = math.floor(Config.nodeAmount(kind, S.wl) * (d.mul or 1.0))
+			S.nodes[#S.nodes + 1] = {
+				id = newId(),
+				t = kind,
+				tier = tierKey,
+				rateMul = d.rateMul or 1.0,
+				respawn = d.respawn or 150,
+				provinceId = pid,
+				x = x,
+				z = z,
+				a = amount,
+				m = amount,
+				cool = 0,
+			}
+		end
+		-- 10 стартовых провинций: ровно по 1 еде, 1 дереву, 1 камню, 1 золоту (40 честных узлов!)
+		for pid = 0, 9 do
+			for _, kind in ipairs(RES) do
+				spawnNodeInProvince(kind, pid, "common")
+			end
+		end
+		-- 5 срединных провинций: по 6 более ценных узлов с биомным уклоном (30 узлов rich/rare!)
+		local midBonus = { [10] = "stone", [11] = "gold", [12] = "food", [13] = "wood", [14] = "wood" }
+		for pid = 10, 14 do
+			local seq = { "food", "wood", "stone", "gold", midBonus[pid] or "gold", "gold" }
+			for idx, kind in ipairs(seq) do
+				spawnNodeInProvince(kind, pid, idx >= 5 and "rare" or "rich")
+			end
+		end
+		-- Центральный кратер: 10 редких/богатых призовых узлов!
+		for idx = 1, 10 do
+			local kind = RES[((idx - 1) % #RES) + 1]
+			spawnNodeInProvince(kind, 15, idx <= 6 and "rare" or "rich")
+		end
+	elseif isLarge then
 		local perType = Config.NodeCountPerTypeLarge or 18
-		local total = perType * #RES
-		local seq = 0
 		for round = 1, perType do
 			for _, kind in ipairs(RES) do
-				seq = seq + 1
 				local sector = ((round - 1) % 16) + 1
 				spawnNode(kind, sector, 16)
 			end
@@ -849,7 +931,12 @@ retreat = function(m)
 	m.siegeHqId = nil
 	m.altarId = nil
 	local pl = homeOf(m.uid)
-	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(m.uid), alliesByAid) or nil
+	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z, gateCtx)
+	if not path and pl and S.map and S.map.profile == "tarveld30" then
+		-- Аварийный возврат домой, если ворота закрылись за спиной отступающего отряда
+		path = MapData.path(S.map, m.x, m.z, pl.x, pl.z, { ignoreGates = true })
+	end
 	if not path then
 		homeMarch(m)
 		return
@@ -867,23 +954,23 @@ end
 
 ---------------------------------------------------------------- бои: общие правила
 
--- Цель боя: лагерь/цитадель — сама сущность; город/налёт — профиль защитника
+-- Цель боя: лагерь/цитадель/алтарь/проход — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -891,7 +978,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -941,13 +1028,13 @@ local function evaluate(b, def)
 	local defN = count(defTroops(def))
 	local wall = wallOf(b, def)
 	if defN <= 0.5 and wall <= 0.5 then
-		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "destroyed"
 		end
 		return "breached"
 	end
 	if #b.A == 0 then
-		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "failed"
 		end
 		return "repelled"
@@ -1084,6 +1171,8 @@ local function stepSiege(b, dt)
 		local r = Battle.step(A, B, dt, { wall = wall0, tower = tower })
 		if b.kind == "altar" then
 			Altars.syncGuard(def)
+		elseif b.kind == "gate" then
+			Gates.syncGuard(def)
 		end
 		setWall(b, def, r.wall)
 		if wall0 > 0.5 and r.wall <= 0.5 then
@@ -1450,6 +1539,28 @@ endBattle = function(b, reason)
 				return
 			end
 		end
+	elseif b.kind == "gate" then
+		if def then
+			Gates.syncGuard(def)
+			if reason == "destroyed" then
+				def.guard = 0
+				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
+				local leadAid = 0
+				for _, m in ipairs(b.A) do
+					local aid = Social.allyOf(m.uid)
+					if aid ~= 0 then leadAid = aid; break end
+				end
+				if leadAid ~= 0 then
+					Gates.capture(def.id, leadAid, Social)
+					Session.announce(string.format("Проход #%d (ур. %d) захвачен альянсом!", def.id, def.tier or 1), "good")
+				end
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					retreat(m)
+				end
+				return
+			end
+		end
 	elseif b.kind == "city" then
 		if def then
 			flushPending(def)
@@ -1614,6 +1725,29 @@ arrive = function(m)
 		else
 			m.st = "wait"
 			m.altarId = al.id
+		end
+	elseif m.kind == "gate" then
+		local g = Gates.find(m.tid)
+		if not g then
+			retreat(m)
+			return
+		end
+		local aid = Social.allyOf(m.uid)
+		if aid == 0 then
+			Session.notify(m.uid, "Захват прохода доступен только альянсам", "warn")
+			retreat(m)
+			return
+		end
+		Gates.syncGuard(g)
+		if g.guard > 0 then
+			joinOrStart("gate", g.id, g, m, g)
+		elseif g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
+			Session.notify(m.uid, "Проход уже открыт для вашего альянса", "info")
+			retreat(m)
+		else
+			Gates.capture(g.id, aid, Social)
+			Session.notify(m.uid, "Проход захвачен и открыт для альянса!", "good")
+			retreat(m)
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -2096,6 +2230,8 @@ local function targetFor(p, kind, tid)
 		return findById(S.nodes, tid), Config.ArriveRange.node
 	elseif kind == "altar" then
 		return Altars.find(tid), Config.ArriveRange.altar or 18
+	elseif kind == "gate" then
+		return Gates.find(tid), Config.ArriveRange.gate or 20
 	elseif kind == "city" then
 		local pl = homeOf(tid)
 		if pl and Session.get(tid) and tid ~= p.uid then
@@ -2169,6 +2305,14 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		if not al then
 			return "Алтарь не найден"
 		end
+	elseif kind == "gate" then
+		if Social.allyOf(p.uid) == 0 then
+			return "Захват прохода доступен только альянсам"
+		end
+		local g = Gates.find(tid)
+		if not g then
+			return "Проход не найден"
+		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
 	end
@@ -2192,8 +2336,12 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local dx, dz = pl.x - target.x, pl.z - target.z
 	local d = math.max(1, math.sqrt(dx * dx + dz * dz))
 	local sx, sz = target.x + dx / d * range, target.z + dz / d * range
-	local path = MapData.path(S.map, pl.x, pl.z, sx, sz)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid, kind == "gate" and tid or nil) or nil
+	local path = MapData.path(S.map, pl.x, pl.z, sx, sz, gateCtx)
 	if not path then
+		if S.map and S.map.profile == "tarveld30" then
+			return "Нет пути к цели: проход закрыт или принадлежит другому альянсу"
+		end
 		return "Нет пути к цели"
 	end
 
@@ -2370,7 +2518,8 @@ function Match.interceptMarch(p, myMarchId, targetMarchId, redirect)
 		if not fb then return err end
 		return nil, "Полевой бой начат!"
 	end
-	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражеской армии"
 	end
@@ -2407,7 +2556,8 @@ function Match.reinforceFieldBattle(p, battleId, marchId, redirect)
 		return nil, "Подкрепление вступило в бой"
 	end
 	if res == "too_far" then
-		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z)
+		local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z, gateCtx)
 		if not path then
 			return "Нет маршрута к месту боя"
 		end
@@ -2478,7 +2628,8 @@ function Match.siegeFlag(p, marchId, flagId, redirect)
 		end
 		return nil, status == "burning" and "Вражеский флаг горит! Осада продолжается" or "Осада флага начата!"
 	end
-	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражескому флагу"
 	end
@@ -2591,7 +2742,8 @@ function Match.siegeHq(p, marchId, targetAllyId, redirect)
 		end
 		return nil, status == "burning" and "Вражеский штаб горит! Осада продолжается" or "Осада вражеского штаба начата!"
 	end
-	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражескому штабу"
 	end

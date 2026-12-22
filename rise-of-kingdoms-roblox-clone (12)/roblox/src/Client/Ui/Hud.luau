@@ -1294,6 +1294,25 @@ local function describe(sel)
 		local text = stTxt .. "\nБонус: " .. tostring(al.desc or "") .. "\nДля захвата победите охрану, подведите территорию альянса и минимум " .. tostring(Config.AltarMinMembers or 2) .. " игроков."
 		local act = (me.ally ~= nil) and { text = (al.guard and al.guard > 0) and "Штурм охраны" or "К алтарю", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "altar", tid = al.id }) end } or nil
 		return tostring(al.name or al.id), text, act, nil, { frac = frac, col = col }
+	elseif sel.kind == "gate" then
+		local g = findIn(w.gates or {}, sel.id)
+		if not g then
+			return nil
+		end
+		local myAlly = me.ally and me.ally.id or 0
+		local frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
+		local st = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Владелец: альянс #" .. tostring(g.ownerAlly)) or "Свободен")
+		local text = string.format("Уровень %d · Провинции %d ↔ %d\n%s", g.tier or 1, g.a or 0, g.b or 0, st)
+		local act = nil
+		if myAlly ~= 0 and (g.ownerAlly ~= myAlly or (g.guard or 0) > 0) then
+			act = {
+				text = (g.guard and g.guard > 0) and "Штурм прохода" or "Захватить проход",
+				fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+			}
+		end
+		local col = (g.ownerAlly and g.ownerAlly ~= 0) and C.green or C.gold
+		return "Проход #" .. tostring(g.id), text, act, nil, { frac = frac > 0 and frac or 1, col = col }
 	elseif sel.kind == "flag" then
 		local fl = findIn(w.flags or {}, sel.id)
 		if not fl then
@@ -1437,6 +1456,11 @@ function Hud.select(sel)
 			local al = findIn(w.altars or {}, sel.id)
 			if al then
 				Camera.focusOn(al.x, al.z, 128)
+			end
+		elseif sel.kind == "gate" then
+			local g = findIn(w.gates or {}, sel.id)
+			if g then
+				Camera.focusOn(g.x, g.z, 122)
 			end
 		elseif sel.kind == "flag" then
 			local fl = findIn(w.flags or {}, sel.id)

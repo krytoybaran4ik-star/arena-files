@@ -19,15 +19,17 @@ Config.PostRespawn = 180
 Config.Music = { id = "rbxasset://sounds/unsheath.wav", vol = 0.12, name = "Фоновая музыка" }
 Config.BoardName = "Blockdoms_Score_v2"
 Config.MaxPlayers = 30
+Config.MapProfile = "tarveld30" -- "tarveld30" | "classic" (мгновенный откат на прежнюю карту)
 Config.MapSize = 192
 Config.Tile = 8
+Config.StreamingEnabled = false -- отключено сознательно: Visuals/World/picking работают по всей карте внутри PartBudget
 Config.TickStep = 0.25
 Config.MoveRate = 0.2
 Config.FxRate = 0.5
 Config.SaveEvery = 60
 Config.LockStale = 120
 Config.MarchSpeed = 8
-Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20, altar = 18 }
+Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20, altar = 18, gate = 20 }
 Config.Remotes = { "Cmd", "Me", "World", "Moves", "Fx", "Notify", "Rank" }
 
 -- Бой
@@ -35,7 +37,7 @@ Config.BattleK = 0.06 -- общий множитель урона (подобр�
 Config.SiegeWall = 2.5 -- осадные орудия бьют по стенам сильнее
 Config.WallSplit = 0.5 -- доля урона обычных войск, уходящая в стену
 Config.WallDefMul = 1.15 -- бонус защиты, пока стена цела
-Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150, altar = 120 } -- секунды до отступления
+Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150, altar = 120, gate = 150 } -- секунды до отступления
 
 -- Войны между игроками
 Config.WarDur = 900 -- сек. игрового времени, сколько длится объявленная война
@@ -515,5 +517,14 @@ Config.FieldCitySafeRadius = 56 -- защита от авто-боя вплот�
 Config.FieldRetreatImmunity = 12 -- секунд иммунитета от авто-столкновения после отступления
 Config.FieldMaxDuration = 120 -- макс. длительность полевого боя, сек (исключает бесконечные ничьи)
 Config.FieldXpPerKill = 0.5
+
+-- 6.6.0: Tarveld30 — стратегические проходы и ресурсы
+Config.TarveldNodeCountPerType = 20 -- 80 обычных узлов (>= 72) на 16 провинций Tarveld30
+Config.GateGuardTroops = { [1] = 600, [2] = 1100, [3] = 1900 }
+Config.GateGuardLv = { [1] = 4, [2] = 6, [3] = 8 }
+Config.GateGuardMix = { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
+Config.GateReward = { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
+Config.GateOpenToAllies = true
+Config.GateThroatHalfCells = 1 -- узкий проём 3 клетки (~24 студа), герметично перекрываемый воротами
 
 return Config

@@ -16,6 +16,7 @@ local Territory = require(script.Parent:WaitForChild("Territory"))
 local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
 local Altars = require(script.Parent:WaitForChild("Altars"))
 local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 local Match = require(script.Parent:WaitForChild("Match"))
 
 local Snapshot = {}
@@ -64,6 +65,8 @@ function Snapshot.world()
 	local w = {
 		t = round(S.t),
 		wl = S.wl,
+		mapProfile = S.map and S.map.profile or "classic",
+		provinces = S.map and S.map.provinces or {},
 		cities = {},
 		camps = {},
 		nodes = {},
@@ -110,6 +113,9 @@ function Snapshot.world()
 			name = rt.name,
 			x = pl.x,
 			z = pl.z,
+			provinceId = pl.provinceId,
+			provinceName = pl.provinceName,
+			townName = pl.townName,
 			color = rt.color,
 			vip = p.vip,
 			hall = City.hall(p),
@@ -195,6 +201,7 @@ function Snapshot.world()
 	w.allyNodes = terrSnap.allyNodes
 	w.altars = Altars.snapshot()
 	w.fieldBattles = FieldBattles.snapshot()
+	w.gates = Gates.snapshot()
 	return w
 end
 

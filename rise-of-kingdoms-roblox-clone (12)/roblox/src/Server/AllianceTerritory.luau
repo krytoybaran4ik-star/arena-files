@@ -83,17 +83,26 @@ function AllianceTerritory._populateAllyNodes(map)
 		for _, rk in ipairs(RES) do
 			idx = idx + 1
 			local baseAngle = ((idx - 1) / (perType * #RES)) * math.pi * 2 + 0.25
-			local r = mr * (idx % 2 == 1 and 0.46 or 0.64)
+			local r
+			if map.profile == "tarveld30" and map.layout then
+				-- На Tarveld30 особые точки альянсов находятся в срединном поясе и в кратере (ценные спорные зоны)
+				local midR = (map.layout.R1 + map.layout.R2) * 0.5
+				r = (idx % 4 == 0) and (map.layout.R1 * 0.58) or (midR + ((idx % 2 == 0) and 28 or -28))
+			else
+				r = mr * (idx % 2 == 1 and 0.46 or 0.64)
+			end
 			local cx, cz = MapData.cellToWorld(map, map.center.i, map.center.j)
 			local tx, tz = cx + math.cos(baseAngle) * r, cz + math.sin(baseAngle) * r
 			local px, pz = nil, nil
-			-- пробуем сдвиг в радиусе 10 клеток, чтобы не попасть в воду/скалу/город/дорогу
+			-- пробуем сдвиг в радиусе 10 клеток, чтобы не попасть в воду/скалу/город/дорогу/ворота
 			local i0, j0 = MapData.worldToCell(map, tx, tz)
-			for rad = 0, 10 do
+			for rad = 0, 12 do
 				for dj = -rad, rad do
 					for di = -rad, rad do
 						local ii, jj = i0 + di, j0 + dj
-						if MapData.passable(map, ii, jj) and MapData.tileAt(map, ii, jj) ~= MapData.ROAD then
+						if MapData.passable(map, ii, jj, { ignoreGates = true })
+							and MapData.tileAt(map, ii, jj) ~= MapData.ROAD
+							and not (map.gateByCell and map.gateByCell[(jj - 1) * map.n + ii]) then
 							local wx, wz = MapData.cellToWorld(map, ii, jj)
 							local bad = false
 							for _, pl in ipairs(AllianceTerritory.plots) do

@@ -388,6 +388,7 @@ local function runBootScenario(opts)
 	-- Shared: реальные модули
 	loadRealModule(sharedFolder, "Config", "Shared/Config.luau")
 	loadRealModule(sharedFolder, "Util", "Shared/Util.luau")
+	loadRealModule(sharedFolder, "Tarveld30Layout", "Shared/Tarveld30Layout.luau")
 	loadRealModule(sharedFolder, "MapData", "Shared/MapData.luau")
 	loadRealModule(sharedFolder, "City", "Shared/City.luau")
 	loadRealModule(sharedFolder, "Battle", "Shared/Battle.luau")

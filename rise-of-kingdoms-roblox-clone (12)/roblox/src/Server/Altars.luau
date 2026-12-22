@@ -77,9 +77,20 @@ function Altars.init(map)
 	local cx, cz = MapData.cellToWorld(map, map.center.i, map.center.j)
 	local guardBase = math.floor(Config.AltarGuardTroops or 1400)
 	local guardLv = Config.AltarGuardLv or 6
-	for _, def in ipairs(Config.Altars or {}) do
-		local dx, dz = dirVec(def.dir)
-		local x, z = snapPassable(map, cx + dx * r, cz + dz * r)
+	for idx, def in ipairs(Config.Altars or {}) do
+		local tx, tz
+		if map.profile == "tarveld30" and map.provinces then
+			-- На карте Tarveld30 размещаем 4 алтаря в безопасных внутренних зонах срединных провинций (10..13)
+			local prov = map.provincesById and map.provincesById[9 + idx]
+			local ang = prov and math.rad(prov.angle) or (idx - 1) * math.pi * 0.5
+			local ar = (map.layout and map.layout.R1 and map.layout.R2)
+				and ((map.layout.R1 + map.layout.R2) * 0.52) or (half * 0.39)
+			tx, tz = cx + math.cos(ang) * ar, cz + math.sin(ang) * ar
+		else
+			local dx, dz = dirVec(def.dir)
+			tx, tz = cx + dx * r, cz + dz * r
+		end
+		local x, z = snapPassable(map, tx, tz)
 		local troops = makeGuardTroops(guardBase)
 		Altars.list[#Altars.list + 1] = {
 			id = def.id,

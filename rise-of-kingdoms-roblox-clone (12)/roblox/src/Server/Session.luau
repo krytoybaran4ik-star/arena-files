@@ -52,7 +52,17 @@ function Session.init(map, remotes)
 	Session.plots = {}
 	for i, c in ipairs(map.cities) do
 		local x, z = MapData.cellToWorld(map, c.i, c.j)
-		Session.plots[i] = { x = x, z = z, uid = nil, index = i }
+		Session.plots[i] = {
+			x = x,
+			z = z,
+			uid = nil,
+			index = i,
+			provinceId = c.provinceId,
+			provinceName = c.provinceName,
+			townName = c.townName,
+			slotKey = c.slotKey,
+			biome = c.biome,
+		}
 	end
 end
 
@@ -485,11 +495,21 @@ function Session.join(player)
 		return
 	end
 
+	-- Сохраняем привязку игрока к его городскому участку при повторном входе (homePlot)
+	local preferredPlot = (status == "ok" and type(data) == "table" and tonumber(data.homePlot)) or nil
 	local slot = nil
-	for i, pl in ipairs(Session.plots) do
-		if not pl.uid then
-			slot = i
-			break
+	if preferredPlot then
+		local pf = math.floor(preferredPlot)
+		if pf >= 1 and pf <= #Session.plots and not Session.plots[pf].uid then
+			slot = pf
+		end
+	end
+	if not slot then
+		for i, pl in ipairs(Session.plots) do
+			if not pl.uid then
+				slot = i
+				break
+			end
 		end
 	end
 	if not slot then
@@ -533,6 +553,7 @@ function Session.join(player)
 	end
 
 	Session.pendingLockRelease[uid] = nil
+	p.homePlot = slot
 	Session.profiles[uid] = p
 	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
 	Session.plots[slot].uid = uid

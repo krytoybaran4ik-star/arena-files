@@ -58,7 +58,7 @@ bootLog("[BOOT] Remotes created")
 local seed = (os.time() % 1000000) + math.random(1, 999999)
 local tMap = os.clock()
 local okMap, mapOrErr = xpcall(function()
-	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
+	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers, Config.MapProfile)
 end, debug.traceback)
 if not okMap or not mapOrErr then
 	bootError("MapData.generate", mapOrErr)

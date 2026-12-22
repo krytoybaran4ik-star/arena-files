@@ -1,16 +1,16 @@
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
 <Meta name="ExplicitAutoJoints">true</Meta>
-<Item class="Workspace" referent="RBX00000000000000000000000000000020">
+<Item class="Workspace" referent="RBX00000000000000000000000000000022">
   <Properties>
     <string name="Name">Workspace</string>
     <bool name="StreamingEnabled">false</bool>
   </Properties>
-  <Item class="Terrain" referent="RBX0000000000000000000000000000001F">
+  <Item class="Terrain" referent="RBX00000000000000000000000000000021">
     <Properties>
       <string name="Name">Terrain</string>
     </Properties>
   </Item>
-  <Item class="SpawnLocation" referent="RBX0000000000000000000000000000001E">
+  <Item class="SpawnLocation" referent="RBX00000000000000000000000000000020">
     <Properties>
       <string name="Name">Lobby</string>
       <bool name="Anchored">true</bool>
@@ -24,11 +24,11 @@
     </Properties>
   </Item>
 </Item>
-<Item class="ReplicatedStorage" referent="RBX00000000000000000000000000000022">
+<Item class="ReplicatedStorage" referent="RBX00000000000000000000000000000024">
   <Properties>
     <string name="Name">ReplicatedStorage</string>
   </Properties>
-  <Item class="Folder" referent="RBX00000000000000000000000000000021">
+  <Item class="Folder" referent="RBX00000000000000000000000000000023">
     <Properties>
       <string name="Name">Shared</string>
     </Properties>
@@ -657,15 +657,17 @@ Config.PostRespawn = 180
 Config.Music = { id = "rbxasset://sounds/unsheath.wav", vol = 0.12, name = "Фоновая музыка" }
 Config.BoardName = "Blockdoms_Score_v2"
 Config.MaxPlayers = 30
+Config.MapProfile = "tarveld30" -- "tarveld30" | "classic" (мгновенный откат на прежнюю карту)
 Config.MapSize = 192
 Config.Tile = 8
+Config.StreamingEnabled = false -- отключено сознательно: Visuals/World/picking работают по всей карте внутри PartBudget
 Config.TickStep = 0.25
 Config.MoveRate = 0.2
 Config.FxRate = 0.5
 Config.SaveEvery = 60
 Config.LockStale = 120
 Config.MarchSpeed = 8
-Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20, altar = 18 }
+Config.ArriveRange = { camp = 12, fort = 22, node = 6, city = 20, altar = 18, gate = 20 }
 Config.Remotes = { "Cmd", "Me", "World", "Moves", "Fx", "Notify", "Rank" }
 
 -- Бой
@@ -673,7 +675,7 @@ Config.BattleK = 0.06 -- общий множитель урона (подобр�
 Config.SiegeWall = 2.5 -- осадные орудия бьют по стенам сильнее
 Config.WallSplit = 0.5 -- доля урона обычных войск, уходящая в стену
 Config.WallDefMul = 1.15 -- бонус защиты, пока стена цела
-Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150, altar = 120 } -- секунды до отступления
+Config.Limit = { fort = 150, camp = 90, pvp = 90, raid = 120, city = 150, altar = 120, gate = 150 } -- секунды до отступления
 
 -- Войны между игроками
 Config.WarDur = 900 -- сек. игрового времени, сколько длится объявленная война
@@ -1154,6 +1156,15 @@ Config.FieldRetreatImmunity = 12 -- секунд иммунитета от ав�
 Config.FieldMaxDuration = 120 -- макс. длительность полевого боя, сек (исключает бесконечные ничьи)
 Config.FieldXpPerKill = 0.5
 
+-- 6.6.0: Tarveld30 — стратегические проходы и ресурсы
+Config.TarveldNodeCountPerType = 20 -- 80 обычных узлов (>= 72) на 16 провинций Tarveld30
+Config.GateGuardTroops = { [1] = 600, [2] = 1100, [3] = 1900 }
+Config.GateGuardLv = { [1] = 4, [2] = 6, [3] = 8 }
+Config.GateGuardMix = { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
+Config.GateReward = { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
+Config.GateOpenToAllies = true
+Config.GateThroatHalfCells = 1 -- узкий проём 3 клетки (~24 студа), герметично перекрываемый воротами
+
 return Config
 ]]></ProtectedString>
         </Properties>
@@ -1167,8 +1178,35 @@ return Config
 	От центра к каждому городу проложена дорога (дамба через воду, если нужно).
 ]]
 local MapData = {}
+local atan2 = math.atan2 or function(y, x)
+	return math.atan(y, x)
+end
 
 MapData.WATER, MapData.GRASS, MapData.FOREST, MapData.ROCK, MapData.SAND, MapData.ROAD = 1, 2, 3, 4, 5, 6
+
+local _TarveldLayout = nil
+local function getTarveldLayout()
+	if _TarveldLayout ~= nil then
+		return _TarveldLayout
+	end
+	local ok, mod = pcall(function()
+		if script and script.Parent and script.Parent.FindFirstChild then
+			local ch = script.Parent:FindFirstChild("Tarveld30Layout") or script.Parent:WaitForChild("Tarveld30Layout", 1)
+			if ch then
+				return require(ch)
+			end
+		end
+		return require(script.Parent:WaitForChild("Tarveld30Layout"))
+	end)
+	if ok and mod then
+		_TarveldLayout = mod
+	end
+	return _TarveldLayout
+end
+
+function MapData.setTarveldLayout(mod)
+	_TarveldLayout = mod
+end
 
 local function hash2(x, y, s)
 	local v = math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453
@@ -1256,9 +1294,40 @@ function MapData.tileAt(map, i, j)
 	return map.tiles[(j - 1) * map.n + i]
 end
 
-function MapData.passable(map, i, j)
+function MapData.gateIdAtCell(map, i, j)
+	if not map or not map.gateByCell then
+		return nil
+	end
+	if i < 1 or j < 1 or i > map.n or j > map.n then
+		return nil
+	end
+	return map.gateByCell[(j - 1) * map.n + i]
+end
+
+-- Проверка проходимости клетки с учётом стратегических проходов Tarveld30.
+-- ctx может быть:
+--   nil                          -> закрытые ворота (not open и ownerAlly == 0) НЕПРОХОДИМЫ
+--   { ignoreGates = true }       -> проверка связности без учёта состояния ворот
+--   { canPassGate = fn(gateId) } -> серверная проверка прав альянса/дипломатии для конкретного игрока
+function MapData.passable(map, i, j, ctx)
 	local t = MapData.tileAt(map, i, j)
-	return t ~= MapData.WATER and t ~= MapData.ROCK
+	if t == MapData.WATER or t == MapData.ROCK then
+		return false
+	end
+	if map.gateByCell and not (ctx and ctx.ignoreGates) then
+		local gid = map.gateByCell[(j - 1) * map.n + i]
+		if gid ~= nil then
+			if ctx and ctx.canPassGate then
+				return ctx.canPassGate(gid) == true
+			end
+			local g = map.gatesById and map.gatesById[gid]
+			if not g then
+				return false
+			end
+			return g.open == true
+		end
+	end
+	return true
 end
 
 -- Делает круг клеток указанного типа (ровный, высота 0)
@@ -1295,9 +1364,35 @@ local function carveLine(map, i0, j0, i1, j1)
 	end
 end
 
--- Определение биома региона по координатам (5 характерных природных зон)
+-- Определение биома региона по координатам.
+-- На карте Tarveld30 возвращает точный биом одной из 16 провинций;
+-- на классической карте — один из 5 процедурных биомов.
 local BIOMES = { "meadow", "forest", "highland", "steppe", "tundra" }
+function MapData.provinceIdAt(map, x, z)
+	if map and map.profile == "tarveld30" then
+		local layout = map.layout or getTarveldLayout()
+		if layout and layout.provinceAt then
+			return layout.provinceAt(x, z)
+		end
+	end
+	return nil
+end
+
+function MapData.provinceAt(map, x, z)
+	local pid = MapData.provinceIdAt(map, x, z)
+	if pid ~= nil and map.provincesById then
+		return map.provincesById[pid]
+	end
+	return nil
+end
+
 function MapData.biomeAt(map, x, z)
+	if map and map.profile == "tarveld30" then
+		local p = MapData.provinceAt(map, x, z)
+		if p and p.key then
+			return p.key
+		end
+	end
 	local i, j = MapData.worldToCell(map, x, z)
 	local seed = map.seed or 1
 	local m = fbm(i / 28 + 12, j / 28 + 19, seed + 101)
@@ -1314,18 +1409,363 @@ function MapData.biomeAt(map, x, z)
 	return "meadow"
 end
 
+-- Осторожная прокладка дороги внутри одной провинции (не пробивает горные хребты между провинциями!)
+local function carveRoadInProvince(map, x0, z0, x1, z1, allowPid)
+	local dx, dz = x1 - x0, z1 - z0
+	local len = math.sqrt(dx * dx + dz * dz)
+	local steps = math.max(1, math.floor(len / (map.tile * 0.45)))
+	for s = 0, steps do
+		local t = s / steps
+		local i, j = MapData.worldToCell(map, x0 + dx * t, z0 + dz * t)
+		for dj = -1, 1 do
+			for di = -1, 1 do
+				local ii, jj = i + di, j + dj
+				if ii >= 3 and jj >= 3 and ii <= map.n - 2 and jj <= map.n - 2 then
+					local k = (jj - 1) * map.n + ii
+					if not map.borderWall[k] and not map.gateByCell[k] then
+						if allowPid == nil or map.provCells[k] == allowPid then
+							if di == 0 and dj == 0 and map.tiles[k] == MapData.WATER and map.bridges then
+								map.bridges[#map.bridges + 1] = { i = ii, j = jj }
+							end
+							map.tiles[k] = MapData.ROAD
+							map.h[k] = 0
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Полноценная генерация карты Tarveld30 (16 провинций, 30 стартовых городов, 30 герметичных проходов)
+function MapData.generateTarveld30(seed, n, tile, cityCount)
+	local Layout = assert(getTarveldLayout(), "Tarveld30Layout module is required for profile 'tarveld30'")
+	n = n or Layout.Grid
+	tile = tile or Layout.Tile
+	local map = {
+		n = n,
+		tile = tile,
+		tiles = {},
+		h = {},
+		cities = {},
+		bridges = {},
+		biomes = {},
+		seed = seed or 1,
+		profile = "tarveld30",
+		layout = Layout,
+		provinces = {},
+		provincesById = {},
+		provCells = {},
+		borderWall = {},
+		gates = {},
+		gatesById = {},
+		gateByCell = {},
+		landmarks = {},
+	}
+
+	for _, p in ipairs(Layout.Provinces) do
+		local entry = { id = p.id, key = p.key, name = p.name, ring = p.ring, angle = p.angle }
+		map.provinces[#map.provinces + 1] = entry
+		map.provincesById[p.id] = entry
+	end
+
+	local halfWorld = n * tile / 2
+	local R1 = Layout.R1
+	local R2 = Layout.R2
+	local R_SEA = halfWorld - 24 -- аккуратный морской периметр вокруг острова Tarveld30
+	local wallHalf = 11.5 -- толщина горного хребта ~23 студа (≈3 клетки) — исключает диагональные лазейки
+
+	-- 1. Базовый рельеф и биомная принадлежность каждой клетки
+	for j = 1, n do
+		for i = 1, n do
+			local k = (j - 1) * n + i
+			local x, z = MapData.cellToWorld(map, i, j)
+			local r = math.sqrt(x * x + z * z)
+			local pid = Layout.provinceAt(x, z)
+			local prov = map.provincesById[pid]
+			map.provCells[k] = pid
+
+			local t, hh = MapData.GRASS, 0
+			if i <= 2 or j <= 2 or i >= n - 1 or j >= n - 1 or r > R_SEA then
+				t = MapData.WATER
+			elseif r > R_SEA - 18 then
+				t = MapData.SAND
+			else
+				local m = fbm(i / 14 + 7, j / 14 + 13, (seed or 1) + 41)
+				local bk = prov and prov.key or "meadow"
+				if bk == "desert" then
+					t = (m > 0.78) and MapData.GRASS or MapData.SAND
+				elseif bk == "tropic" then
+					t = (m > 0.56) and MapData.FOREST or ((r > R_SEA - 72) and MapData.SAND or MapData.GRASS)
+				elseif bk == "ash" or bk == "karst" then
+					t = (m > 0.62) and MapData.SAND or MapData.GRASS
+				elseif bk == "swamp" or bk == "lakes" then
+					t = (m > 0.55) and MapData.FOREST or MapData.GRASS
+				elseif bk == "autumn" or bk == "giants" or bk == "pines" or bk == "sakura" then
+					t = (m > 0.42) and MapData.FOREST or MapData.GRASS
+				elseif bk == "snow" then
+					t = (m > 0.52) and MapData.FOREST or MapData.GRASS
+				elseif bk == "crater" then
+					t = (r > R1 - 44 and r < R1 - 24) and MapData.SAND or MapData.GRASS
+				else
+					t = (m > 0.62) and MapData.FOREST or MapData.GRASS
+				end
+			end
+
+			-- Непроходимые горные хребты на границах всех 16 провинций
+			local isWall = false
+			if r <= R_SEA + 6 then
+				if math.abs(r - R1) <= wallHalf or math.abs(r - R2) <= wallHalf then
+					isWall = true
+					hh = (math.abs(r - R1) <= wallHalf) and (14 + math.floor(hash2(i, j, seed + 5) * 6))
+						or (10 + math.floor(hash2(i, j, seed + 6) * 6))
+				elseif r >= R2 - 4 then
+					local ang = (math.deg(atan2(z, x)) % 360)
+					local nearestSpoke = math.floor((ang + 18) / 36) * 36
+					local diff = math.abs(ang - nearestSpoke)
+					if diff > 180 then diff = 360 - diff end
+					local perp = r * math.sin(math.rad(diff))
+					if perp <= 10.5 then
+						isWall = true
+						hh = 9 + math.floor(hash2(i, j, seed + 8) * 6)
+					end
+				elseif r >= R1 - 4 and r <= R2 + 4 then
+					local ang = (math.deg(atan2(z, x)) % 360)
+					local nearestSpoke = 36 + math.floor(((ang - 36 + 36) % 360) / 72) * 72
+					local diff = math.abs(ang - nearestSpoke)
+					if diff > 180 then diff = 360 - diff end
+					local perp = r * math.sin(math.rad(diff))
+					if perp <= 10.5 then
+						isWall = true
+						hh = 11 + math.floor(hash2(i, j, seed + 9) * 6)
+					end
+				end
+			end
+			if isWall then
+				t = MapData.ROCK
+				map.borderWall[k] = true
+			end
+			map.tiles[k] = t
+			map.h[k] = hh
+		end
+	end
+
+	-- 2. Герметичная проверка стыков: любая клетка, граничащая с чужой провинцией (4 направления),
+	-- принудительно становится частью горной стены (непроходимость без ворот = 100%).
+	for j = 3, n - 2 do
+		for i = 3, n - 2 do
+			local k = (j - 1) * n + i
+			if map.tiles[k] ~= MapData.WATER then
+				local pid = map.provCells[k]
+				if map.provCells[k - 1] ~= pid or map.provCells[k + 1] ~= pid
+					or map.provCells[k - n] ~= pid or map.provCells[k + n] ~= pid then
+					map.tiles[k] = MapData.ROCK
+					if map.h[k] < 10 then map.h[k] = 11 end
+					map.borderWall[k] = true
+				end
+			end
+		end
+	end
+
+	-- 3. Центральная площадь Звёздного Кратера
+	local ci0 = math.floor((n + 1) / 2 + 0.5)
+	map.center = { i = ci0, j = ci0 }
+	disk(map, ci0, ci0, 7, MapData.GRASS)
+
+	-- 4. 30 стратегических проходов: узкий коридор через хребет + герметичный замок ворот
+	local gatePlan = Layout.buildGatePlan()
+	for _, g in ipairs(gatePlan) do
+		local aRad = math.rad(g.angle)
+		local nx, nz, tx, tz
+		if g.kind == "inner" or g.kind == "crater" then
+			-- переход через кольцо: нормаль вдоль радиуса
+			nx, nz = math.cos(aRad), math.sin(aRad)
+			tx, tz = -nz, nx
+		else
+			-- переход через спицу: нормаль по касательной
+			tx, tz = math.cos(aRad), math.sin(aRad)
+			nx, nz = -tz, tx
+		end
+
+		local gateCells = {}
+		local gi0, gj0 = MapData.worldToCell(map, g.x, g.z)
+		-- Сканируем локальное окно вокруг прохода: прорубаем коридор ±30×±11 студов
+		for dj = -5, 5 do
+			for di = -5, 5 do
+				local ii, jj = gi0 + di, gj0 + dj
+				if ii >= 3 and jj >= 3 and ii <= n - 2 and jj <= n - 2 then
+					local wx, wz = MapData.cellToWorld(map, ii, jj)
+					local dx, dz = wx - g.x, wz - g.z
+					local projN = dx * nx + dz * nz -- вдоль пути через ворота
+					local projT = dx * tx + dz * tz -- поперёк ворот
+					local k = (jj - 1) * n + ii
+					if math.abs(projN) <= 28 and math.abs(projT) <= 9.5 then
+						map.tiles[k] = MapData.ROAD
+						map.h[k] = 0
+						map.borderWall[k] = nil
+						-- Замок ворот покрывает ВСЮ ширину проёма + запас до скалы по бокам (герметично!)
+						if math.abs(projN) <= 10.5 then
+							map.gateByCell[k] = g.id
+							gateCells[#gateCells + 1] = { i = ii, j = jj }
+						end
+					elseif math.abs(projN) <= 10.5 and math.abs(projT) > 9.5 and math.abs(projT) <= 18 then
+						-- Усиливаем каменные опоры по бокам ворот, чтобы нельзя было обойти по диагонали
+						map.tiles[k] = MapData.ROCK
+						if map.h[k] < 12 then map.h[k] = 13 end
+						map.borderWall[k] = true
+						map.gateByCell[k] = nil
+					end
+				end
+			end
+		end
+
+		local rec = {
+			id = g.id,
+			kind = g.kind,
+			tier = g.tier,
+			a = g.a,
+			b = g.b,
+			x = g.x,
+			z = g.z,
+			nx = nx,
+			nz = nz,
+			angle = g.angle,
+			open = false,
+			ownerAlly = 0,
+			cells = gateCells,
+		}
+		map.gates[#map.gates + 1] = rec
+		map.gatesById[g.id] = rec
+	end
+
+	-- 5. 30 стартовых городов (ровно 3 в каждой из 10 внешних провинций)
+	local slots = Layout.buildPlayerSlots()
+	local maxSlots = cityCount and math.min(#slots, math.max(1, cityCount)) or #slots
+	for idx = 1, maxSlots do
+		local sl = slots[idx]
+		local ci, cj = MapData.worldToCell(map, sl.x, sl.z)
+		disk(map, ci, cj, 6, MapData.GRASS)
+		for dj = -6, 6 do
+			for di = -6, 6 do
+				local ii, jj = ci + di, cj + dj
+				if ii >= 3 and jj >= 3 and ii <= n - 2 and jj <= n - 2 and di * di + dj * dj <= 36 then
+					map.borderWall[(jj - 1) * n + ii] = nil
+				end
+			end
+		end
+		local wx, wz = MapData.cellToWorld(map, ci, cj)
+		local prov = map.provincesById[sl.provinceId]
+		map.cities[#map.cities + 1] = {
+			i = ci,
+			j = cj,
+			x = wx,
+			z = wz,
+			ring = 1,
+			provinceId = sl.provinceId,
+			provinceName = sl.provinceName,
+			biome = prov and prov.key or "meadow",
+			slotIndex = sl.slotIndex,
+			slotKey = sl.slotKey,
+			townName = sl.townName,
+		}
+	end
+
+	-- 6. Внутрипровинциальные природные озёра/оазисы (в стороне от городов, дорог и ворот!)
+	local function nearProtected(wx, wz)
+		for _, c in ipairs(map.cities) do
+			if (wx - c.x) ^ 2 + (wz - c.z) ^ 2 < 68 * 68 then return true end
+		end
+		for _, g in ipairs(map.gates) do
+			if (wx - g.x) ^ 2 + (wz - g.z) ^ 2 < 46 * 46 then return true end
+		end
+		return false
+	end
+	local waterSpecs = {
+		{ pid = 1, r = 560, dAng = 0, rad = 3 },    -- оазис в Янтарных Песках
+		{ pid = 2, r = 540, dAng = 8, rad = 4 },    -- лагуна на Коралловом Берегу
+		{ pid = 3, r = 550, dAng = -6, rad = 4 },   -- заводь в Сонных Топях
+		{ pid = 3, r = 610, dAng = 7, rad = 3 },    -- болотное озерцо
+		{ pid = 12, r = 285, dAng = 0, rad = 4 },   -- Озёрный Венец — центральное озеро
+		{ pid = 12, r = 325, dAng = 14, rad = 3 },  -- второе озеро
+		{ pid = 7, r = 555, dAng = 0, rad = 3 },    -- ледяное озеро в Белой Тиши
+	}
+	for _, ws in ipairs(waterSpecs) do
+		local prov = map.provincesById[ws.pid]
+		if prov then
+			local a = math.rad(prov.angle + ws.dAng)
+			local lx, lz = math.cos(a) * ws.r, math.sin(a) * ws.r
+			if not nearProtected(lx, lz) then
+				local li, lj = MapData.worldToCell(map, lx, lz)
+				for dj = -ws.rad, ws.rad do
+					for di = -ws.rad, ws.rad do
+						local ii, jj = li + di, lj + dj
+						if ii >= 4 and jj >= 4 and ii <= n - 3 and jj <= n - 3 and di * di + dj * dj <= ws.rad * ws.rad then
+							local k = (jj - 1) * n + ii
+							if not map.borderWall[k] and not map.gateByCell[k] and map.provCells[k] == ws.pid then
+								map.tiles[k] = MapData.WATER
+								map.h[k] = 0
+							end
+						end
+					end
+				end
+				map.landmarks[#map.landmarks + 1] = { kind = "water", pid = ws.pid, biome = prov.key, x = lx, z = lz, r = ws.rad * tile }
+			end
+		end
+	end
+
+	-- 7. Дороги внутри каждой провинции к её городам и проходам (не ломают горные стены!)
+	for p = 0, 9 do
+		local prov = map.provincesById[p]
+		local ha = math.rad(prov.angle)
+		local hx, hz = math.cos(ha) * 525, math.sin(ha) * 525
+		-- К трём городам провинции
+		for _, c in ipairs(map.cities) do
+			if c.provinceId == p then
+				carveRoadInProvince(map, hx, hz, c.x, c.z, p)
+			end
+		end
+		-- К двум боковым проходам и внутреннему проходу
+		for _, g in ipairs(map.gates) do
+			if g.a == p or g.b == p then
+				carveRoadInProvince(map, hx, hz, g.x, g.z, p)
+			end
+		end
+	end
+	for p = 10, 14 do
+		local prov = map.provincesById[p]
+		local ha = math.rad(prov.angle)
+		local hx, hz = math.cos(ha) * 290, math.sin(ha) * 290
+		for _, g in ipairs(map.gates) do
+			if g.a == p or g.b == p then
+				carveRoadInProvince(map, hx, hz, g.x, g.z, p)
+			end
+		end
+	end
+	for _, g in ipairs(map.gates) do
+		if g.kind == "crater" then
+			carveRoadInProvince(map, 0, 0, g.x, g.z, 15)
+		end
+	end
+
+	-- 8. Сводка биомов по городам
+	for _, p in ipairs(map.provinces) do
+		map.biomes[p.key] = 0
+	end
+	for _, c in ipairs(map.cities) do
+		map.biomes[c.biome] = (map.biomes[c.biome] or 0) + 1
+	end
+	return map
+end
+
 --[[
-	Создаёт карту. cityCount — сколько городов расставить.
-	При cityCount <= 12 используется одно кольцо (обратная совместимость).
-	При cityCount > 12 (например, 30 игроков) используется двухкольцевая секторная схема:
-	  • внутреннее кольцо (12 городов, r = 0.40 * half)
-	  • внешнее кольцо (остальные, r = 0.72 * half со сдвигом фазы для равномерности)
-	Дороги связывают Цитадель с городами и оба кольца между собой; переправы через воду
-	фиксируются в map.bridges.
-	Возвращает { n, tile, tiles, h, center = {i,j}, cities = { {i,j,ring}... }, bridges = {...}, biomes = {...}, seed }.
+	Создаёт карту. profile = "tarveld30" | "classic" (по умолчанию "classic" для обратной совместимости
+	прямых вызовов; сервер передаёт Config.MapProfile).
 ]]
-function MapData.generate(seed, n, tile, cityCount)
-	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, bridges = {}, biomes = {}, seed = seed }
+function MapData.generate(seed, n, tile, cityCount, profile)
+	if profile == "tarveld30" then
+		return MapData.generateTarveld30(seed, n, tile, cityCount)
+	end
+	local map = { n = n, tile = tile, tiles = {}, h = {}, cities = {}, bridges = {}, biomes = {}, seed = seed, profile = "classic" }
 	local c = (n + 1) / 2
 	local half = n / 2
 	local noiseScale = n >= 160 and 14 or 10
@@ -1458,14 +1898,14 @@ function MapData.randomSpot(map, rng, rmin, rmax, reject)
 	return nil
 end
 
-local function nearestPassable(map, i, j)
-	if MapData.passable(map, i, j) then
+local function nearestPassable(map, i, j, ctx)
+	if MapData.passable(map, i, j, ctx) then
 		return i, j
 	end
 	for r = 1, 4 do
 		for dj = -r, r do
 			for di = -r, r do
-				if MapData.passable(map, i + di, j + dj) then
+				if MapData.passable(map, i + di, j + dj, ctx) then
 					return i + di, j + dj
 				end
 			end
@@ -1474,14 +1914,14 @@ local function nearestPassable(map, i, j)
 	return nil, nil
 end
 
-local function lineClear(map, p, q)
+local function lineClear(map, p, q, ctx)
 	local dx, dz = q.x - p.x, q.z - p.z
 	local len = math.sqrt(dx * dx + dz * dz)
 	local steps = math.max(1, math.floor(len / (map.tile * 0.5)))
 	for s = 0, steps do
 		local t = s / steps
 		local i, j = MapData.worldToCell(map, p.x + dx * t, p.z + dz * t)
-		if not MapData.passable(map, i, j) then
+		if not MapData.passable(map, i, j, ctx) then
 			return false
 		end
 	end
@@ -1489,12 +1929,12 @@ local function lineClear(map, p, q)
 end
 
 -- Упрощает путь: соединяет точки прямой, если по ней можно пройти
-local function smooth(map, pts)
+local function smooth(map, pts, ctx)
 	local out = { pts[1] }
 	local a = 1
 	while a < #pts do
 		local b = math.min(#pts, a + 60)
-		while b > a + 1 and not lineClear(map, pts[a], pts[b]) do
+		while b > a + 1 and not lineClear(map, pts[a], pts[b], ctx) do
 			b = b - 1
 		end
 		out[#out + 1] = pts[b]
@@ -1505,13 +1945,14 @@ end
 
 --[[
 	Путь между двумя точками мира (поиск в ширину по клеткам, 8 направлений).
+	ctx — опциональный контекст проходимости ворот ({ canPassGate = fn(gid) } или { ignoreGates = true }).
 	Возвращает массив {x, z} или nil, если путь не найден.
 ]]
-function MapData.path(map, x1, z1, x2, z2)
+function MapData.path(map, x1, z1, x2, z2, ctx)
 	local si, sj = MapData.worldToCell(map, x1, z1)
 	local gi, gj = MapData.worldToCell(map, x2, z2)
-	si, sj = nearestPassable(map, si, sj)
-	gi, gj = nearestPassable(map, gi, gj)
+	si, sj = nearestPassable(map, si, sj, ctx)
+	gi, gj = nearestPassable(map, gi, gj, ctx)
 	if not si or not gi then
 		return nil
 	end
@@ -1528,8 +1969,8 @@ function MapData.path(map, x1, z1, x2, z2)
 			for di = -1, 1 do
 				if di ~= 0 or dj ~= 0 then
 					local ni, nj = ci + di, cj + dj
-					local diagOk = di == 0 or dj == 0 or (MapData.passable(map, ci + di, cj) and MapData.passable(map, ci, cj + dj))
-					if diagOk and MapData.passable(map, ni, nj) then
+					local diagOk = di == 0 or dj == 0 or (MapData.passable(map, ci + di, cj, ctx) and MapData.passable(map, ci, cj + dj, ctx))
+					if diagOk and MapData.passable(map, ni, nj, ctx) then
 						local nk = (nj - 1) * n + ni
 						if prev[nk] == nil then
 							prev[nk] = cur
@@ -1559,7 +2000,7 @@ function MapData.path(map, x1, z1, x2, z2)
 	end
 	pts[1] = { x = x1, z = z1 }
 	pts[#pts] = { x = x2, z = z2 }
-	return smooth(map, pts)
+	return smooth(map, pts, ctx)
 end
 
 -- Ближайшая к точке (x, z) проходимая клетка с запасом margin клеток вокруг (для размещения построек).
@@ -1881,6 +2322,184 @@ return PartBudget
       </Item>
       <Item class="ModuleScript" referent="RBX00000000000000000000000000000005">
         <Properties>
+          <string name="Name">Tarveld30Layout</string>
+          <ProtectedString name="Source"><![CDATA[--[[
+	Blockdoms — экспериментальный профиль стартовой карты Tarveld30.
+	Это порт планировки из архива detailed-cartoonish-roblox-map (2), а НЕ замена
+	текущему MapData.generate / World.setup. Модуль хранит геометрию провинций,
+	30 стартовых участков и топологию 30 проходов в координатах текущей карты Blockdoms.
+
+	Исходная карта: 1600 layout units × 2 studs = 3200 × 3200 studs.
+	Текущий Blockdoms: 192 × 8 = 1536 × 1536 studs.
+	Масштаб переноса: 1536 / 3200 = 0.48; итоговый коэффициент layout unit -> stud = 0.96.
+
+	Все координаты намеренно симметричные и не включают авторское шумовое искажение
+	границ из TypeScript-генератора. Это безопасная геометрическая основа для интеграции.
+	Перед активацией в World/Match необходима проверка проходимости и коллизий на Terrain.
+]]
+local Layout = {}
+
+Layout.Name = "Tarveld30"
+Layout.SourceSize = 1600
+Layout.SourceStud = 2
+Layout.SourceCenter = 800
+Layout.SourceWorldStuds = 3200
+Layout.WorldSize = 1536
+Layout.WorldHalf = 768
+Layout.Grid = 192
+Layout.Tile = 8
+Layout.Scale = 0.48
+Layout.UnitToStud = Layout.SourceStud * Layout.Scale -- 0.96
+Layout.R1 = 172 * Layout.UnitToStud
+Layout.R2 = 425 * Layout.UnitToStud
+Layout.R_EDGE = 792 * Layout.UnitToStud
+Layout.PlayerProvinceCount = 10
+Layout.MiddleProvinceCount = 5
+Layout.ProvinceCount = 16
+Layout.PlayerCount = 30
+Layout.SlotsPerProvince = 3
+Layout.GateCount = 30
+Layout.GateTierCounts = { [1] = 10, [2] = 15, [3] = 5 }
+
+-- id в исходном плане 0-based: 0..9 — стартовые земли, 10..14 — срединные, 15 — кратер.
+Layout.Provinces = {
+	{ id = 0, key = "ash", name = "Пепельный Рог", ring = 1, angle = 18 },
+	{ id = 1, key = "desert", name = "Янтарные Пески", ring = 1, angle = 54 },
+	{ id = 2, key = "tropic", name = "Коралловый Берег", ring = 1, angle = 90 },
+	{ id = 3, key = "swamp", name = "Сонные Топи", ring = 1, angle = 126 },
+	{ id = 4, key = "vine", name = "Оливковые Холмы", ring = 1, angle = 162 },
+	{ id = 5, key = "meadow", name = "Долина Мельниц", ring = 1, angle = 198 },
+	{ id = 6, key = "autumn", name = "Рыжий Лес", ring = 1, angle = 234 },
+	{ id = 7, key = "snow", name = "Белая Тишь", ring = 1, angle = 270 },
+	{ id = 8, key = "sakura", name = "Розовые Террасы", ring = 1, angle = 306 },
+	{ id = 9, key = "heath", name = "Вересковая Пустошь", ring = 1, angle = 342 },
+	{ id = 10, key = "karst", name = "Каменный Лес", ring = 2, angle = 0 },
+	{ id = 11, key = "steppe", name = "Степь Менгиров", ring = 2, angle = 72 },
+	{ id = 12, key = "lakes", name = "Озёрный Венец", ring = 2, angle = 144 },
+	{ id = 13, key = "giants", name = "Лес Исполинов", ring = 2, angle = 216 },
+	{ id = 14, key = "pines", name = "Сосновый Кряж", ring = 2, angle = 288 },
+	{ id = 15, key = "crater", name = "Звёздный Кратер", ring = 3, angle = 0 },
+}
+
+Layout.TownNames = {
+	{ "Тёплый Пепел", "Медный Горн", "Искра" },
+	{ "Золотой Бархан", "Ключ Оазиса", "Караванный Двор" },
+	{ "Попутный Ветер", "Ракушечник", "Кокосовый Мыс" },
+	{ "Сухая Кочка", "Лягушачий Брод", "Светляки" },
+	{ "Белая Терраса", "Старая Лоза", "Оливковый Двор" },
+	{ "Ясный Жёрнов", "Спелый Колос", "Речной Луг" },
+	{ "Кленовый Двор", "Рыжая Поляна", "Медовый Склон" },
+	{ "Снежный Покой", "Вьюжный Дом", "Инеевый Очаг" },
+	{ "Вишнёвый Порог", "Сад Тишины", "Лепестковый Двор" },
+	{ "Вересковый Холм", "Серый Камень", "Туманный Гребень" },
+}
+
+Layout.Slots = {
+	{ key = "coast", label = "приморский", radius = 676, angleOffset = 0 },
+	{ key = "left", label = "левый фланг", radius = 618.6, angleOffset = -11.56 },
+	{ key = "right", label = "правый фланг", radius = 618.6, angleOffset = 11.56 },
+}
+
+local function rad(deg)
+	return deg * math.pi / 180
+end
+
+local atan2 = math.atan2 or function(y, x)
+	return math.atan(y, x)
+end
+
+function Layout.polarPoint(radiusInSourceUnits, angleDeg)
+	local r = radiusInSourceUnits * Layout.UnitToStud
+	local a = rad(angleDeg)
+	return math.cos(a) * r, math.sin(a) * r
+end
+
+function Layout.sourceToWorld(x, z)
+	return (x - Layout.SourceCenter) * Layout.UnitToStud,
+		(z - Layout.SourceCenter) * Layout.UnitToStud
+end
+
+function Layout.outerProvinceAt(angleDeg)
+	local a = angleDeg % 360
+	return math.floor(a / 36) % 10
+end
+
+function Layout.middleProvinceAt(angleDeg)
+	local a = angleDeg % 360
+	return 10 + math.floor(((a + 36) % 360) / 72)
+end
+
+function Layout.provinceAt(x, z)
+	local r = math.sqrt(x * x + z * z)
+	local a = math.deg(atan2(z, x)) % 360
+	if r < Layout.R1 then
+		return 15
+	elseif r < Layout.R2 then
+		return Layout.middleProvinceAt(a)
+	end
+	return Layout.outerProvinceAt(a)
+end
+
+-- Возвращает стабильный массив из 30 участков в масштабе текущего мира Blockdoms.
+function Layout.buildPlayerSlots()
+	local out = {}
+	for provinceId = 0, Layout.PlayerProvinceCount - 1 do
+		local centerAngle = 18 + provinceId * 36
+		for slotIndex = 1, Layout.SlotsPerProvince do
+			local slot = Layout.Slots[slotIndex]
+			local angle = centerAngle + slot.angleOffset
+			local x, z = Layout.polarPoint(slot.radius, angle)
+			out[#out + 1] = {
+				id = provinceId * Layout.SlotsPerProvince + slotIndex,
+				provinceId = provinceId,
+				provinceName = Layout.Provinces[provinceId + 1].name,
+				slotIndex = slotIndex,
+				slotKey = slot.key,
+				townName = Layout.TownNames[provinceId + 1][slotIndex],
+				x = x,
+				z = z,
+				radius = slot.radius * Layout.UnitToStud,
+				angle = angle,
+			}
+		end
+	end
+	return out
+end
+
+-- Структура проходов из исходного плана. Координаты приблизительные до применения
+-- noise-warp и геометрической подгонки проходов по реальному Terrain.
+function Layout.buildGatePlan()
+	local out = {}
+	for i = 0, 9 do
+		out[#out + 1] = { id = i, kind = "side", tier = 1, a = (i + 9) % 10, b = i, radius = 520, angle = i * 36 }
+	end
+	for i = 0, 9 do
+		out[#out + 1] = { id = 10 + i, kind = "inner", tier = 2, a = Layout.middleProvinceAt(18 + i * 36), b = i, radius = 425, angle = 18 + i * 36 }
+	end
+	for i = 0, 4 do
+		out[#out + 1] = { id = 20 + i, kind = "middle", tier = 2, a = 10 + i, b = 10 + ((i + 1) % 5), radius = 300, angle = 36 + i * 72 }
+	end
+	for i = 0, 4 do
+		out[#out + 1] = { id = 25 + i, kind = "crater", tier = 3, a = 15, b = 10 + i, radius = 172, angle = i * 72 }
+	end
+	for _, gate in ipairs(out) do
+		gate.x, gate.z = Layout.polarPoint(gate.radius, gate.angle)
+	end
+	return out
+end
+
+function Layout.worldToCell(x, z)
+	local i = math.floor((x + Layout.WorldHalf) / Layout.Tile) + 1
+	local j = math.floor((z + Layout.WorldHalf) / Layout.Tile) + 1
+	return i, j
+end
+
+return Layout
+]]></ProtectedString>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000006">
+        <Properties>
           <string name="Name">Util</string>
           <ProtectedString name="Source"><![CDATA[-- Blockdoms — вспомогательные функции (чистые, без сервисов Roblox).
 local Util = {}
@@ -1956,15 +2575,15 @@ return Util
       </Item>
   </Item>
 </Item>
-<Item class="ServerScriptService" referent="RBX00000000000000000000000000000024">
+<Item class="ServerScriptService" referent="RBX00000000000000000000000000000026">
   <Properties>
     <string name="Name">ServerScriptService</string>
   </Properties>
-  <Item class="Folder" referent="RBX00000000000000000000000000000023">
+  <Item class="Folder" referent="RBX00000000000000000000000000000025">
     <Properties>
       <string name="Name">Server</string>
     </Properties>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000006">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000007">
         <Properties>
           <string name="Name">AllianceTerritory</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -2052,17 +2671,26 @@ function AllianceTerritory._populateAllyNodes(map)
 		for _, rk in ipairs(RES) do
 			idx = idx + 1
 			local baseAngle = ((idx - 1) / (perType * #RES)) * math.pi * 2 + 0.25
-			local r = mr * (idx % 2 == 1 and 0.46 or 0.64)
+			local r
+			if map.profile == "tarveld30" and map.layout then
+				-- На Tarveld30 особые точки альянсов находятся в срединном поясе и в кратере (ценные спорные зоны)
+				local midR = (map.layout.R1 + map.layout.R2) * 0.5
+				r = (idx % 4 == 0) and (map.layout.R1 * 0.58) or (midR + ((idx % 2 == 0) and 28 or -28))
+			else
+				r = mr * (idx % 2 == 1 and 0.46 or 0.64)
+			end
 			local cx, cz = MapData.cellToWorld(map, map.center.i, map.center.j)
 			local tx, tz = cx + math.cos(baseAngle) * r, cz + math.sin(baseAngle) * r
 			local px, pz = nil, nil
-			-- пробуем сдвиг в радиусе 10 клеток, чтобы не попасть в воду/скалу/город/дорогу
+			-- пробуем сдвиг в радиусе 10 клеток, чтобы не попасть в воду/скалу/город/дорогу/ворота
 			local i0, j0 = MapData.worldToCell(map, tx, tz)
-			for rad = 0, 10 do
+			for rad = 0, 12 do
 				for dj = -rad, rad do
 					for di = -rad, rad do
 						local ii, jj = i0 + di, j0 + dj
-						if MapData.passable(map, ii, jj) and MapData.tileAt(map, ii, jj) ~= MapData.ROAD then
+						if MapData.passable(map, ii, jj, { ignoreGates = true })
+							and MapData.tileAt(map, ii, jj) ~= MapData.ROAD
+							and not (map.gateByCell and map.gateByCell[(jj - 1) * map.n + ii]) then
 							local wx, wz = MapData.cellToWorld(map, ii, jj)
 							local bad = false
 							for _, pl in ipairs(AllianceTerritory.plots) do
@@ -2587,7 +3215,7 @@ return AllianceTerritory
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000007">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000008">
         <Properties>
           <string name="Name">Altars</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -2669,9 +3297,20 @@ function Altars.init(map)
 	local cx, cz = MapData.cellToWorld(map, map.center.i, map.center.j)
 	local guardBase = math.floor(Config.AltarGuardTroops or 1400)
 	local guardLv = Config.AltarGuardLv or 6
-	for _, def in ipairs(Config.Altars or {}) do
-		local dx, dz = dirVec(def.dir)
-		local x, z = snapPassable(map, cx + dx * r, cz + dz * r)
+	for idx, def in ipairs(Config.Altars or {}) do
+		local tx, tz
+		if map.profile == "tarveld30" and map.provinces then
+			-- На карте Tarveld30 размещаем 4 алтаря в безопасных внутренних зонах срединных провинций (10..13)
+			local prov = map.provincesById and map.provincesById[9 + idx]
+			local ang = prov and math.rad(prov.angle) or (idx - 1) * math.pi * 0.5
+			local ar = (map.layout and map.layout.R1 and map.layout.R2)
+				and ((map.layout.R1 + map.layout.R2) * 0.52) or (half * 0.39)
+			tx, tz = cx + math.cos(ang) * ar, cz + math.sin(ang) * ar
+		else
+			local dx, dz = dirVec(def.dir)
+			tx, tz = cx + dx * r, cz + dz * r
+		end
+		local x, z = snapPassable(map, tx, tz)
 		local troops = makeGuardTroops(guardBase)
 		Altars.list[#Altars.list + 1] = {
 			id = def.id,
@@ -2893,7 +3532,7 @@ return Altars
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000008">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000009">
         <Properties>
           <string name="Name">Commands</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -3472,7 +4111,7 @@ return Commands
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000009">
+      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000A">
         <Properties>
           <string name="Name">FieldBattles</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -4002,7 +4641,209 @@ return FieldBattles
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="Script" referent="RBX0000000000000000000000000000000A">
+      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000B">
+        <Properties>
+          <string name="Name">Gates</string>
+          <ProtectedString name="Source"><![CDATA[--[[
+	Blockdoms 6.6.0 — стратегические проходы Tarveld30 (ServerScriptService/Server/Gates).
+	• 30 проходов (10 уровня 1, 15 уровня 2, 5 уровня 3), соединяющих 16 провинций.
+	• Каждый проход имеет реальную нейтральную охрану (Battle.step), блокирует проход
+	  через горный хребет (MapData.passable / MapData.path), захватывается альянсом и
+	  открывается только для альянса-владельца и его дипломатических союзников.
+	• Серверная проверка маршрутов, захвата, прав доступа и наград (через Social.payMembers).
+]]
+local RS = game:GetService("ReplicatedStorage")
+local Shared = RS:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Battle = require(Shared:WaitForChild("Battle"))
+
+local Gates = {
+	list = {},
+	byId = {},
+	rewarded = {}, -- "gate:<id>:<aid>" = true (страховка от дубля)
+	map = nil,
+}
+
+local function makeGuardTroops(total)
+	local mix = Config.GateGuardMix or { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
+	local t = {
+		inf = math.floor(total * (mix.inf or 0.45)),
+		arc = math.floor(total * (mix.arc or 0.25)),
+		cav = math.floor(total * (mix.cav or 0.20)),
+		siege = math.floor(total * (mix.siege or 0.10)),
+	}
+	local sum = t.inf + t.arc + t.cav + t.siege
+	if sum < total then
+		t.inf = t.inf + (total - sum)
+	end
+	return t
+end
+
+function Gates.init(map)
+	Gates.list = {}
+	Gates.byId = {}
+	Gates.rewarded = {}
+	Gates.map = map
+	if not map or not map.gates then
+		return
+	end
+	local troopsByTier = Config.GateGuardTroops or { [1] = 600, [2] = 1100, [3] = 1900 }
+	local lvByTier = Config.GateGuardLv or { [1] = 4, [2] = 6, [3] = 8 }
+	for _, gm in ipairs(map.gates) do
+		local tier = gm.tier or 1
+		local guardMax = math.floor(troopsByTier[tier] or 600)
+		local lv = lvByTier[tier] or 4
+		local g = {
+			id = gm.id,
+			kind = gm.kind,
+			tier = tier,
+			a = gm.a,
+			b = gm.b,
+			x = gm.x,
+			z = gm.z,
+			nx = gm.nx or 1,
+			nz = gm.nz or 0,
+			angle = gm.angle or 0,
+			ownerAlly = 0,
+			state = "guard", -- guard | owned
+			guard = guardMax,
+			guardMax = guardMax,
+			troops = makeGuardTroops(guardMax),
+			wall = 0,
+			tower = 0,
+			lv = lv,
+			mulAtk = 1 + 0.03 * lv,
+			cells = gm.cells or {},
+		}
+		gm.open = false
+		gm.ownerAlly = 0
+		Gates.list[#Gates.list + 1] = g
+		Gates.byId[g.id] = g
+	end
+end
+
+function Gates.find(id)
+	return Gates.byId[id]
+end
+
+function Gates.syncGuard(g)
+	if not g then return 0 end
+	if g.troops then
+		local n = Battle.count(g.troops)
+		g.guard = n <= 0.5 and 0 or math.floor(n + 0.5)
+	end
+	return g.guard
+end
+
+-- Серверная проверка, может ли армия альянса allyId пройти через проход gateId.
+-- Закрытый или вражеский проход всегда возвращает false.
+function Gates.canPass(gateId, allyId, isAllied)
+	local g = Gates.byId[gateId]
+	if not g then
+		return false
+	end
+	if g.ownerAlly == 0 then
+		return false
+	end
+	if not allyId or allyId == 0 then
+		return false
+	end
+	if allyId == g.ownerAlly then
+		return true
+	end
+	if Config.GateOpenToAllies ~= false and isAllied and isAllied(allyId, g.ownerAlly) then
+		return true
+	end
+	return false
+end
+
+-- Контекст проходимости для MapData.path(map, x1, z1, x2, z2, ctx).
+-- При необходимости разрешает подойти к целевому проходу (targetGateId), чтобы атаковать его охрану.
+function Gates.pathCtx(allyId, isAllied, targetGateId)
+	return {
+		canPassGate = function(gid)
+			if targetGateId ~= nil and gid == targetGateId then
+				return true
+			end
+			return Gates.canPass(gid, allyId, isAllied)
+		end,
+	}
+end
+
+function Gates.syncMap(map)
+	map = map or Gates.map
+	if not map or not map.gatesById then return end
+	for _, g in ipairs(Gates.list) do
+		local gm = map.gatesById[g.id]
+		if gm then
+			gm.ownerAlly = g.ownerAlly
+			gm.open = (g.ownerAlly ~= 0)
+		end
+	end
+end
+
+-- Захват прохода альянсом после уничтожения нейтральной охраны.
+function Gates.capture(gateId, allyId, socialRef)
+	local g = Gates.byId[gateId]
+	if not g then
+		return false, "Проход не найден"
+	end
+	if not allyId or allyId == 0 then
+		return false, "Для захвата прохода нужен альянс"
+	end
+	Gates.syncGuard(g)
+	if g.guard > 0 then
+		return false, "Сначала разбейте охрану прохода"
+	end
+	g.ownerAlly = allyId
+	g.state = "owned"
+	Gates.syncMap()
+
+	local rwKey = "gate:" .. tostring(g.id) .. ":" .. tostring(allyId)
+	if not Gates.rewarded[rwKey] and socialRef and socialRef.payMembers then
+		local base = Config.GateReward or { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
+		local mul = g.tier == 3 and 1.8 or (g.tier == 2 and 1.3 or 1.0)
+		local rw = {
+			score = math.floor((base.score or 450) * mul),
+			gold = math.floor((base.gold or 500) * mul),
+			food = math.floor((base.food or 800) * mul),
+			wood = math.floor((base.wood or 800) * mul),
+			stone = math.floor((base.stone or 600) * mul),
+		}
+		local okPay = socialRef.payMembers(allyId, rw, rwKey)
+		if okPay then
+			Gates.rewarded[rwKey] = true
+		end
+	end
+	return true, g
+end
+
+function Gates.snapshot()
+	local out = {}
+	for _, g in ipairs(Gates.list) do
+		out[#out + 1] = {
+			id = g.id,
+			kind = g.kind,
+			tier = g.tier,
+			a = g.a,
+			b = g.b,
+			x = math.floor(g.x + 0.5),
+			z = math.floor(g.z + 0.5),
+			angle = g.angle,
+			ownerAlly = g.ownerAlly,
+			guard = g.guard,
+			guardMax = g.guardMax,
+			state = g.state,
+		}
+	end
+	return out
+end
+
+return Gates
+]]></ProtectedString>
+        </Properties>
+      </Item>
+      <Item class="Script" referent="RBX0000000000000000000000000000000C">
         <Properties>
           <string name="Name">Main</string>
           <bool name="Disabled">false</bool>
@@ -4066,7 +4907,7 @@ bootLog("[BOOT] Remotes created")
 local seed = (os.time() % 1000000) + math.random(1, 999999)
 local tMap = os.clock()
 local okMap, mapOrErr = xpcall(function()
-	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
+	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers, Config.MapProfile)
 end, debug.traceback)
 if not okMap or not mapOrErr then
 	bootError("MapData.generate", mapOrErr)
@@ -4286,7 +5127,7 @@ print("[Blockdoms] Сервер запущен. Карта " .. Config.MapSize .
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000B">
+      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000D">
         <Properties>
           <string name="Name">Match</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -4314,11 +5155,13 @@ local Territory = require(script.Parent:WaitForChild("Territory"))
 local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
 local Altars = require(script.Parent:WaitForChild("Altars"))
 local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 
 local Match = {}
 Match.AllianceTerritory = AllianceTerritory
 Match.Altars = Altars
 Match.FieldBattles = FieldBattles
+Match.Gates = Gates
 local TYPES = Config.TroopOrder
 local RES = Config.Res
 local NODE_KINDS = { "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood" }
@@ -4922,20 +5765,100 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	-- Масштабируем число лагерей, жил и крепостей под размер карты (для 30 игроков: 18 лагерей / 72 жилы / 8 крепостей)
+	-- Масштабируем число лагерей, жил и крепостей под размер карты
+	-- На Tarveld30: 18 лагерей / 80 жил (40 равных стартовых + 30 богатых срединных + 10 редких в кратере) / 8 крепостей / 30 проходов
 	local isLarge = #map.cities >= 20
+	local isTarveld = (map.profile == "tarveld30")
 	local campCount = isLarge and 18 or 6
 	local postCount = isLarge and 8 or 4
+	if isTarveld then
+		Gates.init(map)
+	else
+		Gates.list = {}
+		Gates.byId = {}
+	end
 	for _ = 1, campCount do
 		spawnCamp()
 	end
-	if isLarge then
+	if isTarveld then
+		-- Вспомогательный спавнер узла внутри конкретной провинции Tarveld30
+		local function spawnNodeInProvince(kind, pid, forcedTier)
+			local tiers = Config.NodeTiers or {}
+			local tierKey = forcedTier or "common"
+			local d = tiers[tierKey] or { mul = 1.0, rateMul = 1.0, respawn = 150 }
+			local prov = map.provincesById and map.provincesById[pid]
+			if not prov then return end
+			local cityClear = Config.NodeCityClear or 48
+			local minSpace = Config.NodeMinSpacing or 44
+			local rmin, rmax, a0, aSpan
+			if prov.ring == 1 then
+				rmin, rmax = map.layout.R2 + 28, map.layout.R_EDGE - 60
+				a0, aSpan = math.rad(prov.angle - 14), math.rad(28)
+			elseif prov.ring == 2 then
+				rmin, rmax = map.layout.R1 + 28, map.layout.R2 - 28
+				a0, aSpan = math.rad(prov.angle - 28), math.rad(56)
+			else
+				rmin, rmax = 42, map.layout.R1 - 28
+				a0, aSpan = 0, math.pi * 2
+			end
+			local x, z = nil, nil
+			for attempt = 1, 140 do
+				local a = a0 + rng:NextNumber() * aSpan
+				local r = rmin + rng:NextNumber() * (rmax - rmin)
+				local tx, tz = math.cos(a) * r, math.sin(a) * r
+				local i, j = MapData.worldToCell(map, tx, tz)
+				local k = (j - 1) * map.n + i
+				local spacing = (attempt > 90) and (minSpace * 0.65) or minSpace
+				if MapData.passable(map, i, j, { ignoreGates = true })
+					and MapData.tileAt(map, i, j) ~= MapData.ROAD
+					and not (map.gateByCell and map.gateByCell[k])
+					and (not map.provCells or map.provCells[k] == pid) then
+					local wx, wz = MapData.cellToWorld(map, i, j)
+					if not nearCity(wx, wz, cityClear) and not nodeTooClose(wx, wz, spacing) then
+						x, z = wx, wz
+						break
+					end
+				end
+			end
+			if not x then return end
+			local amount = math.floor(Config.nodeAmount(kind, S.wl) * (d.mul or 1.0))
+			S.nodes[#S.nodes + 1] = {
+				id = newId(),
+				t = kind,
+				tier = tierKey,
+				rateMul = d.rateMul or 1.0,
+				respawn = d.respawn or 150,
+				provinceId = pid,
+				x = x,
+				z = z,
+				a = amount,
+				m = amount,
+				cool = 0,
+			}
+		end
+		-- 10 стартовых провинций: ровно по 1 еде, 1 дереву, 1 камню, 1 золоту (40 честных узлов!)
+		for pid = 0, 9 do
+			for _, kind in ipairs(RES) do
+				spawnNodeInProvince(kind, pid, "common")
+			end
+		end
+		-- 5 срединных провинций: по 6 более ценных узлов с биомным уклоном (30 узлов rich/rare!)
+		local midBonus = { [10] = "stone", [11] = "gold", [12] = "food", [13] = "wood", [14] = "wood" }
+		for pid = 10, 14 do
+			local seq = { "food", "wood", "stone", "gold", midBonus[pid] or "gold", "gold" }
+			for idx, kind in ipairs(seq) do
+				spawnNodeInProvince(kind, pid, idx >= 5 and "rare" or "rich")
+			end
+		end
+		-- Центральный кратер: 10 редких/богатых призовых узлов!
+		for idx = 1, 10 do
+			local kind = RES[((idx - 1) % #RES) + 1]
+			spawnNodeInProvince(kind, 15, idx <= 6 and "rare" or "rich")
+		end
+	elseif isLarge then
 		local perType = Config.NodeCountPerTypeLarge or 18
-		local total = perType * #RES
-		local seq = 0
 		for round = 1, perType do
 			for _, kind in ipairs(RES) do
-				seq = seq + 1
 				local sector = ((round - 1) % 16) + 1
 				spawnNode(kind, sector, 16)
 			end
@@ -5140,7 +6063,12 @@ retreat = function(m)
 	m.siegeHqId = nil
 	m.altarId = nil
 	local pl = homeOf(m.uid)
-	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(m.uid), alliesByAid) or nil
+	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z, gateCtx)
+	if not path and pl and S.map and S.map.profile == "tarveld30" then
+		-- Аварийный возврат домой, если ворота закрылись за спиной отступающего отряда
+		path = MapData.path(S.map, m.x, m.z, pl.x, pl.z, { ignoreGates = true })
+	end
 	if not path then
 		homeMarch(m)
 		return
@@ -5158,23 +6086,23 @@ end
 
 ---------------------------------------------------------------- бои: общие правила
 
--- Цель боя: лагерь/цитадель — сама сущность; город/налёт — профиль защитника
+-- Цель боя: лагерь/цитадель/алтарь/проход — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -5182,7 +6110,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -5232,13 +6160,13 @@ local function evaluate(b, def)
 	local defN = count(defTroops(def))
 	local wall = wallOf(b, def)
 	if defN <= 0.5 and wall <= 0.5 then
-		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "destroyed"
 		end
 		return "breached"
 	end
 	if #b.A == 0 then
-		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "failed"
 		end
 		return "repelled"
@@ -5375,6 +6303,8 @@ local function stepSiege(b, dt)
 		local r = Battle.step(A, B, dt, { wall = wall0, tower = tower })
 		if b.kind == "altar" then
 			Altars.syncGuard(def)
+		elseif b.kind == "gate" then
+			Gates.syncGuard(def)
 		end
 		setWall(b, def, r.wall)
 		if wall0 > 0.5 and r.wall <= 0.5 then
@@ -5741,6 +6671,28 @@ endBattle = function(b, reason)
 				return
 			end
 		end
+	elseif b.kind == "gate" then
+		if def then
+			Gates.syncGuard(def)
+			if reason == "destroyed" then
+				def.guard = 0
+				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
+				local leadAid = 0
+				for _, m in ipairs(b.A) do
+					local aid = Social.allyOf(m.uid)
+					if aid ~= 0 then leadAid = aid; break end
+				end
+				if leadAid ~= 0 then
+					Gates.capture(def.id, leadAid, Social)
+					Session.announce(string.format("Проход #%d (ур. %d) захвачен альянсом!", def.id, def.tier or 1), "good")
+				end
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					retreat(m)
+				end
+				return
+			end
+		end
 	elseif b.kind == "city" then
 		if def then
 			flushPending(def)
@@ -5905,6 +6857,29 @@ arrive = function(m)
 		else
 			m.st = "wait"
 			m.altarId = al.id
+		end
+	elseif m.kind == "gate" then
+		local g = Gates.find(m.tid)
+		if not g then
+			retreat(m)
+			return
+		end
+		local aid = Social.allyOf(m.uid)
+		if aid == 0 then
+			Session.notify(m.uid, "Захват прохода доступен только альянсам", "warn")
+			retreat(m)
+			return
+		end
+		Gates.syncGuard(g)
+		if g.guard > 0 then
+			joinOrStart("gate", g.id, g, m, g)
+		elseif g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
+			Session.notify(m.uid, "Проход уже открыт для вашего альянса", "info")
+			retreat(m)
+		else
+			Gates.capture(g.id, aid, Social)
+			Session.notify(m.uid, "Проход захвачен и открыт для альянса!", "good")
+			retreat(m)
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -6387,6 +7362,8 @@ local function targetFor(p, kind, tid)
 		return findById(S.nodes, tid), Config.ArriveRange.node
 	elseif kind == "altar" then
 		return Altars.find(tid), Config.ArriveRange.altar or 18
+	elseif kind == "gate" then
+		return Gates.find(tid), Config.ArriveRange.gate or 20
 	elseif kind == "city" then
 		local pl = homeOf(tid)
 		if pl and Session.get(tid) and tid ~= p.uid then
@@ -6460,6 +7437,14 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		if not al then
 			return "Алтарь не найден"
 		end
+	elseif kind == "gate" then
+		if Social.allyOf(p.uid) == 0 then
+			return "Захват прохода доступен только альянсам"
+		end
+		local g = Gates.find(tid)
+		if not g then
+			return "Проход не найден"
+		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
 	end
@@ -6483,8 +7468,12 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local dx, dz = pl.x - target.x, pl.z - target.z
 	local d = math.max(1, math.sqrt(dx * dx + dz * dz))
 	local sx, sz = target.x + dx / d * range, target.z + dz / d * range
-	local path = MapData.path(S.map, pl.x, pl.z, sx, sz)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid, kind == "gate" and tid or nil) or nil
+	local path = MapData.path(S.map, pl.x, pl.z, sx, sz, gateCtx)
 	if not path then
+		if S.map and S.map.profile == "tarveld30" then
+			return "Нет пути к цели: проход закрыт или принадлежит другому альянсу"
+		end
 		return "Нет пути к цели"
 	end
 
@@ -6661,7 +7650,8 @@ function Match.interceptMarch(p, myMarchId, targetMarchId, redirect)
 		if not fb then return err end
 		return nil, "Полевой бой начат!"
 	end
-	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражеской армии"
 	end
@@ -6698,7 +7688,8 @@ function Match.reinforceFieldBattle(p, battleId, marchId, redirect)
 		return nil, "Подкрепление вступило в бой"
 	end
 	if res == "too_far" then
-		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z)
+		local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z, gateCtx)
 		if not path then
 			return "Нет маршрута к месту боя"
 		end
@@ -6769,7 +7760,8 @@ function Match.siegeFlag(p, marchId, flagId, redirect)
 		end
 		return nil, status == "burning" and "Вражеский флаг горит! Осада продолжается" or "Осада флага начата!"
 	end
-	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражескому флагу"
 	end
@@ -6882,7 +7874,8 @@ function Match.siegeHq(p, marchId, targetAllyId, redirect)
 		end
 		return nil, status == "burning" and "Вражеский штаб горит! Осада продолжается" or "Осада вражеского штаба начата!"
 	end
-	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z, gateCtx)
 	if not path then
 		return "Нет маршрута к вражескому штабу"
 	end
@@ -6904,7 +7897,7 @@ return Match
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000C">
+      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000E">
         <Properties>
           <string name="Name">Monetization</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -7090,7 +8083,7 @@ return Monetization
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000D">
+      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000F">
         <Properties>
           <string name="Name">Progress</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -7293,7 +8286,7 @@ return Progress
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000E">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000010">
         <Properties>
           <string name="Name">Session</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -7350,7 +8343,17 @@ function Session.init(map, remotes)
 	Session.plots = {}
 	for i, c in ipairs(map.cities) do
 		local x, z = MapData.cellToWorld(map, c.i, c.j)
-		Session.plots[i] = { x = x, z = z, uid = nil, index = i }
+		Session.plots[i] = {
+			x = x,
+			z = z,
+			uid = nil,
+			index = i,
+			provinceId = c.provinceId,
+			provinceName = c.provinceName,
+			townName = c.townName,
+			slotKey = c.slotKey,
+			biome = c.biome,
+		}
 	end
 end
 
@@ -7783,11 +8786,21 @@ function Session.join(player)
 		return
 	end
 
+	-- Сохраняем привязку игрока к его городскому участку при повторном входе (homePlot)
+	local preferredPlot = (status == "ok" and type(data) == "table" and tonumber(data.homePlot)) or nil
 	local slot = nil
-	for i, pl in ipairs(Session.plots) do
-		if not pl.uid then
-			slot = i
-			break
+	if preferredPlot then
+		local pf = math.floor(preferredPlot)
+		if pf >= 1 and pf <= #Session.plots and not Session.plots[pf].uid then
+			slot = pf
+		end
+	end
+	if not slot then
+		for i, pl in ipairs(Session.plots) do
+			if not pl.uid then
+				slot = i
+				break
+			end
 		end
 	end
 	if not slot then
@@ -7831,6 +8844,7 @@ function Session.join(player)
 	end
 
 	Session.pendingLockRelease[uid] = nil
+	p.homePlot = slot
 	Session.profiles[uid] = p
 	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
 	Session.plots[slot].uid = uid
@@ -7968,7 +8982,7 @@ return Session
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000000000000000000000000000F">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000011">
         <Properties>
           <string name="Name">Snapshot</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -7989,6 +9003,7 @@ local Territory = require(script.Parent:WaitForChild("Territory"))
 local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
 local Altars = require(script.Parent:WaitForChild("Altars"))
 local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 local Match = require(script.Parent:WaitForChild("Match"))
 
 local Snapshot = {}
@@ -8037,6 +9052,8 @@ function Snapshot.world()
 	local w = {
 		t = round(S.t),
 		wl = S.wl,
+		mapProfile = S.map and S.map.profile or "classic",
+		provinces = S.map and S.map.provinces or {},
 		cities = {},
 		camps = {},
 		nodes = {},
@@ -8083,6 +9100,9 @@ function Snapshot.world()
 			name = rt.name,
 			x = pl.x,
 			z = pl.z,
+			provinceId = pl.provinceId,
+			provinceName = pl.provinceName,
+			townName = pl.townName,
 			color = rt.color,
 			vip = p.vip,
 			hall = City.hall(p),
@@ -8168,6 +9188,7 @@ function Snapshot.world()
 	w.allyNodes = terrSnap.allyNodes
 	w.altars = Altars.snapshot()
 	w.fieldBattles = FieldBattles.snapshot()
+	w.gates = Gates.snapshot()
 	return w
 end
 
@@ -8297,7 +9318,7 @@ return Snapshot
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000010">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000012">
         <Properties>
           <string name="Name">Social</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -12068,7 +13089,7 @@ return Social
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000011">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000013">
         <Properties>
           <string name="Name">Store</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -12275,7 +13296,7 @@ return Store
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000012">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000014">
         <Properties>
           <string name="Name">Territory</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -12548,7 +13569,7 @@ return Territory
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX00000000000000000000000000000013">
+      <Item class="ModuleScript" referent="RBX00000000000000000000000000000015">
         <Properties>
           <string name="Name">World</string>
           <ProtectedString name="Source"><![CDATA[--[[
@@ -12642,6 +13663,10 @@ local function setupTerrainPalette(terrain)
 		{ Enum.Material.Ground, Color3.fromRGB(204, 174, 130) },
 		{ Enum.Material.Rock, Color3.fromRGB(140, 138, 156) },
 		{ Enum.Material.Snow, Color3.fromRGB(238, 246, 255) },
+		{ Enum.Material.Basalt, Color3.fromRGB(78, 72, 86) },
+		{ Enum.Material.Mud, Color3.fromRGB(108, 124, 78) },
+		{ Enum.Material.Slate, Color3.fromRGB(118, 128, 146) },
+		{ Enum.Material.CrackedLava, Color3.fromRGB(255, 118, 46) },
 	}
 	for _, entry in ipairs(palette) do
 		pcall(function()
@@ -12894,13 +13919,162 @@ end
 -- 9. Округлый стилизованный камень / горный уступ с водопадом (Highland)
 local function makeRock(folder, x, z, s, biome, withWaterfall)
 	local col = biome == "highland" and Color3.fromRGB(138, 146, 168)
-		or (biome == "steppe" and Color3.fromRGB(214, 166, 114)
-		or (biome == "tundra" and Color3.fromRGB(194, 214, 232)
-		or Color3.fromRGB(154, 162, 174)))
+		or (biome == "ash" and Color3.fromRGB(66, 62, 74)
+		or (biome == "karst" and Color3.fromRGB(168, 172, 184)
+		or (biome == "crater" and Color3.fromRGB(84, 72, 112)
+		or (biome == "steppe" or biome == "desert") and Color3.fromRGB(214, 166, 114)
+		or (biome == "tundra" or biome == "snow") and Color3.fromRGB(194, 214, 232)
+		or Color3.fromRGB(154, 162, 174))))
 	decorPart(folder, Vector3.new(3.6 * s, 2.4 * s, 3.2 * s), Vector3.new(x, 1.0 * s, z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-	if biome == "highland" and withWaterfall then
+	if (biome == "highland" or biome == "lakes") and withWaterfall then
 		decorPart(folder, Vector3.new(1.5 * s, 3.6 * s, 0.6 * s), Vector3.new(x, 1.8 * s, z + 1.45 * s), Color3.fromRGB(68, 214, 255), Enum.Material.Neon)
 		decorPart(folder, Vector3.new(3.2 * s, 0.4 * s, 2.6 * s), Vector3.new(x, 0.2 * s, z + 2.4 * s), Color3.fromRGB(224, 248, 255), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	end
+end
+
+-- 10. Крупные биомные деревья Tarveld30 (сакура, клён, исполин, кипарис, олива, вулканический пик)
+local function makeAutumnTree(folder, x, z, s, variant)
+	local trunk = Color3.fromRGB(118, 76, 46)
+	local c1 = variant == 1 and Color3.fromRGB(238, 118, 42) or (variant == 2 and Color3.fromRGB(216, 66, 56) or Color3.fromRGB(246, 184, 52))
+	local c2 = variant == 1 and Color3.fromRGB(255, 164, 72) or (variant == 2 and Color3.fromRGB(246, 108, 78) or Color3.fromRGB(255, 218, 98))
+	decorPart(folder, Vector3.new(1.3 * s, 5.2 * s, 1.3 * s), Vector3.new(x, 2.6 * s, z), trunk, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(5.8 * s, 4.4 * s, 5.8 * s), Vector3.new(x, 6.1 * s, z), c1, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(4.0 * s, 3.3 * s, 4.0 * s), Vector3.new(x + 1.2 * s, 7.6 * s, z - 0.6 * s), c2, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+local function makeVolcanicSpire(folder, x, z, s)
+	decorPart(folder, Vector3.new(4.2 * s, 8.8 * s, 4.2 * s), Vector3.new(x, 4.0 * s, z), Color3.fromRGB(58, 52, 66), Enum.Material.Basalt)
+	decorPart(folder, Vector3.new(2.6 * s, 6.0 * s, 2.6 * s), Vector3.new(x + 0.3 * s, 8.4 * s, z - 0.2 * s), Color3.fromRGB(82, 72, 92), Enum.Material.Basalt)
+	decorPart(folder, Vector3.new(1.8 * s, 1.2 * s, 1.8 * s), Vector3.new(x, 11.4 * s, z), Color3.fromRGB(255, 112, 42), Enum.Material.Neon, Enum.PartType.Ball)
+end
+
+local function makeStoneArch(folder, x, z, s, col, ang)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(2.6 * s, 9.5 * s, 2.6 * s), baseCf * CFrame.new(-4.4 * s, 4.7 * s, 0), col, Enum.Material.Slate)
+	decorPart(folder, Vector3.new(2.6 * s, 9.5 * s, 2.6 * s), baseCf * CFrame.new(4.4 * s, 4.7 * s, 0), col, Enum.Material.Slate)
+	decorPart(folder, Vector3.new(11.8 * s, 2.6 * s, 3.0 * s), baseCf * CFrame.new(0, 9.6 * s, 0), col, Enum.Material.Slate)
+end
+
+local function makeToriiArch(folder, x, z, s, ang)
+	local red = Color3.fromRGB(224, 58, 52)
+	local dark = Color3.fromRGB(48, 36, 38)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(1.4 * s, 9.0 * s, 1.4 * s), baseCf * CFrame.new(-4.0 * s, 4.5 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(1.4 * s, 9.0 * s, 1.4 * s), baseCf * CFrame.new(4.0 * s, 4.5 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(11.4 * s, 1.3 * s, 1.8 * s), baseCf * CFrame.new(0, 9.0 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(12.2 * s, 0.7 * s, 2.1 * s), baseCf * CFrame.new(0, 9.9 * s, 0), dark, Enum.Material.SmoothPlastic)
+end
+
+local function makeWindmill(folder, x, z, s, ang)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(6.2 * s, 11.0 * s, 6.2 * s), baseCf * CFrame.new(0, 5.5 * s, 0), Color3.fromRGB(242, 232, 210), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(6.8 * s, 4.2 * s, 6.8 * s), baseCf * CFrame.new(0, 12.6 * s, 0), Color3.fromRGB(204, 72, 58), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(1.2 * s, 14.0 * s, 0.4 * s), baseCf * CFrame.new(0, 9.6 * s, 3.6 * s) * CFrame.Angles(0, 0, 0.55), Color3.fromRGB(248, 240, 216), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(14.0 * s, 1.2 * s, 0.4 * s), baseCf * CFrame.new(0, 9.6 * s, 3.6 * s) * CFrame.Angles(0, 0, 0.55), Color3.fromRGB(248, 240, 216), Enum.Material.SmoothPlastic)
+end
+
+local function makeGiantRedwood(folder, x, z, s)
+	decorPart(folder, Vector3.new(3.2 * s, 16.0 * s, 3.2 * s), Vector3.new(x, 8.0 * s, z), Color3.fromRGB(128, 72, 42), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(12.0 * s, 6.8 * s, 12.0 * s), Vector3.new(x, 14.8 * s, z), Color3.fromRGB(44, 142, 72), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(8.8 * s, 5.8 * s, 8.8 * s), Vector3.new(x, 19.6 * s, z), Color3.fromRGB(68, 178, 86), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+local function makeLilyPad(folder, x, z, s)
+	decorPart(folder, Vector3.new(3.4 * s, 0.35 * s, 3.4 * s), Vector3.new(x, 0.2 * s, z), Color3.fromRGB(78, 188, 92), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(1.1 * s, 0.9 * s, 1.1 * s), Vector3.new(x + 0.3 * s, 0.6 * s, z), Color3.fromRGB(255, 168, 210), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+-- Уникальные крупные достопримечательности всех 16 провинций Tarveld30
+local function buildTarveldLandmarks(folder, map)
+	if map.profile ~= "tarveld30" or not map.provinces then
+		return
+	end
+	local function safeFarFromCityAndGate(x, z)
+		if isNearCity(map, x, z, 58) then return false end
+		for _, g in ipairs(map.gates or {}) do
+			if (x - g.x) ^ 2 + (z - g.z) ^ 2 < 42 * 42 then return false end
+		end
+		return true
+	end
+	for _, p in ipairs(map.provinces) do
+		local a = math.rad(p.angle)
+		local r = (p.ring == 1) and 555 or ((p.ring == 2) and 295 or 84)
+		local lx, lz = math.cos(a) * r, math.sin(a) * r
+		if p.key == "crater" then
+			-- 5 звёздных кристаллов по периметру кратерной площади
+			for k = 0, 4 do
+				local ca = k * math.pi * 2 / 5 + 0.3
+				local cx, cz = math.cos(ca) * 96, math.sin(ca) * 96
+				decorPart(folder, Vector3.new(3.4, 12.0, 3.4), CFrame.new(cx, 5.5, cz) * CFrame.Angles(0.12, ca, -0.1), Color3.fromRGB(168, 118, 255), Enum.Material.Neon)
+				decorPart(folder, Vector3.new(6.0, 3.0, 6.0), Vector3.new(cx, 1.5, cz), Color3.fromRGB(82, 68, 112), Enum.Material.Basalt)
+			end
+		elseif safeFarFromCityAndGate(lx, lz) then
+			if p.key == "ash" then
+				makeVolcanicSpire(folder, lx, lz, 1.4)
+				makeVolcanicSpire(folder, lx + 14, lz - 10, 1.0)
+			elseif p.key == "desert" then
+				makeStoneArch(folder, lx, lz, 1.35, Color3.fromRGB(236, 194, 122), a)
+				makePalmTree(folder, lx - 14, lz + 10, 1.3)
+			elseif p.key == "tropic" then
+				makePalmTree(folder, lx, lz, 1.45)
+				makePalmTree(folder, lx + 11, lz - 8, 1.25)
+				decorPart(folder, Vector3.new(4.2, 2.2, 4.2), Vector3.new(lx - 8, 1.0, lz + 6), Color3.fromRGB(255, 118, 148), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			elseif p.key == "swamp" then
+				makeLilyPad(folder, lx, lz, 1.8)
+				makeLilyPad(folder, lx + 8, lz - 6, 1.4)
+				decorPart(folder, Vector3.new(1.2, 4.5, 1.2), Vector3.new(lx - 9, 2.2, lz + 5), Color3.fromRGB(108, 86, 60), Enum.Material.SmoothPlastic)
+				decorPart(folder, Vector3.new(1.8, 1.8, 1.8), Vector3.new(lx - 9, 5.0, lz + 5), Color3.fromRGB(168, 255, 128), Enum.Material.Neon, Enum.PartType.Ball)
+			elseif p.key == "vine" then
+				makeStoneArch(folder, lx, lz, 1.15, Color3.fromRGB(224, 192, 148), a + 0.4)
+				makeOakTree(folder, lx + 12, lz, 1.25, 3)
+			elseif p.key == "meadow" then
+				makeWindmill(folder, lx, lz, 1.15, a)
+			elseif p.key == "autumn" then
+				makeAutumnTree(folder, lx, lz, 1.6, 1)
+				makeAutumnTree(folder, lx + 11, lz + 7, 1.35, 2)
+			elseif p.key == "snow" then
+				makeIceCrystal(folder, lx, lz, 1.9)
+				makePineTree(folder, lx - 11, lz + 8, 1.35, true)
+			elseif p.key == "sakura" then
+				makeToriiArch(folder, lx, lz, 1.25, a)
+				makeOakTree(folder, lx + 12, lz - 6, 1.35, 2)
+			elseif p.key == "heath" then
+				makeStoneArch(folder, lx, lz, 1.2, Color3.fromRGB(132, 126, 148), a)
+				decorPart(folder, Vector3.new(5.2, 2.6, 5.2), Vector3.new(lx - 10, 1.2, lz + 6), Color3.fromRGB(168, 108, 208), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			elseif p.key == "karst" then
+				makeStoneArch(folder, lx, lz, 1.5, Color3.fromRGB(164, 168, 182), a)
+			elseif p.key == "steppe" then
+				for k = 0, 2 do
+					local ma = a + (k - 1) * 0.55
+					decorPart(folder, Vector3.new(2.8, 10.5, 2.2), Vector3.new(lx + math.cos(ma) * 9, 5.2, lz + math.sin(ma) * 9), Color3.fromRGB(178, 172, 162), Enum.Material.Slate)
+				end
+			elseif p.key == "lakes" then
+				makeRock(folder, lx, lz, 2.0, "lakes", true)
+			elseif p.key == "giants" then
+				makeGiantRedwood(folder, lx, lz, 1.2)
+				makeGiantRedwood(folder, lx + 14, lz - 10, 0.95)
+			elseif p.key == "pines" then
+				makePineTree(folder, lx, lz, 1.75, false)
+				makePineTree(folder, lx + 10, lz + 6, 1.45, false)
+			end
+		end
+	end
+end
+
+-- Читаемые каменные пограничные пилоны у всех 30 проходов Tarveld30
+local function buildGateBorderPillars(folder, map)
+	if map.profile ~= "tarveld30" or not map.gates then
+		return
+	end
+	for _, g in ipairs(map.gates) do
+		local tx, tz = -g.nz, g.nx
+		local h = g.tier == 3 and 14 or (g.tier == 2 and 11 or 8)
+		local col = g.tier == 3 and Color3.fromRGB(246, 206, 98) or (g.tier == 2 and Color3.fromRGB(178, 176, 194) or Color3.fromRGB(176, 146, 114))
+		for _, side in ipairs({ -1, 1 }) do
+			local px, pz = g.x + tx * side * 12, g.z + tz * side * 12
+			decorPart(folder, Vector3.new(3.2, h, 3.2), Vector3.new(px, h * 0.5, pz), Color3.fromRGB(142, 142, 158), Enum.Material.Slate)
+			decorPart(folder, Vector3.new(3.8, 1.6, 3.8), Vector3.new(px, h + 0.6, pz), col, Enum.Material.SmoothPlastic)
+		end
 	end
 end
 
@@ -12910,6 +14084,8 @@ local function buildTrees(map)
 	folder.Parent = Workspace
 	buildCenterPlaza(folder)
 	buildBridges(folder, map)
+	buildTarveldLandmarks(folder, map)
+	buildGateBorderPillars(folder, map)
 	local n, count, bushes, rocks, props = map.n, 0, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
@@ -12923,15 +14099,33 @@ local function buildTrees(map)
 				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.14 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.65
-					if biome == "tundra" then
+					if biome == "tundra" or biome == "snow" then
 						makePineTree(folder, x, z, s, true)
-					elseif biome == "forest" or biome == "highland" then
+					elseif biome == "sakura" then
+						makeOakTree(folder, x, z, s, 2)
+					elseif biome == "autumn" then
+						makeAutumnTree(folder, x, z, s, math.random(1, 3))
+					elseif biome == "giants" then
+						if math.random() < 0.35 then
+							makeGiantRedwood(folder, x, z, s * 0.85)
+						else
+							makePineTree(folder, x, z, s, false)
+						end
+					elseif biome == "tropic" then
+						makePalmTree(folder, x, z, s)
+					elseif biome == "ash" then
+						makeVolcanicSpire(folder, x, z, s * 0.8)
+					elseif biome == "vine" then
+						makeOakTree(folder, x, z, s, math.random() < 0.6 and 1 or 3)
+					elseif biome == "swamp" then
+						makePineTree(folder, x, z, s * 0.9, false)
+					elseif biome == "forest" or biome == "highland" or biome == "pines" then
 						if math.random() < 0.68 then
 							makePineTree(folder, x, z, s, false)
 						else
 							makeOakTree(folder, x, z, s, 1)
 						end
-					elseif biome == "steppe" then
+					elseif biome == "steppe" or biome == "desert" then
 						makeAcaciaTree(folder, x, z, s)
 					else
 						local roll = math.random()
@@ -12947,22 +14141,30 @@ local function buildTrees(map)
 				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.01 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.7
-					local bCol = biome == "steppe" and Color3.fromRGB(184, 182, 74)
-						or (biome == "tundra" and Color3.fromRGB(178, 214, 224)
-						or Color3.fromRGB(72 + math.random(0, 28), 184 + math.random(0, 32), 74))
+					local bCol = (biome == "steppe" or biome == "desert") and Color3.fromRGB(184, 182, 74)
+						or (biome == "heath" and Color3.fromRGB(158, 102, 198))
+						or (biome == "sakura" and Color3.fromRGB(255, 178, 214))
+						or (biome == "autumn" and Color3.fromRGB(238, 134, 52))
+						or (biome == "ash" and Color3.fromRGB(92, 84, 98))
+						or ((biome == "tundra" or biome == "snow") and Color3.fromRGB(178, 214, 224))
+						or Color3.fromRGB(72 + math.random(0, 28), 184 + math.random(0, 32), 74)
 					decorPart(folder, Vector3.new(3.2 * s, 2.1 * s, 3.0 * s), Vector3.new(x, 0.9 * s, z), bCol, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 					bushes = bushes + 1
 				elseif props < PROP_CAP and (t == MapData.GRASS or t == MapData.FOREST) and math.random() < 0.011 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.55
-					if biome == "tundra" then
+					if biome == "tundra" or biome == "snow" then
 						makeIceCrystal(folder, x, z, s)
-					elseif biome == "forest" then
+					elseif biome == "swamp" then
+						makeLilyPad(folder, x, z, s)
+					elseif biome == "forest" or biome == "autumn" or biome == "giants" then
 						if math.random() < 0.65 then
 							makeMushroom(folder, x, z, s)
 						else
 							makeStump(folder, x, z, s)
 						end
+					elseif biome == "ash" then
+						makeVolcanicSpire(folder, x, z, s * 0.55)
 					else
 						makeFlowerPatch(folder, x, z, s)
 					end
@@ -12970,7 +14172,7 @@ local function buildTrees(map)
 				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.8 + math.random() * 0.95
-					makeRock(folder, x, z, s, biome, biome == "highland" and math.random() < 0.3)
+					makeRock(folder, x, z, s, biome, (biome == "highland" or biome == "lakes") and math.random() < 0.3)
 					rocks = rocks + 1
 				end
 			end
@@ -13063,19 +14265,19 @@ return World
       </Item>
   </Item>
 </Item>
-<Item class="StarterPlayer" referent="RBX00000000000000000000000000000027">
+<Item class="StarterPlayer" referent="RBX00000000000000000000000000000029">
   <Properties>
     <string name="Name">StarterPlayer</string>
   </Properties>
-  <Item class="StarterPlayerScripts" referent="RBX00000000000000000000000000000026">
+  <Item class="StarterPlayerScripts" referent="RBX00000000000000000000000000000028">
     <Properties>
       <string name="Name">StarterPlayerScripts</string>
     </Properties>
-    <Item class="Folder" referent="RBX00000000000000000000000000000025">
+    <Item class="Folder" referent="RBX00000000000000000000000000000027">
       <Properties>
         <string name="Name">Client</string>
       </Properties>
-        <Item class="ModuleScript" referent="RBX00000000000000000000000000000014">
+        <Item class="ModuleScript" referent="RBX00000000000000000000000000000016">
           <Properties>
             <string name="Name">App</string>
             <ProtectedString name="Source"><![CDATA[--[[
@@ -13118,7 +14320,7 @@ return App
 ]]></ProtectedString>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="RBX00000000000000000000000000000015">
+        <Item class="ModuleScript" referent="RBX00000000000000000000000000000017">
           <Properties>
             <string name="Name">Camera</string>
             <ProtectedString name="Source"><![CDATA[--[[
@@ -13228,7 +14430,7 @@ return Camera
 ]]></ProtectedString>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="RBX00000000000000000000000000000016">
+        <Item class="ModuleScript" referent="RBX00000000000000000000000000000018">
           <Properties>
             <string name="Name">CharacterHider</string>
             <ProtectedString name="Source"><![CDATA[--[[
@@ -13505,7 +14707,7 @@ return CharacterHider
 ]]></ProtectedString>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="RBX00000000000000000000000000000017">
+        <Item class="LocalScript" referent="RBX00000000000000000000000000000019">
           <Properties>
             <string name="Name">Main</string>
             <bool name="Disabled">false</bool>
@@ -13952,7 +15154,7 @@ print("[Blockdoms] Клиент готов")
 ]]></ProtectedString>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="RBX00000000000000000000000000000018">
+        <Item class="ModuleScript" referent="RBX0000000000000000000000000000001A">
           <Properties>
             <string name="Name">Sfx</string>
             <ProtectedString name="Source"><![CDATA[--[[
@@ -14050,11 +15252,11 @@ return Sfx
 ]]></ProtectedString>
           </Properties>
         </Item>
-        <Item class="Folder" referent="RBX0000000000000000000000000000001C">
+        <Item class="Folder" referent="RBX0000000000000000000000000000001E">
           <Properties>
             <string name="Name">Ui</string>
           </Properties>
-          <Item class="ModuleScript" referent="RBX00000000000000000000000000000019">
+          <Item class="ModuleScript" referent="RBX0000000000000000000000000000001B">
             <Properties>
               <string name="Name">Hud</string>
               <ProtectedString name="Source"><![CDATA[--[[
@@ -15353,6 +16555,25 @@ local function describe(sel)
 		local text = stTxt .. "\nБонус: " .. tostring(al.desc or "") .. "\nДля захвата победите охрану, подведите территорию альянса и минимум " .. tostring(Config.AltarMinMembers or 2) .. " игроков."
 		local act = (me.ally ~= nil) and { text = (al.guard and al.guard > 0) and "Штурм охраны" or "К алтарю", fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "altar", tid = al.id }) end } or nil
 		return tostring(al.name or al.id), text, act, nil, { frac = frac, col = col }
+	elseif sel.kind == "gate" then
+		local g = findIn(w.gates or {}, sel.id)
+		if not g then
+			return nil
+		end
+		local myAlly = me.ally and me.ally.id or 0
+		local frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
+		local st = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Владелец: альянс #" .. tostring(g.ownerAlly)) or "Свободен")
+		local text = string.format("Уровень %d · Провинции %d ↔ %d\n%s", g.tier or 1, g.a or 0, g.b or 0, st)
+		local act = nil
+		if myAlly ~= 0 and (g.ownerAlly ~= myAlly or (g.guard or 0) > 0) then
+			act = {
+				text = (g.guard and g.guard > 0) and "Штурм прохода" or "Захватить проход",
+				fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+			}
+		end
+		local col = (g.ownerAlly and g.ownerAlly ~= 0) and C.green or C.gold
+		return "Проход #" .. tostring(g.id), text, act, nil, { frac = frac > 0 and frac or 1, col = col }
 	elseif sel.kind == "flag" then
 		local fl = findIn(w.flags or {}, sel.id)
 		if not fl then
@@ -15496,6 +16717,11 @@ function Hud.select(sel)
 			local al = findIn(w.altars or {}, sel.id)
 			if al then
 				Camera.focusOn(al.x, al.z, 128)
+			end
+		elseif sel.kind == "gate" then
+			local g = findIn(w.gates or {}, sel.id)
+			if g then
+				Camera.focusOn(g.x, g.z, 122)
 			end
 		elseif sel.kind == "flag" then
 			local fl = findIn(w.flags or {}, sel.id)
@@ -15776,7 +17002,7 @@ return Hud
 ]]></ProtectedString>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="RBX0000000000000000000000000000001A">
+          <Item class="ModuleScript" referent="RBX0000000000000000000000000000001C">
             <Properties>
               <string name="Name">Kit</string>
               <ProtectedString name="Source"><![CDATA[--[[
@@ -16104,7 +17330,7 @@ return Kit
 ]]></ProtectedString>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="RBX0000000000000000000000000000001B">
+          <Item class="ModuleScript" referent="RBX0000000000000000000000000000001D">
             <Properties>
               <string name="Name">Panels</string>
               <ProtectedString name="Source"><![CDATA[--[[
@@ -17476,7 +18702,7 @@ return Panels
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="RBX0000000000000000000000000000001D">
+        <Item class="ModuleScript" referent="RBX0000000000000000000000000000001F">
           <Properties>
             <string name="Name">Visuals</string>
             <ProtectedString name="Source"><![CDATA[--[[
@@ -18465,6 +19691,33 @@ local function buildAltar(it, al)
 	end
 end
 
+-- Стратегический проход Tarveld30: 3 уровня (T1 застава, T2 двойная башня, T3 цитадельные врата)
+local function buildGate(it, g)
+	local m = it.model
+	clearItem(it)
+	local tier = g.tier or 1
+	local isOwned = (g.ownerAlly or 0) ~= 0
+	local stone = tier == 3 and Color3.fromRGB(238, 226, 202) or (tier == 2 and Color3.fromRGB(168, 168, 184) or Color3.fromRGB(154, 134, 110))
+	local accent = isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
+		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))
+	local h = tier == 3 and 18 or (tier == 2 and 14 or 10)
+	local span = tier == 3 and 11 or 9.5
+	local ang = math.rad(g.angle or 0)
+	local rot = (g.kind == "inner" or g.kind == "crater") and (-ang + math.pi * 0.5) or (-ang)
+	local base = CFrame.new(g.x, 0, g.z) * CFrame.Angles(0, rot, 0)
+	-- Две боковые башни + перемычка + полотно ворот (если закрыт — массивная решётка, если открыт — поднята)
+	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 + 4.8, 3.2, 4.6), base * CFrame.new(0, h - 1.2, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 - 4.2, isOwned and 2.0 or (h - 3.6), 1.4), base * CFrame.new(0, isOwned and (h - 3.4) or ((h - 3.6) * 0.5), 0), isOwned and accent or Color3.fromRGB(92, 62, 40), Enum.Material.SmoothPlastic)
+	-- Читаемый флаг/кристалл принадлежности над центром ворот
+	part(m, Vector3.new(3.2, 3.2, 3.2), base * CFrame.new(0, h + 2.4, 0), accent, isOwned and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
+	if tier >= 2 then
+		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(-span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+	end
+end
+
 local function buildFieldBattle(it, fb)
 	local m = it.model
 	clearItem(it)
@@ -18840,6 +20093,18 @@ local function applyWorldInternal(w)
 			or (al.ownerAlly and al.ownerAlly ~= 0) and ("Владелец #" .. tostring(al.ownerAlly))
 			or (pct > 0 and ("Захват: " .. pct .. "%") or "Свободен")
 		setLabel(it, string.format("<b>%s</b> · %s · %s", al.name, al.desc, st))
+	end
+	for _, g in ipairs(w.gates or {}) do
+		local key = "gate:" .. g.id
+		local it = getItem(key, "gate", g.x, g.z, 22)
+		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.guard > 0 and 1 or 0)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildGate(it, g)
+		end
+		local gst = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d", g.guard, g.guardMax or g.guard)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Альянс #" .. tostring(g.ownerAlly)) or "Открыт")
+		setLabel(it, string.format("<b>Проход #%d (ур.%d)</b> · %s", g.id, g.tier or 1, gst))
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do
 		local key = "fb:" .. fb.id

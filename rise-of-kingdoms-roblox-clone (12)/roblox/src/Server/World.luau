@@ -89,6 +89,10 @@ local function setupTerrainPalette(terrain)
 		{ Enum.Material.Ground, Color3.fromRGB(204, 174, 130) },
 		{ Enum.Material.Rock, Color3.fromRGB(140, 138, 156) },
 		{ Enum.Material.Snow, Color3.fromRGB(238, 246, 255) },
+		{ Enum.Material.Basalt, Color3.fromRGB(78, 72, 86) },
+		{ Enum.Material.Mud, Color3.fromRGB(108, 124, 78) },
+		{ Enum.Material.Slate, Color3.fromRGB(118, 128, 146) },
+		{ Enum.Material.CrackedLava, Color3.fromRGB(255, 118, 46) },
 	}
 	for _, entry in ipairs(palette) do
 		pcall(function()
@@ -341,13 +345,162 @@ end
 -- 9. Округлый стилизованный камень / горный уступ с водопадом (Highland)
 local function makeRock(folder, x, z, s, biome, withWaterfall)
 	local col = biome == "highland" and Color3.fromRGB(138, 146, 168)
-		or (biome == "steppe" and Color3.fromRGB(214, 166, 114)
-		or (biome == "tundra" and Color3.fromRGB(194, 214, 232)
-		or Color3.fromRGB(154, 162, 174)))
+		or (biome == "ash" and Color3.fromRGB(66, 62, 74)
+		or (biome == "karst" and Color3.fromRGB(168, 172, 184)
+		or (biome == "crater" and Color3.fromRGB(84, 72, 112)
+		or (biome == "steppe" or biome == "desert") and Color3.fromRGB(214, 166, 114)
+		or (biome == "tundra" or biome == "snow") and Color3.fromRGB(194, 214, 232)
+		or Color3.fromRGB(154, 162, 174))))
 	decorPart(folder, Vector3.new(3.6 * s, 2.4 * s, 3.2 * s), Vector3.new(x, 1.0 * s, z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-	if biome == "highland" and withWaterfall then
+	if (biome == "highland" or biome == "lakes") and withWaterfall then
 		decorPart(folder, Vector3.new(1.5 * s, 3.6 * s, 0.6 * s), Vector3.new(x, 1.8 * s, z + 1.45 * s), Color3.fromRGB(68, 214, 255), Enum.Material.Neon)
 		decorPart(folder, Vector3.new(3.2 * s, 0.4 * s, 2.6 * s), Vector3.new(x, 0.2 * s, z + 2.4 * s), Color3.fromRGB(224, 248, 255), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	end
+end
+
+-- 10. Крупные биомные деревья Tarveld30 (сакура, клён, исполин, кипарис, олива, вулканический пик)
+local function makeAutumnTree(folder, x, z, s, variant)
+	local trunk = Color3.fromRGB(118, 76, 46)
+	local c1 = variant == 1 and Color3.fromRGB(238, 118, 42) or (variant == 2 and Color3.fromRGB(216, 66, 56) or Color3.fromRGB(246, 184, 52))
+	local c2 = variant == 1 and Color3.fromRGB(255, 164, 72) or (variant == 2 and Color3.fromRGB(246, 108, 78) or Color3.fromRGB(255, 218, 98))
+	decorPart(folder, Vector3.new(1.3 * s, 5.2 * s, 1.3 * s), Vector3.new(x, 2.6 * s, z), trunk, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(5.8 * s, 4.4 * s, 5.8 * s), Vector3.new(x, 6.1 * s, z), c1, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(4.0 * s, 3.3 * s, 4.0 * s), Vector3.new(x + 1.2 * s, 7.6 * s, z - 0.6 * s), c2, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+local function makeVolcanicSpire(folder, x, z, s)
+	decorPart(folder, Vector3.new(4.2 * s, 8.8 * s, 4.2 * s), Vector3.new(x, 4.0 * s, z), Color3.fromRGB(58, 52, 66), Enum.Material.Basalt)
+	decorPart(folder, Vector3.new(2.6 * s, 6.0 * s, 2.6 * s), Vector3.new(x + 0.3 * s, 8.4 * s, z - 0.2 * s), Color3.fromRGB(82, 72, 92), Enum.Material.Basalt)
+	decorPart(folder, Vector3.new(1.8 * s, 1.2 * s, 1.8 * s), Vector3.new(x, 11.4 * s, z), Color3.fromRGB(255, 112, 42), Enum.Material.Neon, Enum.PartType.Ball)
+end
+
+local function makeStoneArch(folder, x, z, s, col, ang)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(2.6 * s, 9.5 * s, 2.6 * s), baseCf * CFrame.new(-4.4 * s, 4.7 * s, 0), col, Enum.Material.Slate)
+	decorPart(folder, Vector3.new(2.6 * s, 9.5 * s, 2.6 * s), baseCf * CFrame.new(4.4 * s, 4.7 * s, 0), col, Enum.Material.Slate)
+	decorPart(folder, Vector3.new(11.8 * s, 2.6 * s, 3.0 * s), baseCf * CFrame.new(0, 9.6 * s, 0), col, Enum.Material.Slate)
+end
+
+local function makeToriiArch(folder, x, z, s, ang)
+	local red = Color3.fromRGB(224, 58, 52)
+	local dark = Color3.fromRGB(48, 36, 38)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(1.4 * s, 9.0 * s, 1.4 * s), baseCf * CFrame.new(-4.0 * s, 4.5 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(1.4 * s, 9.0 * s, 1.4 * s), baseCf * CFrame.new(4.0 * s, 4.5 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(11.4 * s, 1.3 * s, 1.8 * s), baseCf * CFrame.new(0, 9.0 * s, 0), red, Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(12.2 * s, 0.7 * s, 2.1 * s), baseCf * CFrame.new(0, 9.9 * s, 0), dark, Enum.Material.SmoothPlastic)
+end
+
+local function makeWindmill(folder, x, z, s, ang)
+	local baseCf = CFrame.new(x, 0, z) * CFrame.Angles(0, ang or 0, 0)
+	decorPart(folder, Vector3.new(6.2 * s, 11.0 * s, 6.2 * s), baseCf * CFrame.new(0, 5.5 * s, 0), Color3.fromRGB(242, 232, 210), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(6.8 * s, 4.2 * s, 6.8 * s), baseCf * CFrame.new(0, 12.6 * s, 0), Color3.fromRGB(204, 72, 58), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(1.2 * s, 14.0 * s, 0.4 * s), baseCf * CFrame.new(0, 9.6 * s, 3.6 * s) * CFrame.Angles(0, 0, 0.55), Color3.fromRGB(248, 240, 216), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(14.0 * s, 1.2 * s, 0.4 * s), baseCf * CFrame.new(0, 9.6 * s, 3.6 * s) * CFrame.Angles(0, 0, 0.55), Color3.fromRGB(248, 240, 216), Enum.Material.SmoothPlastic)
+end
+
+local function makeGiantRedwood(folder, x, z, s)
+	decorPart(folder, Vector3.new(3.2 * s, 16.0 * s, 3.2 * s), Vector3.new(x, 8.0 * s, z), Color3.fromRGB(128, 72, 42), Enum.Material.SmoothPlastic)
+	decorPart(folder, Vector3.new(12.0 * s, 6.8 * s, 12.0 * s), Vector3.new(x, 14.8 * s, z), Color3.fromRGB(44, 142, 72), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(8.8 * s, 5.8 * s, 8.8 * s), Vector3.new(x, 19.6 * s, z), Color3.fromRGB(68, 178, 86), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+local function makeLilyPad(folder, x, z, s)
+	decorPart(folder, Vector3.new(3.4 * s, 0.35 * s, 3.4 * s), Vector3.new(x, 0.2 * s, z), Color3.fromRGB(78, 188, 92), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+	decorPart(folder, Vector3.new(1.1 * s, 0.9 * s, 1.1 * s), Vector3.new(x + 0.3 * s, 0.6 * s, z), Color3.fromRGB(255, 168, 210), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+end
+
+-- Уникальные крупные достопримечательности всех 16 провинций Tarveld30
+local function buildTarveldLandmarks(folder, map)
+	if map.profile ~= "tarveld30" or not map.provinces then
+		return
+	end
+	local function safeFarFromCityAndGate(x, z)
+		if isNearCity(map, x, z, 58) then return false end
+		for _, g in ipairs(map.gates or {}) do
+			if (x - g.x) ^ 2 + (z - g.z) ^ 2 < 42 * 42 then return false end
+		end
+		return true
+	end
+	for _, p in ipairs(map.provinces) do
+		local a = math.rad(p.angle)
+		local r = (p.ring == 1) and 555 or ((p.ring == 2) and 295 or 84)
+		local lx, lz = math.cos(a) * r, math.sin(a) * r
+		if p.key == "crater" then
+			-- 5 звёздных кристаллов по периметру кратерной площади
+			for k = 0, 4 do
+				local ca = k * math.pi * 2 / 5 + 0.3
+				local cx, cz = math.cos(ca) * 96, math.sin(ca) * 96
+				decorPart(folder, Vector3.new(3.4, 12.0, 3.4), CFrame.new(cx, 5.5, cz) * CFrame.Angles(0.12, ca, -0.1), Color3.fromRGB(168, 118, 255), Enum.Material.Neon)
+				decorPart(folder, Vector3.new(6.0, 3.0, 6.0), Vector3.new(cx, 1.5, cz), Color3.fromRGB(82, 68, 112), Enum.Material.Basalt)
+			end
+		elseif safeFarFromCityAndGate(lx, lz) then
+			if p.key == "ash" then
+				makeVolcanicSpire(folder, lx, lz, 1.4)
+				makeVolcanicSpire(folder, lx + 14, lz - 10, 1.0)
+			elseif p.key == "desert" then
+				makeStoneArch(folder, lx, lz, 1.35, Color3.fromRGB(236, 194, 122), a)
+				makePalmTree(folder, lx - 14, lz + 10, 1.3)
+			elseif p.key == "tropic" then
+				makePalmTree(folder, lx, lz, 1.45)
+				makePalmTree(folder, lx + 11, lz - 8, 1.25)
+				decorPart(folder, Vector3.new(4.2, 2.2, 4.2), Vector3.new(lx - 8, 1.0, lz + 6), Color3.fromRGB(255, 118, 148), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			elseif p.key == "swamp" then
+				makeLilyPad(folder, lx, lz, 1.8)
+				makeLilyPad(folder, lx + 8, lz - 6, 1.4)
+				decorPart(folder, Vector3.new(1.2, 4.5, 1.2), Vector3.new(lx - 9, 2.2, lz + 5), Color3.fromRGB(108, 86, 60), Enum.Material.SmoothPlastic)
+				decorPart(folder, Vector3.new(1.8, 1.8, 1.8), Vector3.new(lx - 9, 5.0, lz + 5), Color3.fromRGB(168, 255, 128), Enum.Material.Neon, Enum.PartType.Ball)
+			elseif p.key == "vine" then
+				makeStoneArch(folder, lx, lz, 1.15, Color3.fromRGB(224, 192, 148), a + 0.4)
+				makeOakTree(folder, lx + 12, lz, 1.25, 3)
+			elseif p.key == "meadow" then
+				makeWindmill(folder, lx, lz, 1.15, a)
+			elseif p.key == "autumn" then
+				makeAutumnTree(folder, lx, lz, 1.6, 1)
+				makeAutumnTree(folder, lx + 11, lz + 7, 1.35, 2)
+			elseif p.key == "snow" then
+				makeIceCrystal(folder, lx, lz, 1.9)
+				makePineTree(folder, lx - 11, lz + 8, 1.35, true)
+			elseif p.key == "sakura" then
+				makeToriiArch(folder, lx, lz, 1.25, a)
+				makeOakTree(folder, lx + 12, lz - 6, 1.35, 2)
+			elseif p.key == "heath" then
+				makeStoneArch(folder, lx, lz, 1.2, Color3.fromRGB(132, 126, 148), a)
+				decorPart(folder, Vector3.new(5.2, 2.6, 5.2), Vector3.new(lx - 10, 1.2, lz + 6), Color3.fromRGB(168, 108, 208), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			elseif p.key == "karst" then
+				makeStoneArch(folder, lx, lz, 1.5, Color3.fromRGB(164, 168, 182), a)
+			elseif p.key == "steppe" then
+				for k = 0, 2 do
+					local ma = a + (k - 1) * 0.55
+					decorPart(folder, Vector3.new(2.8, 10.5, 2.2), Vector3.new(lx + math.cos(ma) * 9, 5.2, lz + math.sin(ma) * 9), Color3.fromRGB(178, 172, 162), Enum.Material.Slate)
+				end
+			elseif p.key == "lakes" then
+				makeRock(folder, lx, lz, 2.0, "lakes", true)
+			elseif p.key == "giants" then
+				makeGiantRedwood(folder, lx, lz, 1.2)
+				makeGiantRedwood(folder, lx + 14, lz - 10, 0.95)
+			elseif p.key == "pines" then
+				makePineTree(folder, lx, lz, 1.75, false)
+				makePineTree(folder, lx + 10, lz + 6, 1.45, false)
+			end
+		end
+	end
+end
+
+-- Читаемые каменные пограничные пилоны у всех 30 проходов Tarveld30
+local function buildGateBorderPillars(folder, map)
+	if map.profile ~= "tarveld30" or not map.gates then
+		return
+	end
+	for _, g in ipairs(map.gates) do
+		local tx, tz = -g.nz, g.nx
+		local h = g.tier == 3 and 14 or (g.tier == 2 and 11 or 8)
+		local col = g.tier == 3 and Color3.fromRGB(246, 206, 98) or (g.tier == 2 and Color3.fromRGB(178, 176, 194) or Color3.fromRGB(176, 146, 114))
+		for _, side in ipairs({ -1, 1 }) do
+			local px, pz = g.x + tx * side * 12, g.z + tz * side * 12
+			decorPart(folder, Vector3.new(3.2, h, 3.2), Vector3.new(px, h * 0.5, pz), Color3.fromRGB(142, 142, 158), Enum.Material.Slate)
+			decorPart(folder, Vector3.new(3.8, 1.6, 3.8), Vector3.new(px, h + 0.6, pz), col, Enum.Material.SmoothPlastic)
+		end
 	end
 end
 
@@ -357,6 +510,8 @@ local function buildTrees(map)
 	folder.Parent = Workspace
 	buildCenterPlaza(folder)
 	buildBridges(folder, map)
+	buildTarveldLandmarks(folder, map)
+	buildGateBorderPillars(folder, map)
 	local n, count, bushes, rocks, props = map.n, 0, 0, 0, 0
 	local tile, off = map.tile, map.n * map.tile / 2
 	for j = 1, n do
@@ -370,15 +525,33 @@ local function buildTrees(map)
 				if count < TREE_CAP and t == MapData.FOREST and math.random() < 0.14 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.65
-					if biome == "tundra" then
+					if biome == "tundra" or biome == "snow" then
 						makePineTree(folder, x, z, s, true)
-					elseif biome == "forest" or biome == "highland" then
+					elseif biome == "sakura" then
+						makeOakTree(folder, x, z, s, 2)
+					elseif biome == "autumn" then
+						makeAutumnTree(folder, x, z, s, math.random(1, 3))
+					elseif biome == "giants" then
+						if math.random() < 0.35 then
+							makeGiantRedwood(folder, x, z, s * 0.85)
+						else
+							makePineTree(folder, x, z, s, false)
+						end
+					elseif biome == "tropic" then
+						makePalmTree(folder, x, z, s)
+					elseif biome == "ash" then
+						makeVolcanicSpire(folder, x, z, s * 0.8)
+					elseif biome == "vine" then
+						makeOakTree(folder, x, z, s, math.random() < 0.6 and 1 or 3)
+					elseif biome == "swamp" then
+						makePineTree(folder, x, z, s * 0.9, false)
+					elseif biome == "forest" or biome == "highland" or biome == "pines" then
 						if math.random() < 0.68 then
 							makePineTree(folder, x, z, s, false)
 						else
 							makeOakTree(folder, x, z, s, 1)
 						end
-					elseif biome == "steppe" then
+					elseif biome == "steppe" or biome == "desert" then
 						makeAcaciaTree(folder, x, z, s)
 					else
 						local roll = math.random()
@@ -394,22 +567,30 @@ local function buildTrees(map)
 				elseif bushes < BUSH_CAP and t == MapData.GRASS and math.random() < 0.01 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.7
-					local bCol = biome == "steppe" and Color3.fromRGB(184, 182, 74)
-						or (biome == "tundra" and Color3.fromRGB(178, 214, 224)
-						or Color3.fromRGB(72 + math.random(0, 28), 184 + math.random(0, 32), 74))
+					local bCol = (biome == "steppe" or biome == "desert") and Color3.fromRGB(184, 182, 74)
+						or (biome == "heath" and Color3.fromRGB(158, 102, 198))
+						or (biome == "sakura" and Color3.fromRGB(255, 178, 214))
+						or (biome == "autumn" and Color3.fromRGB(238, 134, 52))
+						or (biome == "ash" and Color3.fromRGB(92, 84, 98))
+						or ((biome == "tundra" or biome == "snow") and Color3.fromRGB(178, 214, 224))
+						or Color3.fromRGB(72 + math.random(0, 28), 184 + math.random(0, 32), 74)
 					decorPart(folder, Vector3.new(3.2 * s, 2.1 * s, 3.0 * s), Vector3.new(x, 0.9 * s, z), bCol, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 					bushes = bushes + 1
 				elseif props < PROP_CAP and (t == MapData.GRASS or t == MapData.FOREST) and math.random() < 0.011 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.85 + math.random() * 0.55
-					if biome == "tundra" then
+					if biome == "tundra" or biome == "snow" then
 						makeIceCrystal(folder, x, z, s)
-					elseif biome == "forest" then
+					elseif biome == "swamp" then
+						makeLilyPad(folder, x, z, s)
+					elseif biome == "forest" or biome == "autumn" or biome == "giants" then
 						if math.random() < 0.65 then
 							makeMushroom(folder, x, z, s)
 						else
 							makeStump(folder, x, z, s)
 						end
+					elseif biome == "ash" then
+						makeVolcanicSpire(folder, x, z, s * 0.55)
 					else
 						makeFlowerPatch(folder, x, z, s)
 					end
@@ -417,7 +598,7 @@ local function buildTrees(map)
 				elseif rocks < ROCK_CAP and (t == MapData.GRASS or t == MapData.SAND) and math.random() < 0.008 then
 					local biome = MapData.biomeAt(map, x, z)
 					local s = 0.8 + math.random() * 0.95
-					makeRock(folder, x, z, s, biome, biome == "highland" and math.random() < 0.3)
+					makeRock(folder, x, z, s, biome, (biome == "highland" or biome == "lakes") and math.random() < 0.3)
 					rocks = rocks + 1
 				end
 			end

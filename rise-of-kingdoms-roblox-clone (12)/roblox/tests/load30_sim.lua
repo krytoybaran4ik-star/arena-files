@@ -67,12 +67,12 @@ local function makeEnv()
 
 	local sharedFolder = makeNode("Shared")
 	local serverFolder = makeNode("Server")
-	for _, m in ipairs({ "Config", "Util", "MapData", "City", "Battle", "PartBudget" }) do
+	for _, m in ipairs({ "Config", "Util", "Tarveld30Layout", "MapData", "City", "Battle", "PartBudget" }) do
 		local node = { Name = m, Parent = sharedFolder }
 		sharedFolder._c[m] = node
 		sharedFolder[m] = node
 	end
-	for _, m in ipairs({ "Store", "Social", "Territory", "AllianceTerritory", "Altars", "FieldBattles", "Progress", "Session", "Match", "Snapshot" }) do
+	for _, m in ipairs({ "Store", "Social", "Territory", "AllianceTerritory", "Altars", "FieldBattles", "Gates", "Progress", "Session", "Match", "Snapshot" }) do
 		local node = { Name = m, Parent = serverFolder }
 		serverFolder._c[m] = node
 		serverFolder[m] = node
