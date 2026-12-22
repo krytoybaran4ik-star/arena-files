@@ -518,12 +518,12 @@ local evContest = Gates.tick(5, { [1] = { [aidB] = 500, [aidD] = 500 } }, Social
 check("Одновременная атака двух альянсов переводит ворота в 'contested', таймер стоит",
 	g1.state == "contested" and g1.contested == true and g1.progress == 0 and #evContest == 0)
 
--- 6) Отмена захвата: прогресс убывает, владение предыдущего владельца сохраняется!
-g1.ownerAlly = aidA; g1.state = "capturing"; g1.captureAlly = aidB; g1.progress = 20
-local evCancel = Gates.tick(10, {}, Social, isAlliedAid)
-check("При отмене захвата прогресс убывает и владение альянсом A сохраняется",
-	g1.ownerAlly == aidA and g1.progress < 20 and #evCancel == 0,
-	string.format("owner=%d progress=%.1f", g1.ownerAlly, g1.progress))
+-- 6) Отмена захвата: НЕПРЕРЫВНЫЙ таймер сбрасывается в 0, владение предыдущего владельца сохраняется!
+g1.ownerAlly = aidA; g1.state = "capturing"; g1.captureAlly = aidB; g1.progress = 20; g1.holdTime = 20; g1.cumProgress = 20
+local evCancel = Gates.tick(1, {}, Social, isAlliedAid)
+check("При отмене захвата непрерывный таймер сбрасывается в 0 и владение альянсом A сохраняется",
+	g1.ownerAlly == aidA and g1.progress == 0 and g1.holdTime == 0 and g1.captureAlly == 0 and #evCancel == 0,
+	string.format("owner=%d progress=%.1f cum=%.1f", g1.ownerAlly, g1.progress, g1.cumProgress))
 
 -- 7) Полный перехват ворот #0 альянсом B: 2 законные армии против гарнизона A -> таймер -> смена владельца -> разовая награда B!
 local gB_before = pEnemy.res.gold
@@ -565,6 +565,139 @@ check("Переподключение игрока #28 возвращает ег
 	Session.rtOf(28).plot == plot28 and Gates.garrisonCount(g0) == 0 and g0.ownerAlly == aidB,
 	string.format("plot=%d owner=%d gar=%d", Session.rtOf(28).plot, g0.ownerAlly, Gates.garrisonCount(g0)))
 
+---------------------------------------------------------------- 5. РЕГРЕССИОННЫЕ ТЕСТЫ ВОРОТ (непрерывный таймер, чужие задачи, сбой выплат, союзники)
+print("== 6.6.0 Tarveld30: регрессии механики ворот")
+
+-- 9) Армия с другой задачей рядом с пустыми воротами НЕ захватывает их и НЕ создаёт ложный contested
+local g2 = Gates.find(2)
+g2.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g2.troops[k] = 0 end
+g2.ownerAlly = 0; g2.state = "free"; g2.progress = 0; g2.holdTime = 0; g2.cumProgress = 0; g2.captureAlly = 0
+local bystander = {
+	id = 9991, role = "march", uid = 29, cmd = "bran",
+	troops = { inf = 500, arc = 0, cav = 0, siege = 0 },
+	init = { inf = 500, arc = 0, cav = 0, siege = 0 },
+	st = "wait", x = g2.x + 4, z = g2.z + 2,
+	kind = "node", tid = 1, -- другая задача (без captureGateId!)
+	cargo = { food = 0, wood = 0, stone = 0, gold = 0 },
+	lost = { inf = 0, arc = 0, cav = 0, siege = 0 },
+}
+local realCapturer = {
+	id = 9992, role = "march", uid = 1, cmd = "bran",
+	troops = { inf = 600, arc = 0, cav = 0, siege = 0 },
+	init = { inf = 600, arc = 0, cav = 0, siege = 0 },
+	st = "wait", x = g2.x, z = g2.z,
+	kind = "gate", tid = 2, captureGateId = 2,
+	cargo = { food = 0, wood = 0, stone = 0, gold = 0 },
+	lost = { inf = 0, arc = 0, cav = 0, siege = 0 },
+}
+-- Только посторонняя армия рядом
+Match.S.marches[#Match.S.marches + 1] = bystander
+for _ = 1, 10 do Match.tick(0.5) end
+check("Посторонняя армия рядом с воротами (без captureGateId) НЕ начинает захват",
+	g2.state == "free" and g2.progress == 0 and g2.captureAlly == 0 and g2.ownerAlly == 0)
+-- Законный захватчик + посторонняя вражеская армия рядом -> НЕ должно быть ложного contested!
+Match.S.marches[#Match.S.marches + 1] = realCapturer
+for _ = 1, 6 do Match.tick(0.5) end
+check("Посторонняя армия рядом НЕ создаёт ложный contested для законного захвата",
+	g2.state == "capturing" and not g2.contested and g2.captureAlly == aidA and g2.progress > 0,
+	string.format("state=%s contested=%s prog=%.1f", tostring(g2.state), tostring(g2.contested), g2.progress))
+-- Убираем обе временные армии и чистим g2
+for i = #Match.S.marches, 1, -1 do
+	if Match.S.marches[i].id == 9991 or Match.S.marches[i].id == 9992 then table.remove(Match.S.marches, i) end
+end
+
+-- 10) Прямой вызов Gates.capture / Gates.finishCapture ДО завершения 45 с ЗАПРЕЩЁН
+local g3 = Gates.find(3)
+g3.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g3.troops[k] = 0 end
+g3.ownerAlly = aidA; g3.state = "free"; g3.progress = 0; g3.holdTime = 0; g3.cumProgress = 0; g3.captureAlly = 0
+Gates.tick(44, { [3] = { [aidB] = 800 } }, Social, isAlliedAid)
+check("После 44 с непрерывного удержания ворота ещё НЕ захвачены (progress=44)",
+	g3.ownerAlly == aidA and g3.progress == 44 and g3.state == "capturing")
+local okEarly1, errEarly1 = Gates.capture(3, aidB, Social)
+local okEarly2, errEarly2 = Gates.finishCapture(g3, aidB, Social)
+check("Gates.capture и Gates.finishCapture запрещают смену владельца на 44-й секунде",
+	not okEarly1 and errEarly1 == "capture_timer_required" and not okEarly2 and errEarly2 == "capture_timer_required" and g3.ownerAlly == aidA)
+
+-- 11) Прерывание захвата на 44-й секунде сбрасывает непрерывный таймер в 0 (отдельно от cumProgress)
+Gates.tick(0.5, {}, Social, isAlliedAid)
+check("Уход захватчиков на 44-й секунде сбрасывает progress в 0, сохраняя cumProgress отдельно",
+	g3.ownerAlly == aidA and g3.progress == 0 and g3.holdTime == 0 and g3.captureAlly == 0 and g3.cumProgress == 44,
+	string.format("prog=%.1f cum=%.1f owner=%d", g3.progress, g3.cumProgress, g3.ownerAlly))
+-- Повторное удержание ещё 44 с НЕ должно суммироваться со старым (44+44=88) — нужно полные 45 с подряд!
+Gates.tick(44, { [3] = { [aidB] = 800 } }, Social, isAlliedAid)
+check("Повторное удержание 44 с после сброса НЕ завершает захват (нужны 45 с подряд)",
+	g3.ownerAlly == aidA and g3.progress == 44 and g3.cumProgress == 88)
+-- Спор на 44-й секунде тоже сбрасывает непрерывный таймер в 0!
+Gates.tick(0.5, { [3] = { [aidB] = 800, [aidD] = 400 } }, Social, isAlliedAid)
+check("Спор двух альянсов на 44-й секунде сбрасывает непрерывный таймер в 0",
+	g3.contested == true and g3.state == "contested" and g3.progress == 0 and g3.captureAlly == 0 and g3.ownerAlly == aidA)
+
+-- 12) Союзная коалиция: детерминированный выбор победителя и сброс при разрыве союза во время захвата
+local g4 = Gates.find(4)
+g4.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g4.troops[k] = 0 end
+g4.ownerAlly = 0; g4.state = "free"; g4.progress = 0; g4.holdTime = 0; g4.cumProgress = 0; g4.captureAlly = 0
+assert(Social.diplomacy(1, aidC, "ally") == nil or Social.diplomacy(1, aidC, "allied") == nil)
+-- При равной численности побеждает меньший allyId; при большей численности C (> A) побеждает C!
+Gates.tick(20, { [4] = { [aidA] = 400, [aidC] = 900 } }, Social, isAlliedAid)
+check("При одновременном удержании союзниками выбирается сильнейший (C: 900 > A: 400)",
+	g4.captureAlly == aidC and g4.progress == 20 and g4.state == "capturing",
+	string.format("captureAlly=%d prog=%.1f", g4.captureAlly, g4.progress))
+-- При разрыве союза A <-> C во время захвата ворота немедленно становятся contested, progress = 0!
+assert(Social.diplomacy(1, aidC, "neutral") == nil)
+Gates.tick(1, { [4] = { [aidA] = 400, [aidC] = 900 } }, Social, isAlliedAid)
+check("Разрыв союза во время захвата немедленно переводит ворота в contested и сбрасывает таймер",
+	g4.contested == true and g4.state == "contested" and g4.progress == 0 and g4.captureAlly == 0 and g4.ownerAlly == 0)
+
+-- 13) Временный сбой Social.payMembers: награда НЕ теряется, повторяется и доставляется всем участникам ровно 1 раз!
+local g5 = Gates.find(5)
+g5.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g5.troops[k] = 0 end
+g5.ownerAlly = 0; g5.state = "free"; g5.progress = 0; g5.holdTime = 0; g5.cumProgress = 0; g5.captureAlly = 0
+assert(Social.join(3, aidA) == nil)
+local p1GoldBeforeFail = pOwner.res.gold
+local p3GoldBeforeFail = pMember.res.gold
+local realPayMembers = Social.payMembers
+local failRemaining = 2
+local payCalls = 0
+Social.payMembers = function(aid, credit, warId, opts)
+	payCalls = payCalls + 1
+	if failRemaining > 0 then
+		failRemaining = failRemaining - 1
+		return false, "error"
+	end
+	return realPayMembers(aid, credit, warId, opts)
+end
+local evFailCap = Gates.tick(45, { [5] = { [aidA] = 1000 } }, Social, isAlliedAid)
+local rwKey5 = "gate:5:ev:" .. tostring(g5.captureSeq) .. ":" .. tostring(aidA)
+check("При сбое DataStore захват завершается, но награда остаётся в очереди повтора (не помечена выданной)",
+	#evFailCap == 1 and g5.ownerAlly == aidA and Gates.pendingRewards[rwKey5] ~= nil and not Gates.rewarded[rwKey5],
+	string.format("owner=%d calls=%d goldDelta=%d", g5.ownerAlly, payCalls, math.floor(pOwner.res.gold - p1GoldBeforeFail)))
+-- Игрок #3 временно выходит из игры во время сбоя DataStore
+local p3Obj = players[3]
+local p3Plot = Session.rtOf(3).plot
+Match.onLeave(3)
+Session.leave(p3Obj)
+-- Повтор №1 всё ещё падает -> остаётся в pendingRewards, 0 золота начислено
+Gates.tick(1, {}, Social, isAlliedAid)
+check("Повторная попытка при продолжающемся сбое сохраняет награду в очереди (0 дублей, 0 потерь)",
+	Gates.pendingRewards[rwKey5] ~= nil and not Gates.rewarded[rwKey5] and pOwner.res.gold == p1GoldBeforeFail)
+-- Повтор №2 — DataStore восстановился -> оба участника (#1 онлайн, #3 офлайн->переподключился) получают награду ровно 1 раз!
+Gates.tick(1, {}, Social, isAlliedAid)
+local p3Back = makePlayer(3, "Игрок3")
+Session.join(p3Back)
+Social.drainCredits(3)
+check("После восстановления DataStore награда доставлена всем участникам (#1 и переподключившемуся #3) ровно 1 раз",
+	Gates.pendingRewards[rwKey5] == nil and Gates.rewarded[rwKey5] == true
+	and pOwner.res.gold == p1GoldBeforeFail + 500
+	and Session.get(3).res.gold == p3GoldBeforeFail + 500
+	and Session.rtOf(3).plot == p3Plot,
+	string.format("p1Δ=%d p3Δ=%d", math.floor(pOwner.res.gold - p1GoldBeforeFail), math.floor(Session.get(3).res.gold - p3GoldBeforeFail)))
+-- Лишний повтор не даёт двойного начисления
+Gates.retryPendingRewards(Social)
+Gates.payCaptureReward(g5, aidA, Social, g5.captureSeq)
+check("Повторная доставка после успешной выплаты не вызывает двойного начисления",
+	pOwner.res.gold == p1GoldBeforeFail + 500 and Session.get(3).res.gold == p3GoldBeforeFail + 500)
+Social.payMembers = realPayMembers
+
 ---------------------------------------------------------------- 5. WORLD BASEPART BUDGET И SNAPSHOT
 print("== 6.6.0 Tarveld30: производительность World (BasePart/Light) и Snapshot")
 worldStats.parts, worldStats.lights, worldStats.billboards, worldStats.rects = 0, 0, 0, 0
@@ -579,9 +712,10 @@ local snap = Snapshot.world()
 check("Snapshot экспортирует mapProfile='tarveld30', 16 провинций и 30 проходов",
 	snap.mapProfile == "tarveld30" and #snap.provinces == 16 and #snap.gates == 30)
 local sg0 = snap.gates[1]
-check("Snapshot прохода экспортирует garrison/captureSeq/progress/needTime/contested",
+check("Snapshot прохода экспортирует garrison/captureSeq/progress/holdTime/cumProgress/needTime/contested",
 	sg0 and sg0.garrison ~= nil and sg0.garrisonCap ~= nil and sg0.garrisonArmies ~= nil
-	and sg0.captureSeq ~= nil and sg0.progress ~= nil and sg0.needTime ~= nil and sg0.contested ~= nil)
+	and sg0.captureSeq ~= nil and sg0.progress ~= nil and sg0.holdTime ~= nil
+	and sg0.cumProgress ~= nil and sg0.needTime ~= nil and sg0.contested ~= nil)
 
 print(string.format("\nИТОГ tarveld30_integration_sim: %d ok, %d fail", okCount, failCount))
 if failCount > 0 then

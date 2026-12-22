@@ -2326,16 +2326,18 @@ function Match.tick(dt)
 							retreat(m)
 						end
 					end
-				elseif m.st == "wait" and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
+				elseif m.st == "wait"
+					and not m.battle
+					and not m.fieldBattleId
+					and not m.garrisonGateId
+					and not m.altarId
+					and not m.siegeFlagId
+					and not m.siegeHqId
+					and not m.interceptId
+					and not m.reinforceBattleId
+					and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
 					gatePresence[g.id] = gatePresence[g.id] or {}
 					gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
-				end
-			elseif m.st == "wait" and aid ~= 0 and cnt > 0.5 and not m.altarId and not m.siegeFlagId and not m.siegeHqId then
-				for _, g in ipairs(Gates.list) do
-					if dist(m.x, m.z, g.x, g.z) <= touchR then
-						gatePresence[g.id] = gatePresence[g.id] or {}
-						gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
-					end
 				end
 			end
 		end

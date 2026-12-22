@@ -4687,6 +4687,7 @@ local Gates = {
 	list = {},
 	byId = {},
 	rewarded = {}, -- "gate:<id>:ev:<seq>:<aid>" = true (страховка от повторной выплаты)
+	pendingRewards = {}, -- "gate:<id>:ev:<seq>:<aid>" = { gateId, allyId, seq, rw, members, attempts }
 	map = nil,
 }
 
@@ -4741,6 +4742,7 @@ function Gates.init(map)
 	Gates.list = {}
 	Gates.byId = {}
 	Gates.rewarded = {}
+	Gates.pendingRewards = {}
 	Gates.map = map
 	if not map or not map.gates then
 		return
@@ -4766,7 +4768,9 @@ function Gates.init(map)
 			ownerAlly = 0,
 			captureAlly = 0,
 			captureSeq = 0,
-			progress = 0,
+			progress = 0, -- непрерывное удержание 0..needTime (сбрасывается при уходе/споре/разрыве союза)
+			holdTime = 0, -- зеркало progress для прозрачной телеметрии
+			cumProgress = 0, -- отдельный накопительный счётчик текущей осады (не влияет на таймер удержания)
 			needTime = needTime,
 			contested = false,
 			state = "guard", -- guard | free | capturing | contested | owned
@@ -4985,38 +4989,125 @@ function Gates.syncMap(map)
 	end
 end
 
--- Разовая выплата награды каждому участнику альянса за конкретное событие захвата (captureSeq).
-function Gates.payCaptureReward(g, allyId, socialRef, eventSeq)
-	if not g or not allyId or allyId == 0 then
-		return false, "invalid"
+local function snapshotAllianceMembers(socialRef, allyId)
+	if not socialRef or not allyId or allyId == 0 then
+		return nil
 	end
-	local seq = eventSeq or g.captureSeq or 1
-	local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(seq) .. ":" .. tostring(allyId)
-	if Gates.rewarded[rwKey] then
-		return false, "already_paid"
+	if type(socialRef.getAlliance) == "function" then
+		local ok, a = pcall(socialRef.getAlliance, allyId, false)
+		if ok and type(a) == "table" and type(a.members) == "table" and #a.members > 0 then
+			local copy = {}
+			for i, uid in ipairs(a.members) do copy[i] = uid end
+			return copy
+		end
 	end
-	if not socialRef or not socialRef.payMembers then
-		return false, "no_social"
-	end
+	return nil
+end
+
+local function makeGateReward(g)
 	local base = Config.GateReward or { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
 	local mul = g.tier == 3 and 1.8 or (g.tier == 2 and 1.3 or 1.0)
-	local rw = {
+	return {
 		score = math.floor((base.score or 450) * mul),
 		gold = math.floor((base.gold or 500) * mul),
 		food = math.floor((base.food or 800) * mul),
 		wood = math.floor((base.wood or 800) * mul),
 		stone = math.floor((base.stone or 600) * mul),
 	}
-	local okPay, status = socialRef.payMembers(allyId, rw, rwKey)
+end
+
+local function cloneReward(rw)
+	return {
+		score = rw.score,
+		gold = rw.gold,
+		food = rw.food,
+		wood = rw.wood,
+		stone = rw.stone,
+	}
+end
+
+local function resetHoldTimer(g)
+	g.progress = 0
+	g.holdTime = 0
+	g.captureAlly = 0
+end
+
+-- Разовая выплата награды каждому участнику альянса за конкретное событие захвата (captureSeq).
+-- При временном сбое Social.payMembers награда НЕ помечается выданной и сохраняется в Gates.pendingRewards
+-- для повторной идемпотентной доставки без двойного начисления.
+function Gates.payCaptureReward(g, allyId, socialRef, eventSeq, membersSnapshot)
+	if not g or not allyId or allyId == 0 then
+		return false, "invalid"
+	end
+	local seq = eventSeq or g.captureSeq or 1
+	local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(seq) .. ":" .. tostring(allyId)
+	if Gates.rewarded[rwKey] then
+		Gates.pendingRewards[rwKey] = nil
+		return false, "already_paid"
+	end
+	local pend = Gates.pendingRewards[rwKey]
+	local rw = (pend and pend.rw) or makeGateReward(g)
+	local members = membersSnapshot or (pend and pend.members) or snapshotAllianceMembers(socialRef, allyId)
+	if not socialRef or not socialRef.payMembers then
+		Gates.pendingRewards[rwKey] = {
+			gateId = g.id,
+			allyId = allyId,
+			seq = seq,
+			rw = cloneReward(rw),
+			members = members,
+			attempts = (pend and pend.attempts or 0) + 1,
+		}
+		return false, "no_social"
+	end
+	local opts = (members and #members > 0) and { members = members } or nil
+	local okCall, okPay, status = pcall(socialRef.payMembers, allyId, cloneReward(rw), rwKey, opts)
+	if not okCall then
+		okPay, status = false, "error"
+	end
 	if okPay or status == "already_paid" then
 		Gates.rewarded[rwKey] = true
+		Gates.pendingRewards[rwKey] = nil
 		return okPay == true, status or (okPay and "paid" or "already_paid")
 	end
+	-- Временный сбой DataStore/payMembers: сохраняем в очередь повтора с тем же rwKey и снимком участников!
+	Gates.pendingRewards[rwKey] = {
+		gateId = g.id,
+		allyId = allyId,
+		seq = seq,
+		rw = cloneReward(rw),
+		members = members,
+		attempts = (pend and pend.attempts or 0) + 1,
+		lastStatus = status or "error",
+	}
 	return false, status or "error"
 end
 
--- Завершение захвата по истечении таймера (либо после очистки обоих слоёв защиты).
-function Gates.finishCapture(g, allyId, socialRef, eventSeq)
+-- Повторная доставка отложенных наград за захват ворот после временного сбоя DataStore.
+function Gates.retryPendingRewards(socialRef)
+	if not socialRef or not socialRef.payMembers then
+		return 0
+	end
+	local keys = {}
+	for rwKey in pairs(Gates.pendingRewards) do
+		keys[#keys + 1] = rwKey
+	end
+	table.sort(keys)
+	local delivered = 0
+	for _, rwKey in ipairs(keys) do
+		local job = Gates.pendingRewards[rwKey]
+		if job then
+			local g = Gates.byId[job.gateId] or { id = job.gateId, tier = 1 }
+			local okPay, status = Gates.payCaptureReward(g, job.allyId, socialRef, job.seq, job.members)
+			if okPay or status == "already_paid" then
+				delivered = delivered + 1
+			end
+		end
+	end
+	return delivered
+end
+
+-- Внутренняя функция фиксации смены владельца. Вызывается ТОЛЬКО после полного непрерывного таймера.
+local function commitCapture(g, allyId, socialRef, eventSeq)
 	if not g then
 		return false, "Проход не найден"
 	end
@@ -5030,6 +5121,13 @@ function Gates.finishCapture(g, allyId, socialRef, eventSeq)
 	if Gates.garrisonCount(g) > 0 then
 		return false, "Сначала разбейте защитный гарнизон владельца"
 	end
+	if g.contested then
+		return false, "Проход оспаривается двумя альянсами"
+	end
+	local need = g.needTime or (Config.GateCaptureTime or 45)
+	if g.captureAlly ~= allyId or (g.progress or 0) < need then
+		return false, "capture_timer_required"
+	end
 	if g.ownerAlly == allyId then
 		return false, "already_owner"
 	end
@@ -5041,13 +5139,14 @@ function Gates.finishCapture(g, allyId, socialRef, eventSeq)
 	end
 	g.captureSeq = math.max(g.captureSeq or 0, seq)
 	g.ownerAlly = allyId
-	g.captureAlly = 0
-	g.progress = 0
+	resetHoldTimer(g)
+	g.cumProgress = 0
 	g.contested = false
 	g.state = "owned"
 	Gates.syncMap()
 
-	local okPay, status = Gates.payCaptureReward(g, allyId, socialRef, seq)
+	local members = snapshotAllianceMembers(socialRef, allyId)
+	local okPay, status = Gates.payCaptureReward(g, allyId, socialRef, seq, members)
 	return true, {
 		gate = g,
 		prevAlly = prevAlly,
@@ -5057,8 +5156,12 @@ function Gates.finishCapture(g, allyId, socialRef, eventSeq)
 	}
 end
 
--- Проверка захвата (НЕ допускает мгновенного захвата поверх охраны или гарнизона владельца,
--- а в обычной игре смена владельца идёт через Gates.tick с полным таймером Config.GateCaptureTime).
+-- Публичная обёртка: СТРОГО запрещает смену владельца до завершения непрерывного таймера Config.GateCaptureTime.
+function Gates.finishCapture(g, allyId, socialRef, eventSeq)
+	return commitCapture(g, allyId, socialRef, eventSeq)
+end
+
+-- Публичная проверка захвата: НИ ОДИН игровой вызов не может обойти охрану, гарнизон или непрерывный таймер.
 function Gates.capture(gateId, allyId, socialRef, eventSeq)
 	local g = Gates.byId[gateId]
 	if not g then
@@ -5073,7 +5176,7 @@ function Gates.capture(gateId, allyId, socialRef, eventSeq)
 	if g.ownerAlly == allyId and allyId ~= 0 then
 		return false, "already_owner"
 	end
-	return Gates.finishCapture(g, allyId, socialRef, eventSeq)
+	return commitCapture(g, allyId, socialRef, eventSeq)
 end
 
 -- Проверка, есть ли среди присутствующих альянсов пара НЕ союзников (спор за проход).
@@ -5088,20 +5191,45 @@ local function hasHostilePair(allies, isAllied)
 	return false
 end
 
--- Тик таймера захвата всех 30 ворот Tarveld30.
+-- Детерминированный выбор победителя коалиции дипломатических союзников:
+-- 1) если текущий g.captureAlly всё ещё в списке — сохраняем его (чтобы непрерывный таймер шёл без сброса);
+-- 2) иначе выбираем альянс с наибольшей численностью войск у ворот;
+-- 3) при точном равенстве — с наименьшим числовым allyId (независимо от порядка pairs()).
+local function pickCoalitionLeader(allies, pres, currentCaptureAlly)
+	for _, aid in ipairs(allies) do
+		if aid == currentCaptureAlly then
+			return aid
+		end
+	end
+	local bestAid = allies[1]
+	local bestCnt = (pres and pres[bestAid]) or 0
+	for i = 2, #allies do
+		local aid = allies[i]
+		local cnt = (pres and pres[aid]) or 0
+		if cnt > bestCnt or (cnt == bestCnt and aid < bestAid) then
+			bestAid = aid
+			bestCnt = cnt
+		end
+	end
+	return bestAid
+end
+
+-- Тик непрерывного таймера захвата всех 30 ворот Tarveld30 и повтора отложенных выплат.
 -- presenceByGate[gateId] = { [allyId] = troopCount }
 function Gates.tick(dt, presenceByGate, socialRef, isAllied)
+	-- Сначала пытаемся доставить любые ранее невыплаченные награды (идемпотентно, без дублей).
+	Gates.retryPendingRewards(socialRef)
+
 	local events = {}
 	local need = Config.GateCaptureTime or 45
-	local decay = Config.GateCaptureDecay or 0.75
 	for _, g in ipairs(Gates.list) do
 		g.needTime = need
 		Gates.syncGuard(g)
 		if g.guard > 0 then
 			g.state = "guard"
 			g.contested = false
-			g.captureAlly = 0
-			g.progress = 0
+			resetHoldTimer(g)
+			g.cumProgress = 0
 		else
 			local garCount = Gates.garrisonCount(g)
 			local pres = presenceByGate and presenceByGate[g.id] or nil
@@ -5113,9 +5241,10 @@ function Gates.tick(dt, presenceByGate, socialRef, isAllied)
 					end
 				end
 			end
+			table.sort(allies)
 
 			if garCount > 0 then
-				-- Живой гарнизон владельца полностью блокирует захват и сбрасывает прогресс.
+				-- Живой гарнизон владельца полностью блокирует захват и сбрасывает непрерывный таймер.
 				local hostileAtGate = false
 				for _, aid in ipairs(allies) do
 					if not canCoalition(aid, g.ownerAlly, isAllied) then
@@ -5124,51 +5253,41 @@ function Gates.tick(dt, presenceByGate, socialRef, isAllied)
 					end
 				end
 				g.contested = hostileAtGate
-				g.progress = math.max(0, g.progress - dt * decay * 1.5)
-				if g.progress <= 0 then
-					g.captureAlly = 0
-				end
+				resetHoldTimer(g)
 				g.state = hostileAtGate and "contested" or "owned"
 			elseif #allies == 0 then
-				-- Захват отменён или захватчики ушли/погибли: прогресс убывает, владение СОХРАНЯЕТСЯ.
+				-- Захват прерван / захватчики ушли: НЕПРЕРЫВНЫЙ таймер сбрасывается в 0, владение СОХРАНЯЕТСЯ.
 				g.contested = false
-				g.progress = math.max(0, g.progress - dt * decay)
-				if g.progress <= 0 then
-					g.captureAlly = 0
-					g.state = (g.ownerAlly ~= 0) and "owned" or "free"
-				end
+				resetHoldTimer(g)
+				g.state = (g.ownerAlly ~= 0) and "owned" or "free"
 			elseif hasHostilePair(allies, isAllied) then
-				-- Одновременная атака двух враждебных/несоюзных альянсов (либо владелец спорит снаружи).
+				-- Спор двух несоюзных альянсов (или разрыв союза во время захвата):
+				-- непрерывный таймер СБРАСЫВАЕТСЯ в 0, никто не захватывает ворота!
 				g.contested = true
+				resetHoldTimer(g)
 				g.state = "contested"
 			else
-				-- Присутствует ровно один альянс или коалиция дипломатических союзников.
-				local leadAid = allies[1]
-				-- Если ворота уже принадлежат этому альянсу или его союзнику — сохраняем владение.
-				if g.ownerAlly ~= 0 and canCoalition(leadAid, g.ownerAlly, isAllied) then
+				-- Присутствует ровно один альянс либо устойчивая коалиция дипломатических союзников.
+				local ownerPresent = (g.ownerAlly ~= 0) and canCoalition(allies[1], g.ownerAlly, isAllied)
+				if ownerPresent then
+					-- Только владелец или его союзники: непрерывный враждебный таймер сбрасывается, владение сохраняется.
 					g.contested = false
-					g.progress = math.max(0, g.progress - dt * decay * 2)
-					if g.progress <= 0 then
-						g.captureAlly = 0
-					end
+					resetHoldTimer(g)
 					g.state = "owned"
 				else
-					-- Стабильно выбираем одного лидера коалиции (приоритет текущему captureAlly).
-					for _, aid in ipairs(allies) do
-						if aid == g.captureAlly then
-							leadAid = aid
-							break
-						end
-					end
+					local leadAid = pickCoalitionLeader(allies, pres, g.captureAlly)
 					if g.captureAlly ~= leadAid then
 						g.captureAlly = leadAid
 						g.progress = 0
+						g.holdTime = 0
 					end
 					g.contested = false
 					g.state = "capturing"
 					g.progress = math.min(need, g.progress + dt)
+					g.holdTime = g.progress
+					g.cumProgress = (g.cumProgress or 0) + dt
 					if g.progress >= need then
-						local okCap, info = Gates.finishCapture(g, leadAid, socialRef)
+						local okCap, info = commitCapture(g, leadAid, socialRef)
 						if okCap and info then
 							events[#events + 1] = {
 								kind = "captured",
@@ -5206,6 +5325,8 @@ function Gates.snapshot()
 			captureAlly = g.captureAlly,
 			captureSeq = g.captureSeq or 0,
 			progress = math.floor((g.progress or 0) + 0.5),
+			holdTime = math.floor((g.holdTime or g.progress or 0) + 0.5),
+			cumProgress = math.floor((g.cumProgress or 0) + 0.5),
 			needTime = g.needTime or (Config.GateCaptureTime or 45),
 			contested = g.contested == true,
 			guard = g.guard,
@@ -7839,16 +7960,18 @@ function Match.tick(dt)
 							retreat(m)
 						end
 					end
-				elseif m.st == "wait" and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
+				elseif m.st == "wait"
+					and not m.battle
+					and not m.fieldBattleId
+					and not m.garrisonGateId
+					and not m.altarId
+					and not m.siegeFlagId
+					and not m.siegeHqId
+					and not m.interceptId
+					and not m.reinforceBattleId
+					and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
 					gatePresence[g.id] = gatePresence[g.id] or {}
 					gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
-				end
-			elseif m.st == "wait" and aid ~= 0 and cnt > 0.5 and not m.altarId and not m.siegeFlagId and not m.siegeHqId then
-				for _, g in ipairs(Gates.list) do
-					if dist(m.x, m.z, g.x, g.z) <= touchR then
-						gatePresence[g.id] = gatePresence[g.id] or {}
-						gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
-					end
 				end
 			end
 		end
