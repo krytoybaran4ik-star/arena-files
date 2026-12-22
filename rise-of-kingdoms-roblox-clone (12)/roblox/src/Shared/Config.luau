@@ -526,5 +526,12 @@ Config.GateGuardMix = { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
 Config.GateReward = { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
 Config.GateOpenToAllies = true
 Config.GateThroatHalfCells = 1 -- узкий проём 3 клетки (~24 студа), герметично перекрываемый воротами
+Config.GateCaptureTime = 45 -- секунд непрерывного неспорного удержания пустых ворот для захвата
+Config.GateCaptureDecay = 0.75 -- скорость сброса прогресса при отмене/отсутствии захватчиков
+Config.GateGarrisonMaxArmies = 4 -- макс. реальных армий альянса в гарнизоне одних ворот
+Config.GateGarrisonCap = 4000 -- базовый предел численности гарнизона ворот (× множитель уровня)
+Config.GateGarrisonTierMul = { [1] = 1.0, [2] = 1.25, [3] = 1.5 }
+Config.GateTowerDps = { [1] = 4, [2] = 8, [3] = 14 } -- оборонительные башни ворот поддерживают гарнизон владельца
+Config.GateTouchRadius = 38 -- радиус контроля ворот для боя/захвата
 
 return Config

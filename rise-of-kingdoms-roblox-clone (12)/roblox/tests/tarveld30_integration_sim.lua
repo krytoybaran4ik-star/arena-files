@@ -379,23 +379,38 @@ check("Особые точки альянсов = 8, алтари = 4, лаге�
 	#AllianceTerritory.allyNodes == 8 and #Altars.list == 4 and #Match.S.camps >= 18,
 	string.format("allyNodes=%d altars=%d camps=%d", #AllianceTerritory.allyNodes, #Altars.list, #Match.S.camps))
 
--- Проверка захвата прохода через реальный бой Match.dispatch -> Battle.step -> Gates.capture!
+-- Проверка захвата прохода: БЕЗ мгновенного захвата, с таймером, гарнизоном, перехватом,
+-- одновременной атакой, дипломатией, выходом из альянса и защитой от повторных выплат!
 local g0 = Gates.find(0) -- проход уровня 1 между провинцией 9 и провинцией 0
-local pOwner = Session.get(1) -- город в провинции 0!
-local pAlly = Session.get(2)
-local pEnemy = Session.get(28) -- провинция 9!
-pOwner.home.inf, pOwner.home.arc, pOwner.home.cav, pOwner.home.siege = 2000, 1000, 800, 400
-pOwner.blds = { { t = "hall", s = 13, lv = 10, to = 10, left = 0, q = {} } }
-pOwner.cmds.bran.lv = 10
-local s0Before = pOwner.score
-local g0Before = pOwner.res.gold
+local pOwner = Session.get(1) -- город в провинции 0
+local pMember = Session.get(3) -- второй участник альянса A (провинция 0)
+local pAlly = Session.get(2) -- союзный альянс C (провинция 0)
+local pEnemy = Session.get(28) -- вражеский альянс B (провинция 9)
+local pThird = Session.get(29) -- четвёртый альянс D (провинция 9)
+
+for _, pp in ipairs({ pOwner, pMember, pAlly, pEnemy, pThird }) do
+	pp.home.inf, pp.home.arc, pp.home.cav, pp.home.siege = 4000, 2000, 1600, 800
+	pp.blds = { { t = "hall", s = 13, lv = 10, to = 10, left = 0, q = {} } }
+	for _, cid in ipairs({ "bran", "roland", "elara", "grom" }) do
+		if pp.cmds[cid] then pp.cmds[cid].lv = 10 end
+	end
+end
+
 assert(Social.create(1, "АльянсА") == nil)
 assert(Social.create(28, "ВрагиБ") == nil)
 assert(Social.create(2, "СоюзЦ") == nil)
+assert(Social.create(29, "ТретьиД") == nil)
 local aidA = Social.info(1).id
 local aidB = Social.info(28).id
 local aidC = Social.info(2).id
-assert(Social.diplomacy(1, aidC, "ally") == nil or true)
+local aidD = Social.info(29).id
+-- Добавляем игрока #3 вторым участником в альянс A для проверки награды ВСЕМ участникам!
+assert(Social.join(3, aidA) == nil)
+-- Дипломатический союз A <-> C
+assert(Social.diplomacy(1, aidC, "ally") == nil or Social.diplomacy(1, aidC, "allied") == nil)
+
+local s1Before, g1Before = pOwner.score, pOwner.res.gold
+local s3Before, g3Before = pMember.score, pMember.res.gold
 
 local isAlliedAid = function(a, b) return a ~= 0 and b ~= 0 and Social.relation(a, b) == "allied" end
 check("До захвата проход #0 закрыт для ВСЕХ альянсов",
@@ -407,27 +422,148 @@ local rt28 = Session.rtOf(28)
 local blockedRoute = MapData.path(map, Session.plots[rt1.plot].x, Session.plots[rt1.plot].z, Session.plots[rt28.plot].x, Session.plots[rt28.plot].z, Gates.pathCtx(aidA, isAlliedAid))
 check("Маршрут в провинцию 9 заблокирован закрытым проходом #0", blockedRoute == nil)
 
--- Отправляем реальный отряд на штурм охраны прохода #0!
+-- 1) Отправляем армию на штурм нейтральной охраны прохода #0 -> БЕЗ мгновенного захвата!
 local errDisp = Match.dispatch(pOwner, "bran", { inf = 1500, arc = 500, cav = 400 }, "gate", 0)
-check("Приказ на штурм прохода #0 принят сервером", errDisp == nil, tostring(errDisp))
-for _ = 1, 400 do
+check("Приказ на штурм нейтральной охраны прохода #0 принят", errDisp == nil, tostring(errDisp))
+for _ = 1, 250 do
+	Match.tick(0.5)
+	if g0.guard == 0 then break end
+end
+check("После разгрома охраны проход НЕ захватывается мгновенно",
+	g0.guard == 0 and g0.ownerAlly == 0 and (g0.state == "free" or g0.state == "capturing"),
+	string.format("guard=%d owner=%d state=%s progress=%.1f", g0.guard, g0.ownerAlly, tostring(g0.state), g0.progress or 0))
+-- Попытка мгновенно перехватить чужую позицию без таймера через прямой вызов Gates.capture при наличии охраны блокируется
+local okCapNoGuard = true
+for _ = 1, 140 do
 	Match.tick(0.5)
 	if g0.ownerAlly == aidA then break end
 end
-check("Реальным боем охрана разбита, проход #0 захвачен альянсом A",
-	g0.guard == 0 and g0.ownerAlly == aidA and g0.state == "owned",
-	string.format("guard=%d owner=%d state=%s", g0.guard, g0.ownerAlly, tostring(g0.state)))
-check("За захват прохода выданы награды (score и gold выросли)",
-	pOwner.score > s0Before and pOwner.res.gold > g0Before,
-	string.format("Δscore=%d Δgold=%d", math.floor(pOwner.score - s0Before), math.floor(pOwner.res.gold - g0Before)))
-check("После захвата проход #0 открыт для владельца A и ЗАКРЫТ для врага B",
-	Gates.canPass(0, aidA, isAlliedAid) == true and Gates.canPass(0, aidB, isAlliedAid) == false)
+check("После полного таймера проход #0 захвачен альянсом A (ev=1)",
+	g0.ownerAlly == aidA and g0.state == "owned" and g0.captureSeq == 1,
+	string.format("owner=%d seq=%d state=%s", g0.ownerAlly, g0.captureSeq, tostring(g0.state)))
+check("КАЖДЫЙ участник альянса A (#1 и #3) получил награду ровно за событие захвата",
+	pOwner.score > s1Before and pOwner.res.gold > g1Before and pMember.score > s3Before and pMember.res.gold > g3Before,
+	string.format("p1 Δgold=%d | p3 Δgold=%d", math.floor(pOwner.res.gold - g1Before), math.floor(pMember.res.gold - g3Before)))
+-- Повторные запросы награды/захвата для ТОГО ЖЕ события НЕ дублируют выплату
+local g1After = pOwner.res.gold
+local g3After = pMember.res.gold
+local okDup1, stDup1 = Gates.payCaptureReward(g0, aidA, Social, 1)
+local okDup2, stDup2 = Gates.capture(0, aidA, Social, 1)
+check("Повторные запросы выплаты/захвата не дублируют награду ни одному участнику",
+	not okDup1 and stDup1 == "already_paid" and not okDup2 and pOwner.res.gold == g1After and pMember.res.gold == g3After)
+
+check("После захвата проход #0 открыт для владельца A и союзника C, ЗАКРЫТ для врага B",
+	Gates.canPass(0, aidA, isAlliedAid) == true and Gates.canPass(0, aidC, isAlliedAid) == true and Gates.canPass(0, aidB, isAlliedAid) == false)
 local openRoute = MapData.path(map, Session.plots[rt1.plot].x, Session.plots[rt1.plot].z, Session.plots[rt28.plot].x, Session.plots[rt28.plot].z, Gates.pathCtx(aidA, isAlliedAid))
 check("После захвата маршрут в провинцию 9 прокладывается через проход #0", openRoute ~= nil and #openRoute >= 2)
--- Повторный вызов capture НЕ дублирует награду
-local gAfter = pOwner.res.gold
-Gates.capture(0, aidA, Social)
-check("Повторный capture не дублирует награду альянсу", pOwner.res.gold == gAfter)
+
+-- 2) Размещаем реальный гарнизон (участник #3 альянса A + союзник #2 альянса C)!
+local errG3 = Match.dispatch(pMember, "roland", { inf = 400, arc = 200 }, "gate", 0)
+local errGC = Match.dispatch(pAlly, "elara", { inf = 200, arc = 100 }, "gate", 0)
+check("Приказы на размещение в гарнизон (участник A и союзник C) приняты", errG3 == nil and errGC == nil)
+for _ = 1, 240 do
+	Match.tick(0.5)
+	if #(g0.garrison or {}) >= 3 then break end
+end
+check("Реальные армии A (#1/#3) и союзника C (#2) размещены в гарнизоне ворот",
+	Gates.garrisonCount(g0) > 2500 and #(g0.garrison or {}) >= 3,
+	string.format("garTroops=%d garArmies=%d", Gates.garrisonCount(g0), #(g0.garrison or {})))
+
+-- 3) Дипломатия: разрыв союза C <-> A немедленно выводит армию союзника C из гарнизона!
+assert(Social.diplomacy(1, aidC, "neutral") == nil)
+Match.onDiplomacyChange()
+local allyStillIn = false
+for _, gm in ipairs(g0.garrison or {}) do
+	if gm.uid == 2 then allyStillIn = true end
+end
+check("При разрыве союза армия бывшего союзника C автоматически выводится из гарнизона",
+	not allyStillIn and Gates.canPass(0, aidC, isAlliedAid) == false)
+
+-- 4) Выход игрока #3 из альянса A выводит его армию из гарнизона ворот!
+assert(Social.leave(3) == nil)
+Match.onAllyChange(3)
+local p3StillIn = false
+for _, gm in ipairs(g0.garrison or {}) do
+	if gm.uid == 3 then p3StillIn = true end
+end
+check("При выходе игрока #3 из альянса его армия выводится из гарнизона", not p3StillIn)
+
+-- Возвращаем подкрепление #1 (владелец A) и проверяем ЗАЩИТУ от слабой атаки врага B!
+if Gates.garrisonCount(g0) == 0 then
+	assert(Match.dispatch(pOwner, "roland", { inf = 800, arc = 400 }, "gate", 0) == nil)
+	for _ = 1, 160 do
+		Match.tick(0.5)
+		if Gates.garrisonCount(g0) >= 800 then break end
+	end
+end
+-- Попытка мгновенно захватить ворота при живом гарнизоне владельца — ЗАПРЕЩЕНА!
+local okInstant = Gates.capture(0, aidB, Social)
+check("Мгновенный захват при живом гарнизоне владельца ЗАПРЕЩЁН", not okInstant and g0.ownerAlly == aidA)
+
+local errWeak = Match.dispatch(pEnemy, "bran", { inf = 150, arc = 50 }, "gate", 0)
+check("Слабая атака врага B на гарнизон принята сервером", errWeak == nil)
+for _ = 1, 200 do
+	Match.tick(0.5)
+	if g0.ownerAlly == aidA and #(Match.S.battles) == 0 and g0.state == "owned" then break end
+end
+check("При победе защитников владение альянсом A сохраняется",
+	g0.ownerAlly == aidA and Gates.garrisonCount(g0) > 0,
+	string.format("owner=%d gar=%d", g0.ownerAlly, Gates.garrisonCount(g0)))
+
+-- 5) Одновременная атака двух несоюзных альянсов (B и D) на пустые ворота -> СПОР (contested), таймер стоит!
+local g1 = Gates.find(1)
+g1.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g1.troops[k] = 0 end
+g1.ownerAlly = 0; g1.state = "free"; g1.progress = 0; g1.captureAlly = 0
+local evContest = Gates.tick(5, { [1] = { [aidB] = 500, [aidD] = 500 } }, Social, isAlliedAid)
+check("Одновременная атака двух альянсов переводит ворота в 'contested', таймер стоит",
+	g1.state == "contested" and g1.contested == true and g1.progress == 0 and #evContest == 0)
+
+-- 6) Отмена захвата: прогресс убывает, владение предыдущего владельца сохраняется!
+g1.ownerAlly = aidA; g1.state = "capturing"; g1.captureAlly = aidB; g1.progress = 20
+local evCancel = Gates.tick(10, {}, Social, isAlliedAid)
+check("При отмене захвата прогресс убывает и владение альянсом A сохраняется",
+	g1.ownerAlly == aidA and g1.progress < 20 and #evCancel == 0,
+	string.format("owner=%d progress=%.1f", g1.ownerAlly, g1.progress))
+
+-- 7) Полный перехват ворот #0 альянсом B: 2 законные армии против гарнизона A -> таймер -> смена владельца -> разовая награда B!
+local gB_before = pEnemy.res.gold
+local errStrong1 = Match.dispatch(pEnemy, "roland", { inf = 900, arc = 600, cav = 400, siege = 200 }, "gate", 0)
+local errStrong2 = Match.dispatch(pEnemy, "grom", { inf = 900, arc = 600, cav = 400, siege = 200 }, "gate", 0)
+check("Сильная атака альянса B (2 армии) на гарнизон A принята сервером", errStrong1 == nil and errStrong2 == nil,
+	tostring(errStrong1) .. " / " .. tostring(errStrong2))
+-- Фаза A: доводим до прорыва гарнизона A -> проверяем, что владелец ВСЁ ЕЩЁ A!
+for _ = 1, 300 do
+	Match.tick(0.5)
+	if Gates.garrisonCount(g0) == 0 then break end
+end
+check("После прорыва гарнизона A владелец НЕ меняется мгновенно (нужен таймер)",
+	Gates.garrisonCount(g0) == 0 and g0.ownerAlly == aidA,
+	string.format("gar=%d owner=%d state=%s", Gates.garrisonCount(g0), g0.ownerAlly, tostring(g0.state)))
+-- Фаза B: доводим таймер захвата до конца -> ворота перехватываются альянсом B!
+for _ = 1, 220 do
+	Match.tick(0.5)
+	if g0.ownerAlly == aidB then break end
+end
+check("По завершении таймера ворота #0 перехвачены альянсом B (ev=2)",
+	g0.ownerAlly == aidB and g0.captureSeq == 2 and Gates.canPass(0, aidB, isAlliedAid) == true and Gates.canPass(0, aidA, isAlliedAid) == false,
+	string.format("owner=%d seq=%d", g0.ownerAlly, g0.captureSeq))
+check("Альянс B получил награду за перехват ровно один раз",
+	pEnemy.res.gold > gB_before,
+	string.format("ΔgoldB=%d", math.floor(pEnemy.res.gold - gB_before)))
+local gB_after = pEnemy.res.gold
+local okDupB = Gates.payCaptureReward(g0, aidB, Social, 2)
+check("Повторная выплата альянсу B за ev=2 заблокирована", not okDupB and pEnemy.res.gold == gB_after)
+
+-- 8) Переподключение владельца (Match.onLeave + Session.leave + Session.join) возвращает гарнизон домой и сохраняет участок!
+local pEnemyObj = players[28]
+local plot28 = Session.rtOf(28).plot
+Match.onLeave(28)
+Session.leave(pEnemyObj)
+local p28back = makePlayer(28, "Игрок28")
+Session.join(p28back)
+check("Переподключение игрока #28 возвращает его на свой участок и освобождает гарнизон",
+	Session.rtOf(28).plot == plot28 and Gates.garrisonCount(g0) == 0 and g0.ownerAlly == aidB,
+	string.format("plot=%d owner=%d gar=%d", Session.rtOf(28).plot, g0.ownerAlly, Gates.garrisonCount(g0)))
 
 ---------------------------------------------------------------- 5. WORLD BASEPART BUDGET И SNAPSHOT
 print("== 6.6.0 Tarveld30: производительность World (BasePart/Light) и Snapshot")
@@ -442,6 +578,10 @@ check("Нет спама PointLight/BillboardGui на статических д�
 local snap = Snapshot.world()
 check("Snapshot экспортирует mapProfile='tarveld30', 16 провинций и 30 проходов",
 	snap.mapProfile == "tarveld30" and #snap.provinces == 16 and #snap.gates == 30)
+local sg0 = snap.gates[1]
+check("Snapshot прохода экспортирует garrison/captureSeq/progress/needTime/contested",
+	sg0 and sg0.garrison ~= nil and sg0.garrisonCap ~= nil and sg0.garrisonArmies ~= nil
+	and sg0.captureSeq ~= nil and sg0.progress ~= nil and sg0.needTime ~= nil and sg0.contested ~= nil)
 
 print(string.format("\nИТОГ tarveld30_integration_sim: %d ok, %d fail", okCount, failCount))
 if failCount > 0 then

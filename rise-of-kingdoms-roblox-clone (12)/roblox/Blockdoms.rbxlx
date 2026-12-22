@@ -1164,6 +1164,13 @@ Config.GateGuardMix = { inf = 0.45, arc = 0.25, cav = 0.20, siege = 0.10 }
 Config.GateReward = { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
 Config.GateOpenToAllies = true
 Config.GateThroatHalfCells = 1 -- узкий проём 3 клетки (~24 студа), герметично перекрываемый воротами
+Config.GateCaptureTime = 45 -- секунд непрерывного неспорного удержания пустых ворот для захвата
+Config.GateCaptureDecay = 0.75 -- скорость сброса прогресса при отмене/отсутствии захватчиков
+Config.GateGarrisonMaxArmies = 4 -- макс. реальных армий альянса в гарнизоне одних ворот
+Config.GateGarrisonCap = 4000 -- базовый предел численности гарнизона ворот (× множитель уровня)
+Config.GateGarrisonTierMul = { [1] = 1.0, [2] = 1.25, [3] = 1.5 }
+Config.GateTowerDps = { [1] = 4, [2] = 8, [3] = 14 } -- оборонительные башни ворот поддерживают гарнизон владельца
+Config.GateTouchRadius = 38 -- радиус контроля ворот для боя/захвата
 
 return Config
 ]]></ProtectedString>
@@ -3709,6 +3716,9 @@ handlers.ally_leave = function(p)
 	if err then
 		return err
 	end
+	if Match.onAllyChange then
+		Match.onAllyChange(p.uid)
+	end
 	return nil, "Вы вышли из альянса"
 end
 
@@ -3870,6 +3880,9 @@ handlers.diplo = function(p, _, otherId, state)
 	if err then
 		return err
 	end
+	if Match.onDiplomacyChange then
+		Match.onDiplomacyChange()
+	end
 	local msg = state == "war" and "Война альянсов объявлена" or state == "allied" and "Союз заключён" or "Мир подписан"
 	return nil, msg
 end
@@ -3882,6 +3895,9 @@ handlers.ally_kick = function(p, _, uid)
 	local err = Social.kick(p.uid, tid)
 	if err then
 		return err
+	end
+	if Match.onAllyChange then
+		Match.onAllyChange(tid)
 	end
 	return nil, "Участник исключён из альянса"
 end
@@ -4647,10 +4663,20 @@ return FieldBattles
           <ProtectedString name="Source"><![CDATA[--[[
 	Blockdoms 6.6.0 — стратегические проходы Tarveld30 (ServerScriptService/Server/Gates).
 	• 30 проходов (10 уровня 1, 15 уровня 2, 5 уровня 3), соединяющих 16 провинций.
-	• Каждый проход имеет реальную нейтральную охрану (Battle.step), блокирует проход
-	  через горный хребет (MapData.passable / MapData.path), захватывается альянсом и
-	  открывается только для альянса-владельца и его дипломатических союзников.
-	• Серверная проверка маршрутов, захвата, прав доступа и наград (через Social.payMembers).
+	• Состояния прохода:
+	    guard     — стоит первоначальная нейтральная охрана (захват невозможен);
+	    free      — охрана уничтожена, владельца нет (нужен таймер захвата);
+	    capturing — один альянс (или коалиция союзников) ведёт непрерывный захват;
+	    contested — спор между двумя враждебными/несоюзными альянсами (таймер стоит);
+	    owned     — принадлежит альянсу; владелец и союзники могут размещать гарнизон.
+	• Гарнизон состоит из РЕАЛЬНЫХ армий (march) участников альянса-владельца или его
+	  дипломатических союзников.
+	• Запрещён мгновенный захват поверх нейтральной охраны ИЛИ живого гарнизона владельца.
+	  Смена владельца происходит ТОЛЬКО по завершении непрерывного неспорного таймера
+	  Config.GateCaptureTime при нулевом гарнизоне.
+	• При отмене захвата, победе защитников или уходе захватчиков владение сохраняется.
+	• Награда за событие захвата (captureSeq) выдаётся КАЖДОМУ участнику победившего
+	  альянса ровно один раз через Social.payMembers с ключом "gate:<id>:ev:<seq>:<aid>".
 ]]
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
@@ -4660,7 +4686,7 @@ local Battle = require(Shared:WaitForChild("Battle"))
 local Gates = {
 	list = {},
 	byId = {},
-	rewarded = {}, -- "gate:<id>:<aid>" = true (страховка от дубля)
+	rewarded = {}, -- "gate:<id>:ev:<seq>:<aid>" = true (страховка от повторной выплаты)
 	map = nil,
 }
 
@@ -4679,6 +4705,38 @@ local function makeGuardTroops(total)
 	return t
 end
 
+local function removeFromList(list, item)
+	for i = #list, 1, -1 do
+		if list[i] == item then
+			table.remove(list, i)
+			return true
+		end
+	end
+	return false
+end
+
+local function isInList(list, item)
+	for _, v in ipairs(list) do
+		if v == item then
+			return true
+		end
+	end
+	return false
+end
+
+local function canCoalition(a, b, isAllied)
+	if not a or not b or a == 0 or b == 0 then
+		return false
+	end
+	if a == b then
+		return true
+	end
+	if Config.GateOpenToAllies ~= false and isAllied and isAllied(a, b) then
+		return true
+	end
+	return false
+end
+
 function Gates.init(map)
 	Gates.list = {}
 	Gates.byId = {}
@@ -4689,6 +4747,7 @@ function Gates.init(map)
 	end
 	local troopsByTier = Config.GateGuardTroops or { [1] = 600, [2] = 1100, [3] = 1900 }
 	local lvByTier = Config.GateGuardLv or { [1] = 4, [2] = 6, [3] = 8 }
+	local needTime = Config.GateCaptureTime or 45
 	for _, gm in ipairs(map.gates) do
 		local tier = gm.tier or 1
 		local guardMax = math.floor(troopsByTier[tier] or 600)
@@ -4705,12 +4764,18 @@ function Gates.init(map)
 			nz = gm.nz or 0,
 			angle = gm.angle or 0,
 			ownerAlly = 0,
-			state = "guard", -- guard | owned
+			captureAlly = 0,
+			captureSeq = 0,
+			progress = 0,
+			needTime = needTime,
+			contested = false,
+			state = "guard", -- guard | free | capturing | contested | owned
 			guard = guardMax,
 			guardMax = guardMax,
 			troops = makeGuardTroops(guardMax),
+			garrison = {}, -- реальные армии (march) владельца и его союзников
 			wall = 0,
-			tower = 0,
+			tower = (Config.GateTowerDps and Config.GateTowerDps[tier]) or 0,
 			lv = lv,
 			mulAtk = 1 + 0.03 * lv,
 			cells = gm.cells or {},
@@ -4733,6 +4798,144 @@ function Gates.syncGuard(g)
 		g.guard = n <= 0.5 and 0 or math.floor(n + 0.5)
 	end
 	return g.guard
+end
+
+function Gates.garrisonCap(g)
+	if not g then return 0 end
+	local base = Config.GateGarrisonCap or 2400
+	local muls = Config.GateGarrisonTierMul or { [1] = 1.0, [2] = 1.25, [3] = 1.5 }
+	return math.floor(base * (muls[g.tier or 1] or 1.0))
+end
+
+function Gates.garrisonMaxArmies()
+	return Config.GateGarrisonMaxArmies or 4
+end
+
+-- Удаляет мёртвые/выбывшие армии из гарнизона; возвращает актуальное число живых бойцов.
+function Gates.garrisonCount(g)
+	if not g or not g.garrison then return 0 end
+	local total = 0
+	for i = #g.garrison, 1, -1 do
+		local m = g.garrison[i]
+		local cnt = (m and m.troops) and Battle.count(m.troops) or 0
+		if not m or m.dead or m.garrisonGateId ~= g.id or cnt <= 0.5 then
+			if m and m.garrisonGateId == g.id then
+				m.garrisonGateId = nil
+			end
+			table.remove(g.garrison, i)
+		else
+			total = total + cnt
+		end
+	end
+	return total <= 0.5 and 0 or math.floor(total + 0.5)
+end
+
+-- Проверяет, может ли армия альянса allyId занять место в гарнизоне ворот g.
+function Gates.canGarrison(g, m, allyId, isAllied)
+	if not g or not m then
+		return false, "Проход не найден"
+	end
+	if g.guard > 0 then
+		return false, "Сначала разбейте нейтральную охрану прохода"
+	end
+	if g.ownerAlly == 0 then
+		return false, "Проход ещё не захвачен альянсом"
+	end
+	if not canCoalition(allyId, g.ownerAlly, isAllied) then
+		return false, "Гарнизон доступен только владельцу прохода и его союзникам"
+	end
+	if isInList(g.garrison, m) then
+		return true
+	end
+	Gates.garrisonCount(g)
+	if #g.garrison >= Gates.garrisonMaxArmies() then
+		return false, "Гарнизон прохода заполнен (максимум армий)"
+	end
+	local addN = Battle.count(m.troops)
+	if addN <= 0.5 then
+		return false, "В армии нет живых войск"
+	end
+	local cap = Gates.garrisonCap(g)
+	if Gates.garrisonCount(g) + addN > cap then
+		return false, "Превышен лимит бойцов гарнизона прохода"
+	end
+	return true
+end
+
+-- Размещает реальную армию m внутри защитного гарнизона ворот g.
+function Gates.addGarrison(g, m, allyId, isAllied)
+	local ok, err = Gates.canGarrison(g, m, allyId, isAllied)
+	if not ok then
+		return false, err
+	end
+	if not isInList(g.garrison, m) then
+		g.garrison[#g.garrison + 1] = m
+	end
+	m.garrisonGateId = g.id
+	m.captureGateId = nil
+	m.st = "garrison"
+	m.x, m.z = g.x, g.z
+	m.path = nil
+	m.pi = nil
+	return true
+end
+
+-- Извлекает армию m из гарнизона ворот g (при отзыве, гибели, выходе из альянса или разрыве союза).
+function Gates.removeGarrison(g, m)
+	if not g or not m then return false end
+	local removed = removeFromList(g.garrison, m)
+	if m.garrisonGateId == g.id then
+		m.garrisonGateId = nil
+	end
+	return removed
+end
+
+-- Очищает гарнизон от армий, потерявших право защиты (мёртвые, вышедшие из альянса, бывшие союзники).
+-- Возвращает массив выселенных армий, чтобы Match вернул их домой.
+function Gates.pruneGarrison(g, allyOfFn, isAllied)
+	local evicted = {}
+	if not g or not g.garrison then return evicted end
+	for i = #g.garrison, 1, -1 do
+		local m = g.garrison[i]
+		local cnt = (m and m.troops) and Battle.count(m.troops) or 0
+		local mAid = (m and allyOfFn) and (allyOfFn(m.uid) or 0) or 0
+		local valid = m and not m.dead and m.garrisonGateId == g.id and cnt > 0.5
+			and g.ownerAlly ~= 0
+			and canCoalition(mAid, g.ownerAlly, isAllied)
+		if not valid then
+			table.remove(g.garrison, i)
+			if m then
+				if m.garrisonGateId == g.id then
+					m.garrisonGateId = nil
+				end
+				if not m.dead and cnt > 0.5 then
+					evicted[#evicted + 1] = m
+				end
+			end
+		end
+	end
+	return evicted
+end
+
+-- Вызывает вывод всех армий игрока uid из гарнизонов при выходе/исключении из альянса.
+function Gates.evictUser(uid, allyOfFn, isAllied)
+	local evicted = {}
+	for _, g in ipairs(Gates.list) do
+		for i = #g.garrison, 1, -1 do
+			local m = g.garrison[i]
+			if m and m.uid == uid then
+				local mAid = allyOfFn and (allyOfFn(uid) or 0) or 0
+				if g.ownerAlly == 0 or not canCoalition(mAid, g.ownerAlly, isAllied) then
+					table.remove(g.garrison, i)
+					if m.garrisonGateId == g.id then
+						m.garrisonGateId = nil
+					end
+					evicted[#evicted + 1] = m
+				end
+			end
+		end
+	end
+	return evicted
 end
 
 -- Серверная проверка, может ли армия альянса allyId пройти через проход gateId.
@@ -4758,7 +4961,7 @@ function Gates.canPass(gateId, allyId, isAllied)
 end
 
 -- Контекст проходимости для MapData.path(map, x1, z1, x2, z2, ctx).
--- При необходимости разрешает подойти к целевому проходу (targetGateId), чтобы атаковать его охрану.
+-- Разрешает подойти к целевому проходу (targetGateId) для штурма, захвата или размещения гарнизона.
 function Gates.pathCtx(allyId, isAllied, targetGateId)
 	return {
 		canPassGate = function(gid)
@@ -4782,9 +4985,38 @@ function Gates.syncMap(map)
 	end
 end
 
--- Захват прохода альянсом после уничтожения нейтральной охраны.
-function Gates.capture(gateId, allyId, socialRef)
-	local g = Gates.byId[gateId]
+-- Разовая выплата награды каждому участнику альянса за конкретное событие захвата (captureSeq).
+function Gates.payCaptureReward(g, allyId, socialRef, eventSeq)
+	if not g or not allyId or allyId == 0 then
+		return false, "invalid"
+	end
+	local seq = eventSeq or g.captureSeq or 1
+	local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(seq) .. ":" .. tostring(allyId)
+	if Gates.rewarded[rwKey] then
+		return false, "already_paid"
+	end
+	if not socialRef or not socialRef.payMembers then
+		return false, "no_social"
+	end
+	local base = Config.GateReward or { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
+	local mul = g.tier == 3 and 1.8 or (g.tier == 2 and 1.3 or 1.0)
+	local rw = {
+		score = math.floor((base.score or 450) * mul),
+		gold = math.floor((base.gold or 500) * mul),
+		food = math.floor((base.food or 800) * mul),
+		wood = math.floor((base.wood or 800) * mul),
+		stone = math.floor((base.stone or 600) * mul),
+	}
+	local okPay, status = socialRef.payMembers(allyId, rw, rwKey)
+	if okPay or status == "already_paid" then
+		Gates.rewarded[rwKey] = true
+		return okPay == true, status or (okPay and "paid" or "already_paid")
+	end
+	return false, status or "error"
+end
+
+-- Завершение захвата по истечении таймера (либо после очистки обоих слоёв защиты).
+function Gates.finishCapture(g, allyId, socialRef, eventSeq)
 	if not g then
 		return false, "Проход не найден"
 	end
@@ -4793,34 +5025,174 @@ function Gates.capture(gateId, allyId, socialRef)
 	end
 	Gates.syncGuard(g)
 	if g.guard > 0 then
-		return false, "Сначала разбейте охрану прохода"
+		return false, "Сначала разбейте нейтральную охрану прохода"
 	end
+	if Gates.garrisonCount(g) > 0 then
+		return false, "Сначала разбейте защитный гарнизон владельца"
+	end
+	if g.ownerAlly == allyId then
+		return false, "already_owner"
+	end
+	local prevAlly = g.ownerAlly
+	local seq = eventSeq or ((g.captureSeq or 0) + 1)
+	local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(seq) .. ":" .. tostring(allyId)
+	if Gates.rewarded[rwKey] then
+		return false, "already_paid"
+	end
+	g.captureSeq = math.max(g.captureSeq or 0, seq)
 	g.ownerAlly = allyId
+	g.captureAlly = 0
+	g.progress = 0
+	g.contested = false
 	g.state = "owned"
 	Gates.syncMap()
 
-	local rwKey = "gate:" .. tostring(g.id) .. ":" .. tostring(allyId)
-	if not Gates.rewarded[rwKey] and socialRef and socialRef.payMembers then
-		local base = Config.GateReward or { score = 450, gold = 500, food = 800, wood = 800, stone = 600 }
-		local mul = g.tier == 3 and 1.8 or (g.tier == 2 and 1.3 or 1.0)
-		local rw = {
-			score = math.floor((base.score or 450) * mul),
-			gold = math.floor((base.gold or 500) * mul),
-			food = math.floor((base.food or 800) * mul),
-			wood = math.floor((base.wood or 800) * mul),
-			stone = math.floor((base.stone or 600) * mul),
-		}
-		local okPay = socialRef.payMembers(allyId, rw, rwKey)
-		if okPay then
-			Gates.rewarded[rwKey] = true
+	local okPay, status = Gates.payCaptureReward(g, allyId, socialRef, seq)
+	return true, {
+		gate = g,
+		prevAlly = prevAlly,
+		eventSeq = seq,
+		rewardPaid = okPay,
+		rewardStatus = status,
+	}
+end
+
+-- Проверка захвата (НЕ допускает мгновенного захвата поверх охраны или гарнизона владельца,
+-- а в обычной игре смена владельца идёт через Gates.tick с полным таймером Config.GateCaptureTime).
+function Gates.capture(gateId, allyId, socialRef, eventSeq)
+	local g = Gates.byId[gateId]
+	if not g then
+		return false, "Проход не найден"
+	end
+	if eventSeq ~= nil then
+		local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(eventSeq) .. ":" .. tostring(allyId)
+		if Gates.rewarded[rwKey] then
+			return false, "already_paid"
 		end
 	end
-	return true, g
+	if g.ownerAlly == allyId and allyId ~= 0 then
+		return false, "already_owner"
+	end
+	return Gates.finishCapture(g, allyId, socialRef, eventSeq)
+end
+
+-- Проверка, есть ли среди присутствующих альянсов пара НЕ союзников (спор за проход).
+local function hasHostilePair(allies, isAllied)
+	for i = 1, #allies do
+		for j = i + 1, #allies do
+			if not canCoalition(allies[i], allies[j], isAllied) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Тик таймера захвата всех 30 ворот Tarveld30.
+-- presenceByGate[gateId] = { [allyId] = troopCount }
+function Gates.tick(dt, presenceByGate, socialRef, isAllied)
+	local events = {}
+	local need = Config.GateCaptureTime or 45
+	local decay = Config.GateCaptureDecay or 0.75
+	for _, g in ipairs(Gates.list) do
+		g.needTime = need
+		Gates.syncGuard(g)
+		if g.guard > 0 then
+			g.state = "guard"
+			g.contested = false
+			g.captureAlly = 0
+			g.progress = 0
+		else
+			local garCount = Gates.garrisonCount(g)
+			local pres = presenceByGate and presenceByGate[g.id] or nil
+			local allies = {}
+			if pres then
+				for aid, cnt in pairs(pres) do
+					if aid ~= 0 and cnt and cnt > 0.5 then
+						allies[#allies + 1] = aid
+					end
+				end
+			end
+
+			if garCount > 0 then
+				-- Живой гарнизон владельца полностью блокирует захват и сбрасывает прогресс.
+				local hostileAtGate = false
+				for _, aid in ipairs(allies) do
+					if not canCoalition(aid, g.ownerAlly, isAllied) then
+						hostileAtGate = true
+						break
+					end
+				end
+				g.contested = hostileAtGate
+				g.progress = math.max(0, g.progress - dt * decay * 1.5)
+				if g.progress <= 0 then
+					g.captureAlly = 0
+				end
+				g.state = hostileAtGate and "contested" or "owned"
+			elseif #allies == 0 then
+				-- Захват отменён или захватчики ушли/погибли: прогресс убывает, владение СОХРАНЯЕТСЯ.
+				g.contested = false
+				g.progress = math.max(0, g.progress - dt * decay)
+				if g.progress <= 0 then
+					g.captureAlly = 0
+					g.state = (g.ownerAlly ~= 0) and "owned" or "free"
+				end
+			elseif hasHostilePair(allies, isAllied) then
+				-- Одновременная атака двух враждебных/несоюзных альянсов (либо владелец спорит снаружи).
+				g.contested = true
+				g.state = "contested"
+			else
+				-- Присутствует ровно один альянс или коалиция дипломатических союзников.
+				local leadAid = allies[1]
+				-- Если ворота уже принадлежат этому альянсу или его союзнику — сохраняем владение.
+				if g.ownerAlly ~= 0 and canCoalition(leadAid, g.ownerAlly, isAllied) then
+					g.contested = false
+					g.progress = math.max(0, g.progress - dt * decay * 2)
+					if g.progress <= 0 then
+						g.captureAlly = 0
+					end
+					g.state = "owned"
+				else
+					-- Стабильно выбираем одного лидера коалиции (приоритет текущему captureAlly).
+					for _, aid in ipairs(allies) do
+						if aid == g.captureAlly then
+							leadAid = aid
+							break
+						end
+					end
+					if g.captureAlly ~= leadAid then
+						g.captureAlly = leadAid
+						g.progress = 0
+					end
+					g.contested = false
+					g.state = "capturing"
+					g.progress = math.min(need, g.progress + dt)
+					if g.progress >= need then
+						local okCap, info = Gates.finishCapture(g, leadAid, socialRef)
+						if okCap and info then
+							events[#events + 1] = {
+								kind = "captured",
+								id = g.id,
+								tier = g.tier,
+								ally = leadAid,
+								prevAlly = info.prevAlly,
+								eventSeq = info.eventSeq,
+								rewardPaid = info.rewardPaid,
+								rewardStatus = info.rewardStatus,
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+	return events
 end
 
 function Gates.snapshot()
 	local out = {}
 	for _, g in ipairs(Gates.list) do
+		local garCnt = Gates.garrisonCount(g)
 		out[#out + 1] = {
 			id = g.id,
 			kind = g.kind,
@@ -4831,8 +5203,17 @@ function Gates.snapshot()
 			z = math.floor(g.z + 0.5),
 			angle = g.angle,
 			ownerAlly = g.ownerAlly,
+			captureAlly = g.captureAlly,
+			captureSeq = g.captureSeq or 0,
+			progress = math.floor((g.progress or 0) + 0.5),
+			needTime = g.needTime or (Config.GateCaptureTime or 45),
+			contested = g.contested == true,
 			guard = g.guard,
 			guardMax = g.guardMax,
+			garrison = garCnt,
+			garrisonCap = Gates.garrisonCap(g),
+			garrisonArmies = #(g.garrison or {}),
+			garrisonMaxArmies = Gates.garrisonMaxArmies(),
 			state = g.state,
 		}
 	end
@@ -6062,6 +6443,12 @@ retreat = function(m)
 	m.siegeFlagId = nil
 	m.siegeHqId = nil
 	m.altarId = nil
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	local pl = homeOf(m.uid)
 	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(m.uid), alliesByAid) or nil
 	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z, gateCtx)
@@ -6086,23 +6473,23 @@ end
 
 ---------------------------------------------------------------- бои: общие правила
 
--- Цель боя: лагерь/цитадель/алтарь/проход — сама сущность; город/налёт — профиль защитника
+-- Цель боя: лагерь/цитадель/алтарь/проход/гарнизон ворот — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -6110,7 +6497,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -6146,7 +6533,7 @@ local function joinOrStart(kind, key, ent, m, pos)
 			z = pos.z,
 			t = 0,
 			fxClock = 0,
-			limit = Config.Limit[kind],
+			limit = Config.Limit[kind] or Config.Limit.gate or 150,
 			spoil = emptyRes(),
 			done = false,
 		}
@@ -6389,6 +6776,97 @@ local function stepPvp(b, dt)
 		endBattle(b, "a_wins")
 	elseif b.t >= b.limit then
 		endBattle(b, "draw")
+	end
+end
+
+-- Бой за стратегические ворота против РЕАЛЬНОГО защитного гарнизона владельца (Tarveld30).
+-- Учитывает дипломатию, выход из альянса, башни ворот и НЕ меняет владельца мгновенно.
+local function stepGateGarrison(b, dt)
+	local g = b.ent
+	if not g then
+		endBattle(b, "cancelled")
+		return
+	end
+	b.t = b.t + dt
+	b.fxClock = b.fxClock + dt
+
+	-- Актуализируем гарнизон (выход из альянса / разрыв союза / гибель)
+	local evictedDef = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, em in ipairs(evictedDef) do
+		em.battle = nil
+		Session.notify(em.uid, "Ваша армия покинула гарнизон прохода #" .. tostring(g.id), "info")
+		retreat(em)
+	end
+
+	-- Актуализируем атакующих (если вступили в союз / вышли из альянса / стали владельцами)
+	for i = #b.A, 1, -1 do
+		local a = b.A[i]
+		local aid = Social.allyOf(a.uid)
+		local stillHostile = (aid ~= 0) and (g.ownerAlly == 0 or (aid ~= g.ownerAlly and not alliesByAid(aid, g.ownerAlly)))
+		if not stillHostile or count(a.troops) <= 0.5 then
+			table.remove(b.A, i)
+			a.battle = nil
+			if count(a.troops) <= 0.5 then
+				killMarch(a)
+			else
+				Session.notify(a.uid, "Штурм прохода #" .. tostring(g.id) .. " прекращён: статус альянса изменился", "info")
+				retreat(a)
+			end
+		end
+	end
+
+	if #b.A == 0 then
+		endBattle(b, "defended")
+		return
+	end
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+		return
+	end
+
+	local A = sideOf(b.A)
+	local B = sideOf(g.garrison)
+	local preA, preB = {}, {}
+	for i, a in ipairs(A) do preA[i] = copyCounts(a.troops) end
+	for i, d in ipairs(B) do preB[i] = copyCounts(d.troops) end
+
+	local tower = (g.ownerAlly ~= 0 and (g.tower or 0)) or 0
+	local r = Battle.step(A, B, dt, { wall = 0, tower = tower })
+	for i, a in ipairs(A) do addLost(a.ref, diffCounts(preA[i], a.troops)) end
+	for i, d in ipairs(B) do addLost(d.ref, diffCounts(preB[i], d.troops)) end
+
+	local killedB, killedA = 0, 0
+	for _, k in ipairs(r.killsB) do killedB = killedB + k end
+	for _, k in ipairs(r.killsA) do killedA = killedA + k end
+	rewardSide(A, r.dealtA, killedB, dt, "gate", 1)
+	rewardSide(B, r.dealtB, killedA, dt, "gate", 1)
+
+	if b.fxClock >= Config.FxRate then
+		b.fxClock = 0
+		fxPush({ k = "hit", x = g.x, z = g.z, n = math.floor(killedB + killedA + 0.5) })
+		if tower > 0 and b.A[1] then
+			fxPush({ k = "bolt", ax = g.x, az = g.z, bx = b.A[1].x, bz = b.A[1].z })
+		end
+	end
+
+	-- Удаляем полностью разбитые армии с обеих сторон
+	removeDead(b)
+	for i = #g.garrison, 1, -1 do
+		local d = g.garrison[i]
+		if count(d.troops) <= 0.5 then
+			table.remove(g.garrison, i)
+			d.garrisonGateId = nil
+			d.battle = nil
+			killMarch(d)
+		end
+	end
+
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+	elseif #b.A == 0 then
+		endBattle(b, "defended")
+	elseif b.t >= b.limit then
+		endBattle(b, "timeout")
 	end
 end
 
@@ -6677,14 +7155,44 @@ endBattle = function(b, reason)
 			if reason == "destroyed" then
 				def.guard = 0
 				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
-				local leadAid = 0
+				-- БЕЗ мгновенного захвата! Победители остаются у ворот и начинают таймер захвата.
+				def.state = (def.ownerAlly ~= 0) and "owned" or "free"
+				Session.announce(string.format("Охрана прохода #%d (ур. %d) разбита! Удержите проход %d с для захвата.", def.id, def.tier or 1, Config.GateCaptureTime or 45), "good")
 				for _, m in ipairs(b.A) do
-					local aid = Social.allyOf(m.uid)
-					if aid ~= 0 then leadAid = aid; break end
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
 				end
-				if leadAid ~= 0 then
-					Gates.capture(def.id, leadAid, Social)
-					Session.announce(string.format("Проход #%d (ур. %d) захвачен альянсом!", def.id, def.tier or 1), "good")
+				return
+			end
+		end
+	elseif b.kind == "gate_garrison" then
+		if def then
+			-- Освобождаем выживших защитников от ссылки на завершённый бой; они ОСТАЮТСЯ в гарнизоне!
+			for _, d in ipairs(def.garrison or {}) do
+				if d.battle == b then
+					d.battle = nil
+					d.st = "garrison"
+				end
+			end
+			if reason == "garrison_broken" then
+				-- БЕЗ мгновенного захвата! Владение пока СОХРАНЯЕТСЯ; атакующие начинают таймер захвата.
+				Session.announce(string.format("Гарнизон прохода #%d прорван! Удержите ворота %d с для перехвата.", def.id, Config.GateCaptureTime or 45), "warn")
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
+				end
+				return
+			else
+				-- Победа защитников / таймаут / отмена штурма: владение проходом ПОЛНОСТЬЮ СОХРАНЯЕТСЯ!
+				def.progress = 0
+				def.captureAlly = 0
+				def.contested = false
+				if def.ownerAlly ~= 0 then
+					def.state = "owned"
 				end
 				for _, m in ipairs(b.A) do
 					m.battle = nil
@@ -6866,20 +7374,30 @@ arrive = function(m)
 		end
 		local aid = Social.allyOf(m.uid)
 		if aid == 0 then
-			Session.notify(m.uid, "Захват прохода доступен только альянсам", "warn")
+			Session.notify(m.uid, "Захват и защита прохода доступны только альянсам", "warn")
 			retreat(m)
 			return
 		end
 		Gates.syncGuard(g)
 		if g.guard > 0 then
 			joinOrStart("gate", g.id, g, m, g)
-		elseif g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
-			Session.notify(m.uid, "Проход уже открыт для вашего альянса", "info")
-			retreat(m)
+		elseif g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			local okG, errG = Gates.addGarrison(g, m, aid, alliesByAid)
+			if okG then
+				Session.notify(m.uid, "Армия размещена в гарнизоне прохода #" .. tostring(g.id), "good")
+			else
+				Session.notify(m.uid, errG or "Гарнизон прохода заполнен", "warn")
+				retreat(m)
+			end
+		elseif Gates.garrisonCount(g) > 0 then
+			-- В проходе стоит реальный гарнизон владельца — начинаем настоящий бой!
+			joinOrStart("gate_garrison", g.id, g, m, g)
 		else
-			Gates.capture(g.id, aid, Social)
-			Session.notify(m.uid, "Проход захвачен и открыт для альянса!", "good")
-			retreat(m)
+			-- Пустые ворота (после охраны или прорыва гарнизона): БЕЗ мгновенного захвата, ждём таймер!
+			m.st = "wait"
+			m.captureGateId = g.id
+			m.x, m.z = g.x, g.z
+			Session.notify(m.uid, string.format("Начат захват прохода #%d (%d с)", g.id, Config.GateCaptureTime or 45), "info")
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -7281,6 +7799,84 @@ function Match.tick(dt)
 		end
 	end
 
+	-- 6.6.0: стратегические ворота Tarveld30 — гарнизоны, дипломатия и таймер захвата
+	if #Gates.list > 0 then
+		for _, g in ipairs(Gates.list) do
+			local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+			for _, em in ipairs(evicted) do
+				if em.battle then
+					removeFrom(em.battle.A, em)
+					em.battle = nil
+				end
+				Session.notify(em.uid, "Армия выведена из гарнизона прохода #" .. tostring(g.id), "info")
+				retreat(em)
+			end
+		end
+		local gatePresence = {}
+		local touchR = Config.GateTouchRadius or 38
+		for _, m in ipairs(S.marches) do
+			local aid = Social.allyOf(m.uid)
+			local cnt = count(m.troops)
+			if m.captureGateId then
+				local g = Gates.find(m.captureGateId)
+				if not g or aid == 0 or cnt <= 0.5 then
+					m.captureGateId = nil
+					if m.st == "wait" and not m.battle then
+						retreat(m)
+					end
+				elseif g.guard == 0 and Gates.garrisonCount(g) > 0 and g.ownerAlly ~= aid and not (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
+					-- Если гарнизон владельца успел зайти на пустые ворота, враг обязан вступить с ним в бой!
+					if not m.battle then
+						m.captureGateId = nil
+						joinOrStart("gate_garrison", g.id, g, m, g)
+					end
+				elseif g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+					-- Альянс захватил ворота (или стал союзником владельца): переводим стоящую армию в гарнизон!
+					m.captureGateId = nil
+					if not m.battle then
+						local okG = Gates.addGarrison(g, m, aid, alliesByAid)
+						if not okG then
+							retreat(m)
+						end
+					end
+				elseif m.st == "wait" and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
+					gatePresence[g.id] = gatePresence[g.id] or {}
+					gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
+				end
+			elseif m.st == "wait" and aid ~= 0 and cnt > 0.5 and not m.altarId and not m.siegeFlagId and not m.siegeHqId then
+				for _, g in ipairs(Gates.list) do
+					if dist(m.x, m.z, g.x, g.z) <= touchR then
+						gatePresence[g.id] = gatePresence[g.id] or {}
+						gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
+					end
+				end
+			end
+		end
+		local gateEvents = Gates.tick(dt, gatePresence, Social, alliesByAid)
+		for _, ev in ipairs(gateEvents) do
+			if ev.kind == "captured" then
+				local verb = (ev.prevAlly and ev.prevAlly ~= 0) and "перехвачен" or "захвачен"
+				Session.announce(string.format("Проход #%d (ур. %d) %s альянсом #%d!", ev.id, ev.tier or 1, verb, ev.ally), "good")
+				-- Переводим победившие армии из ожидания захвата прямо в защитный гарнизон ворот (до лимита)!
+				local g = Gates.find(ev.id)
+				if g then
+					for _, m in ipairs(S.marches) do
+						if m.captureGateId == g.id and m.st == "wait" then
+							local mAid = Social.allyOf(m.uid)
+							if mAid == ev.ally or (Config.GateOpenToAllies ~= false and alliesByAid(mAid, ev.ally)) then
+								m.captureGateId = nil
+								local okG = Gates.addGarrison(g, m, mAid, alliesByAid)
+								if not okG then
+									retreat(m)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
 	-- 6.5.2: сначала подключаем свободные марши к уже идущим рядом групповым полевым боям
 	for _, m in ipairs(S.marches) do
 		m.online = Session.get(m.uid) ~= nil
@@ -7339,6 +7935,8 @@ function Match.tick(dt)
 		if not b.done then
 			if b.kind == "pvp" then
 				stepPvp(b, dt)
+			elseif b.kind == "gate_garrison" then
+				stepGateGarrison(b, dt)
 			else
 				stepSiege(b, dt)
 			end
@@ -7438,12 +8036,20 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 			return "Алтарь не найден"
 		end
 	elseif kind == "gate" then
-		if Social.allyOf(p.uid) == 0 then
-			return "Захват прохода доступен только альянсам"
+		local aid = Social.allyOf(p.uid)
+		if aid == 0 then
+			return "Захват и защита прохода доступны только альянсам"
 		end
 		local g = Gates.find(tid)
 		if not g then
 			return "Проход не найден"
+		end
+		Gates.syncGuard(g)
+		if g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			Gates.garrisonCount(g)
+			if #(g.garrison or {}) >= Gates.garrisonMaxArmies() then
+				return "Гарнизон прохода заполнен (максимум армий)"
+			end
 		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
@@ -7541,9 +8147,55 @@ function Match.recall(p, mid)
 		removeFrom(m.battle.A, m)
 		removeFrom(m.battle.B, m)
 	end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	m.battle = nil
 	retreat(m)
 	return nil
+end
+
+-- Игрок вышел или исключён из альянса: выводим его армии из гарнизонов ворот и сбрасываем его захваты.
+function Match.onAllyChange(uid)
+	local evicted = Gates.evictUser(uid, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, m in ipairs(evicted) do
+		if m.battle then
+			removeFrom(m.battle.A, m)
+			m.battle = nil
+		end
+		Session.notify(uid, "Армия выведена из гарнизона ворот: изменилось членство в альянсе", "info")
+		retreat(m)
+	end
+	for _, m in ipairs(marchesOf(uid)) do
+		if m.captureGateId then
+			local g = Gates.find(m.captureGateId)
+			local aid = Social.allyOf(uid)
+			if not g or aid == 0 or (g.ownerAlly ~= 0 and (g.ownerAlly == aid or alliesByAid(aid, g.ownerAlly))) then
+				m.captureGateId = nil
+				if m.st == "wait" and not m.battle then
+					retreat(m)
+				end
+			end
+		end
+	end
+end
+
+-- Пересчёт гарнизонов после изменения дипломатии между альянсами.
+function Match.onDiplomacyChange()
+	for _, g in ipairs(Gates.list) do
+		local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+		for _, em in ipairs(evicted) do
+			if em.battle then
+				removeFrom(em.battle.A, em)
+				em.battle = nil
+			end
+			Session.notify(em.uid, "Армия покинула гарнизон прохода #" .. tostring(g.id) .. ": союз расторгнут", "info")
+			retreat(em)
+		end
+	end
 end
 
 -- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются.
@@ -7563,6 +8215,12 @@ function Match.onLeave(uid)
 			m.interceptId = nil
 			m.reinforceBattleId = nil
 			m.altarId = nil
+			if m.garrisonGateId then
+				local gg = Gates.find(m.garrisonGateId)
+				if gg then Gates.removeGarrison(gg, m) end
+				m.garrisonGateId = nil
+			end
+			m.captureGateId = nil
 			m.kind = nil
 			m.tid = nil
 			homeMarch(m)
@@ -7778,7 +8436,7 @@ end
 function Match.isMarchAvailable(m)
 	if not m then return false end
 	if m.st ~= "wait" then return false end
-	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId then
+	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId or m.garrisonGateId or m.captureGateId then
 		return false
 	end
 	if m.kind ~= nil or m.tid ~= nil then
@@ -7800,6 +8458,12 @@ end
 -- Собранные ресурсы (m.cargo) СОХРАНЯЮТСЯ на армии и будут зачислены по возвращении домой!
 local function clearTaskForRedirect(m)
 	if not m then return end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	m.siegeFlagId = nil
 	m.siegeHqId = nil
 	m.interceptId = nil
@@ -13984,7 +14648,7 @@ local function makeLilyPad(folder, x, z, s)
 	decorPart(folder, Vector3.new(1.1 * s, 0.9 * s, 1.1 * s), Vector3.new(x + 0.3 * s, 0.6 * s, z), Color3.fromRGB(255, 168, 210), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 end
 
--- Уникальные крупные достопримечательности всех 16 провинций Tarveld30
+-- Уникальные монументальные достопримечательности всех 16 провинций Tarveld30 (+45% масштаб и многослойная детализация)
 local function buildTarveldLandmarks(folder, map)
 	if map.profile ~= "tarveld30" or not map.provinces then
 		return
@@ -14001,79 +14665,135 @@ local function buildTarveldLandmarks(folder, map)
 		local r = (p.ring == 1) and 555 or ((p.ring == 2) and 295 or 84)
 		local lx, lz = math.cos(a) * r, math.sin(a) * r
 		if p.key == "crater" then
-			-- 5 звёздных кристаллов по периметру кратерной площади
+			-- 5 монументальных звёздных обелисков и корона кратера вокруг центральной цитадели
 			for k = 0, 4 do
 				local ca = k * math.pi * 2 / 5 + 0.3
-				local cx, cz = math.cos(ca) * 96, math.sin(ca) * 96
-				decorPart(folder, Vector3.new(3.4, 12.0, 3.4), CFrame.new(cx, 5.5, cz) * CFrame.Angles(0.12, ca, -0.1), Color3.fromRGB(168, 118, 255), Enum.Material.Neon)
-				decorPart(folder, Vector3.new(6.0, 3.0, 6.0), Vector3.new(cx, 1.5, cz), Color3.fromRGB(82, 68, 112), Enum.Material.Basalt)
+				local cx, cz = math.cos(ca) * 100, math.sin(ca) * 100
+				decorPart(folder, Vector3.new(10.5, 4.0, 10.5), Vector3.new(cx, 2.0, cz), Color3.fromRGB(64, 54, 92), Enum.Material.Basalt)
+				decorPart(folder, Vector3.new(6.8, 3.0, 6.8), Vector3.new(cx, 5.2, cz), Color3.fromRGB(96, 82, 134), Enum.Material.Slate)
+				decorPart(folder, Vector3.new(4.8, 22.0, 4.8), CFrame.new(cx, 15.0, cz) * CFrame.Angles(0.1, ca, -0.08), Color3.fromRGB(168, 118, 255), Enum.Material.Neon)
+				decorPart(folder, Vector3.new(3.2, 10.0, 3.2), CFrame.new(cx + math.cos(ca + 0.6) * 5.2, 8.2, cz + math.sin(ca + 0.6) * 5.2) * CFrame.Angles(-0.22, ca, 0.2), Color3.fromRGB(218, 186, 255), Enum.Material.Ice)
+				decorPart(folder, Vector3.new(4.4, 4.4, 4.4), Vector3.new(cx, 27.6, cz), Color3.fromRGB(255, 232, 148), Enum.Material.Neon, Enum.PartType.Ball)
 			end
 		elseif safeFarFromCityAndGate(lx, lz) then
 			if p.key == "ash" then
-				makeVolcanicSpire(folder, lx, lz, 1.4)
-				makeVolcanicSpire(folder, lx + 14, lz - 10, 1.0)
+				-- Кальдера с тройными базальтовыми пиками и огненным жерлом
+				decorPart(folder, Vector3.new(22, 4.5, 22), Vector3.new(lx, 2.2, lz), Color3.fromRGB(58, 50, 64), Enum.Material.Basalt, Enum.PartType.Ball)
+				makeVolcanicSpire(folder, lx, lz, 2.1)
+				makeVolcanicSpire(folder, lx + 15, lz - 11, 1.45)
+				makeVolcanicSpire(folder, lx - 12, lz + 9, 1.25)
+				decorPart(folder, Vector3.new(10, 0.8, 10), Vector3.new(lx + 6, 0.5, lz + 6), Color3.fromRGB(255, 116, 44), Enum.Material.Neon, Enum.PartType.Ball)
 			elseif p.key == "desert" then
-				makeStoneArch(folder, lx, lz, 1.35, Color3.fromRGB(236, 194, 122), a)
-				makePalmTree(folder, lx - 14, lz + 10, 1.3)
+				-- Большая песчаная арка, золотой обелиск и оазисные пальмы
+				makeStoneArch(folder, lx, lz, 1.95, Color3.fromRGB(238, 194, 120), a)
+				decorPart(folder, Vector3.new(5.6, 22.0, 5.6), Vector3.new(lx + 15, 11.0, lz + 8), Color3.fromRGB(246, 208, 134), Enum.Material.SmoothPlastic)
+				decorPart(folder, Vector3.new(6.8, 4.2, 6.8), Vector3.new(lx + 15, 23.0, lz + 8), Color3.fromRGB(255, 208, 62), Enum.Material.Neon, Enum.PartType.Ball)
+				makePalmTree(folder, lx - 16, lz + 11, 1.65)
+				makePalmTree(folder, lx - 10, lz - 12, 1.45)
 			elseif p.key == "tropic" then
-				makePalmTree(folder, lx, lz, 1.45)
-				makePalmTree(folder, lx + 11, lz - 8, 1.25)
-				decorPart(folder, Vector3.new(4.2, 2.2, 4.2), Vector3.new(lx - 8, 1.0, lz + 6), Color3.fromRGB(255, 118, 148), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+				-- Пальмовый атолл и яркий коралловый риф
+				decorPart(folder, Vector3.new(20, 1.2, 20), Vector3.new(lx, 0.6, lz), Color3.fromRGB(248, 228, 162), Enum.Material.Sand, Enum.PartType.Ball)
+				makePalmTree(folder, lx, lz, 2.0)
+				makePalmTree(folder, lx + 13, lz - 9, 1.65)
+				makePalmTree(folder, lx - 11, lz + 10, 1.55)
+				decorPart(folder, Vector3.new(6.8, 3.6, 6.8), Vector3.new(lx - 9, 1.8, lz - 6), Color3.fromRGB(255, 114, 152), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+				decorPart(folder, Vector3.new(5.2, 2.8, 5.2), Vector3.new(lx + 9, 1.5, lz + 9), Color3.fromRGB(255, 168, 92), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 			elseif p.key == "swamp" then
-				makeLilyPad(folder, lx, lz, 1.8)
-				makeLilyPad(folder, lx + 8, lz - 6, 1.4)
-				decorPart(folder, Vector3.new(1.2, 4.5, 1.2), Vector3.new(lx - 9, 2.2, lz + 5), Color3.fromRGB(108, 86, 60), Enum.Material.SmoothPlastic)
-				decorPart(folder, Vector3.new(1.8, 1.8, 1.8), Vector3.new(lx - 9, 5.0, lz + 5), Color3.fromRGB(168, 255, 128), Enum.Material.Neon, Enum.PartType.Ball)
-			elseif p.key == "vine" then
-				makeStoneArch(folder, lx, lz, 1.15, Color3.fromRGB(224, 192, 148), a + 0.4)
-				makeOakTree(folder, lx + 12, lz, 1.25, 3)
-			elseif p.key == "meadow" then
-				makeWindmill(folder, lx, lz, 1.15, a)
-			elseif p.key == "autumn" then
-				makeAutumnTree(folder, lx, lz, 1.6, 1)
-				makeAutumnTree(folder, lx + 11, lz + 7, 1.35, 2)
-			elseif p.key == "snow" then
-				makeIceCrystal(folder, lx, lz, 1.9)
-				makePineTree(folder, lx - 11, lz + 8, 1.35, true)
-			elseif p.key == "sakura" then
-				makeToriiArch(folder, lx, lz, 1.25, a)
-				makeOakTree(folder, lx + 12, lz - 6, 1.35, 2)
-			elseif p.key == "heath" then
-				makeStoneArch(folder, lx, lz, 1.2, Color3.fromRGB(132, 126, 148), a)
-				decorPart(folder, Vector3.new(5.2, 2.6, 5.2), Vector3.new(lx - 10, 1.2, lz + 6), Color3.fromRGB(168, 108, 208), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-			elseif p.key == "karst" then
-				makeStoneArch(folder, lx, lz, 1.5, Color3.fromRGB(164, 168, 182), a)
-			elseif p.key == "steppe" then
-				for k = 0, 2 do
-					local ma = a + (k - 1) * 0.55
-					decorPart(folder, Vector3.new(2.8, 10.5, 2.2), Vector3.new(lx + math.cos(ma) * 9, 5.2, lz + math.sin(ma) * 9), Color3.fromRGB(178, 172, 162), Enum.Material.Slate)
+				-- Гигантские кувшинки и древние фонари-светляки над топью
+				makeLilyPad(folder, lx, lz, 2.6)
+				makeLilyPad(folder, lx + 11, lz - 8, 2.1)
+				makeLilyPad(folder, lx - 10, lz + 9, 1.8)
+				for _, ox in ipairs({ -12, 12 }) do
+					decorPart(folder, Vector3.new(2.0, 9.5, 2.0), Vector3.new(lx + ox, 4.7, lz + ox * 0.4), Color3.fromRGB(98, 78, 54), Enum.Material.SmoothPlastic)
+					decorPart(folder, Vector3.new(3.2, 3.2, 3.2), Vector3.new(lx + ox, 10.2, lz + ox * 0.4), Color3.fromRGB(168, 255, 128), Enum.Material.Neon, Enum.PartType.Ball)
 				end
+			elseif p.key == "vine" then
+				-- Античная терракотовая аркада и оливковая роща
+				makeStoneArch(folder, lx, lz, 1.75, Color3.fromRGB(228, 194, 148), a + 0.35)
+				makeStoneArch(folder, lx + 12, lz - 8, 1.35, Color3.fromRGB(218, 178, 132), a - 0.25)
+				makeOakTree(folder, lx - 12, lz + 10, 1.75, 3)
+				makeOakTree(folder, lx + 15, lz + 10, 1.55, 1)
+			elseif p.key == "meadow" then
+				-- Большая мельница с каменным двором и золотым полем
+				decorPart(folder, Vector3.new(24, 1.2, 24), Vector3.new(lx, 0.6, lz), Color3.fromRGB(238, 212, 118), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+				makeWindmill(folder, lx, lz, 1.75, a)
+				makeOakTree(folder, lx - 16, lz + 10, 1.5, 1)
+				makeFlowerPatch(folder, lx + 14, lz - 10, 1.8)
+			elseif p.key == "autumn" then
+				-- Аллея гигантских янтарных и багряных клёнов
+				makeAutumnTree(folder, lx, lz, 2.25, 1)
+				makeAutumnTree(folder, lx + 14, lz + 9, 1.9, 2)
+				makeAutumnTree(folder, lx - 13, lz - 8, 1.8, 3)
+				makeStoneArch(folder, lx, lz + 15, 1.3, Color3.fromRGB(168, 138, 114), a)
+			elseif p.key == "snow" then
+				-- Кристальная цитадель льда и заснеженные великаны
+				decorPart(folder, Vector3.new(18, 3.0, 18), Vector3.new(lx, 1.5, lz), Color3.fromRGB(224, 240, 255), Enum.Material.Snow, Enum.PartType.Ball)
+				makeIceCrystal(folder, lx, lz, 3.1)
+				makeIceCrystal(folder, lx + 10, lz - 8, 2.0)
+				makePineTree(folder, lx - 14, lz + 10, 1.85, true)
+				makePineTree(folder, lx + 15, lz + 11, 1.6, true)
+			elseif p.key == "sakura" then
+				-- Двойная аллея алых тории и цветущая сакура
+				makeToriiArch(folder, lx, lz, 1.85, a)
+				makeToriiArch(folder, lx + math.cos(a) * 14, lz + math.sin(a) * 14, 1.55, a)
+				makeOakTree(folder, lx - 14, lz + 10, 1.85, 2)
+				makeOakTree(folder, lx + 15, lz - 10, 1.75, 2)
+			elseif p.key == "heath" then
+				-- Мегалитический круг менгиров и вересковый курган
+				makeStoneArch(folder, lx, lz, 1.75, Color3.fromRGB(132, 126, 152), a)
+				for k = 0, 3 do
+					local ma = a + k * math.pi * 0.5
+					decorPart(folder, Vector3.new(3.4, 11.5, 2.8), Vector3.new(lx + math.cos(ma) * 15, 5.7, lz + math.sin(ma) * 15), Color3.fromRGB(142, 134, 162), Enum.Material.Slate)
+				end
+				decorPart(folder, Vector3.new(8.2, 3.6, 8.2), Vector3.new(lx - 11, 1.7, lz + 8), Color3.fromRGB(168, 108, 212), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			elseif p.key == "karst" then
+				-- Величественные двойные карстовые арки
+				makeStoneArch(folder, lx, lz, 2.15, Color3.fromRGB(168, 174, 190), a)
+				makeStoneArch(folder, lx + 14, lz - 10, 1.6, Color3.fromRGB(148, 154, 172), a + 0.5)
+			elseif p.key == "steppe" then
+				-- Степной каменный венец и древние стелы
+				for k = 0, 4 do
+					local ma = a + (k - 2) * 0.65
+					local h = 11 + (k % 2) * 5
+					decorPart(folder, Vector3.new(3.8, h, 3.0), Vector3.new(lx + math.cos(ma) * 13, h * 0.5, lz + math.sin(ma) * 13), Color3.fromRGB(192, 176, 148), Enum.Material.Slate)
+				end
+				decorPart(folder, Vector3.new(7.5, 3.2, 7.5), Vector3.new(lx, 1.6, lz), Color3.fromRGB(238, 198, 128), Enum.Material.Sand, Enum.PartType.Ball)
 			elseif p.key == "lakes" then
-				makeRock(folder, lx, lz, 2.0, "lakes", true)
+				-- Высокий скальный уступ с двойным водопадом
+				makeRock(folder, lx, lz, 3.0, "lakes", true)
+				makeRock(folder, lx + 13, lz - 9, 2.1, "lakes", true)
+				makePineTree(folder, lx - 14, lz + 8, 1.7, false)
 			elseif p.key == "giants" then
-				makeGiantRedwood(folder, lx, lz, 1.2)
-				makeGiantRedwood(folder, lx + 14, lz - 10, 0.95)
+				-- Роща исполинских секвой
+				makeGiantRedwood(folder, lx, lz, 1.75)
+				makeGiantRedwood(folder, lx + 17, lz - 12, 1.4)
+				makeGiantRedwood(folder, lx - 15, lz + 10, 1.25)
 			elseif p.key == "pines" then
-				makePineTree(folder, lx, lz, 1.75, false)
-				makePineTree(folder, lx + 10, lz + 6, 1.45, false)
+				-- Древний сосновый бор и резная арка
+				makePineTree(folder, lx, lz, 2.35, false)
+				makePineTree(folder, lx + 12, lz + 8, 2.0, false)
+				makePineTree(folder, lx - 12, lz - 8, 1.85, false)
+				makeStoneArch(folder, lx, lz - 14, 1.35, Color3.fromRGB(142, 148, 162), a)
 			end
 		end
 	end
 end
 
--- Читаемые каменные пограничные пилоны у всех 30 проходов Tarveld30
+-- Читаемые каменные пограничные пилоны-бастионы у всех 30 проходов Tarveld30
 local function buildGateBorderPillars(folder, map)
 	if map.profile ~= "tarveld30" or not map.gates then
 		return
 	end
 	for _, g in ipairs(map.gates) do
 		local tx, tz = -g.nz, g.nx
-		local h = g.tier == 3 and 14 or (g.tier == 2 and 11 or 8)
-		local col = g.tier == 3 and Color3.fromRGB(246, 206, 98) or (g.tier == 2 and Color3.fromRGB(178, 176, 194) or Color3.fromRGB(176, 146, 114))
+		local h = g.tier == 3 and 18 or (g.tier == 2 and 14 or 10)
+		local col = g.tier == 3 and Color3.fromRGB(248, 206, 86) or (g.tier == 2 and Color3.fromRGB(186, 184, 204) or Color3.fromRGB(184, 152, 118))
+		local baseCol = g.tier == 3 and Color3.fromRGB(198, 186, 168) or Color3.fromRGB(136, 138, 154)
 		for _, side in ipairs({ -1, 1 }) do
-			local px, pz = g.x + tx * side * 12, g.z + tz * side * 12
-			decorPart(folder, Vector3.new(3.2, h, 3.2), Vector3.new(px, h * 0.5, pz), Color3.fromRGB(142, 142, 158), Enum.Material.Slate)
-			decorPart(folder, Vector3.new(3.8, 1.6, 3.8), Vector3.new(px, h + 0.6, pz), col, Enum.Material.SmoothPlastic)
+			local px, pz = g.x + tx * side * 14, g.z + tz * side * 14
+			decorPart(folder, Vector3.new(4.8, 2.2, 4.8), Vector3.new(px, 1.1, pz), baseCol, Enum.Material.Slate)
+			decorPart(folder, Vector3.new(3.8, h, 3.8), Vector3.new(px, h * 0.5, pz), baseCol, Enum.Material.Slate)
+			decorPart(folder, Vector3.new(4.6, 2.2, 4.6), Vector3.new(px, h + 0.9, pz), col, Enum.Material.SmoothPlastic)
 		end
 	end
 end
@@ -16561,18 +17281,48 @@ local function describe(sel)
 			return nil
 		end
 		local myAlly = me.ally and me.ally.id or 0
-		local frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
-		local st = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
-			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Владелец: альянс #" .. tostring(g.ownerAlly)) or "Свободен")
+		local isOwner = myAlly ~= 0 and g.ownerAlly == myAlly
+		local pct = math.floor(100 * (g.progress or 0) / math.max(1, g.needTime or 1))
+		local st
+		local frac = 1
+		if (g.guard or 0) > 0 then
+			st = string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
+			frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
+		elseif g.contested or g.state == "contested" then
+			st = string.format("СПОР ЗА ПРОХОД · Прогресс: %d%%", pct)
+			frac = math.clamp((g.progress or 0) / math.max(1, g.needTime or 1), 0, 1)
+		elseif g.state == "capturing" then
+			st = string.format("Захват альянсом #%d: %d%% (%d/%d с)", g.captureAlly or 0, pct, g.progress or 0, g.needTime or 1)
+			frac = math.clamp((g.progress or 0) / math.max(1, g.needTime or 1), 0, 1)
+		elseif (g.ownerAlly or 0) ~= 0 then
+			st = string.format("Владелец: альянс #%d\nГарнизон: %d/%d · Армий: %d/%d", g.ownerAlly, g.garrison or 0, g.garrisonCap or 0, g.garrisonArmies or 0, g.garrisonMaxArmies or 4)
+			frac = math.clamp((g.garrison or 0) / math.max(1, g.garrisonCap or 1), 0, 1)
+		else
+			st = "Свободен (ожидает захвата)"
+		end
 		local text = string.format("Уровень %d · Провинции %d ↔ %d\n%s", g.tier or 1, g.a or 0, g.b or 0, st)
 		local act = nil
-		if myAlly ~= 0 and (g.ownerAlly ~= myAlly or (g.guard or 0) > 0) then
-			act = {
-				text = (g.guard and g.guard > 0) and "Штурм прохода" or "Захватить проход",
-				fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
-			}
+		if myAlly ~= 0 then
+			if (g.guard or 0) > 0 then
+				act = {
+					text = "Штурм охраны",
+					fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+				}
+			elseif isOwner then
+				if (g.garrisonArmies or 0) < (g.garrisonMaxArmies or 4) then
+					act = {
+						text = "В гарнизон",
+						fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+					}
+				end
+			else
+				act = {
+					text = ((g.garrison or 0) > 0) and "Штурм гарнизона" or "Захватить проход",
+					fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+				}
+			end
 		end
-		local col = (g.ownerAlly and g.ownerAlly ~= 0) and C.green or C.gold
+		local col = (g.contested or g.state == "contested") and C.red or ((g.state == "capturing") and C.gold or (isOwner and C.green or C.gold))
 		return "Проход #" .. tostring(g.id), text, act, nil, { frac = frac > 0 and frac or 1, col = col }
 	elseif sel.kind == "flag" then
 		local fl = findIn(w.flags or {}, sel.id)
@@ -19659,62 +20409,91 @@ local function buildAltar(it, al)
 	local col = rgb(type(al.color) == "table" and al.color or (Config.Palette[al.color] or { 250, 198, 62 }))
 	local ownerCol = al.ownerAlly ~= 0 and Color3.fromRGB(110, 224, 152) or col
 	local stone = Color3.fromRGB(248, 244, 234)
-	-- Монументальная зона контроля и постамент (+60% масштаб, 4 колонны, крупная символика)
-	local aura = part(m, Vector3.new(44, 0.35, 44), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	local trim = Color3.fromRGB(224, 208, 178)
+	-- Монументальный храм-алтарь (крупный силуэт, двухъярусный подиум, 4 колоннады, перемычки)
+	local aura = part(m, Vector3.new(54, 0.4, 54), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
 	if aura then
 		aura.Transparency = 0.72
 	end
-	part(m, Vector3.new(28, 2.4, 28), CFrame.new(al.x, 1.2, al.z), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(19.5, 1.9, 19.5), CFrame.new(al.x, 3.2, al.z), Color3.fromRGB(236, 226, 210), Enum.Material.SmoothPlastic)
-	for _, ox in ipairs({ -7.5, 7.5 }) do
-		for _, oz in ipairs({ -7.5, 7.5 }) do
-			cyl(m, 1.35, 9.8, al.x + ox, 8.6, al.z + oz, stone, Enum.Material.SmoothPlastic)
-			part(m, Vector3.new(2.8, 1.1, 2.8), CFrame.new(al.x + ox, 13.7, al.z + oz), Color3.fromRGB(224, 212, 192), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(36, 3.0, 36), CFrame.new(al.x, 1.5, al.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(25, 2.4, 25), CFrame.new(al.x, 4.1, al.z), trim, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(16, 1.4, 16), CFrame.new(al.x, 5.9, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	for _, ox in ipairs({ -9.8, 9.8 }) do
+		for _, oz in ipairs({ -9.8, 9.8 }) do
+			cyl(m, 1.8, 13.5, al.x + ox, 11.2, al.z + oz, stone, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(3.8, 1.5, 3.8), CFrame.new(al.x + ox, 18.2, al.z + oz), trim, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(al.x + ox, 19.9, al.z + oz), ownerCol, Enum.Material.Neon, Enum.PartType.Ball)
 		end
 	end
-	-- Уникальный крупный силуэт каждого из 4 алтарей (виден издалека с обычной камеры)
+	-- Уникальный гигантский символ каждого из 4 алтарей (отлично читается с любого ракурса)
 	if al.id == "abundance" then
-		cyl(m, 2.4, 12.6, al.x, 10.2, al.z, WOOD, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(13.2, 10.4, 13.2), CFrame.new(al.x, 17.5, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-		part(m, Vector3.new(3.2, 3.2, 3.2), CFrame.new(al.x, 23.6, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 3.2, 16.5, al.x, 12.6, al.z, WOOD, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(17.5, 13.5, 17.5), CFrame.new(al.x, 22.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(11.0, 8.8, 11.0), CFrame.new(al.x + 5.2, 20.2, al.z - 4.0), Color3.fromRGB(112, 232, 136), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 30.8, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "war" then
-		part(m, Vector3.new(6.4, 20.5, 6.4), CFrame.new(al.x, 13.6, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(3.6, 3.6, 3.6), CFrame.new(al.x, 25.4, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
+		part(m, Vector3.new(8.2, 27.0, 8.2), CFrame.new(al.x, 17.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 2.8, 3.2), CFrame.new(al.x, 19.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), Color3.fromRGB(255, 198, 68), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.0, 5.0, 5.0), CFrame.new(al.x, 32.8, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "ward" then
-		cyl(m, 7.2, 10.4, al.x, 8.8, al.z, stone, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(12.2, 8.8, 12.2), CFrame.new(al.x, 15.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-		part(m, Vector3.new(3.4, 3.4, 3.4), CFrame.new(al.x, 21.8, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 9.2, 13.5, al.x, 11.2, al.z, stone, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 11.5, 16.0), CFrame.new(al.x, 20.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 28.4, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
 	else
-		cyl(m, 4.4, 16.4, al.x, 11.4, al.z, stone, Enum.Material.SmoothPlastic)
-		cone(m, 7.0, 8.0, al.x, 21.4, al.z, col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(4.0, 4.0, 4.0), CFrame.new(al.x, 27.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 5.6, 21.5, al.x, 14.5, al.z, stone, Enum.Material.SmoothPlastic)
+		cone(m, 9.2, 10.5, al.x, 27.8, al.z, col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.4, 5.4, 5.4), CFrame.new(al.x, 35.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
 	end
 end
 
--- Стратегический проход Tarveld30: 3 уровня (T1 застава, T2 двойная башня, T3 цитадельные врата)
+-- Монументальные стратегические врата Tarveld30:
+--   T1 — укреплённая пограничная застава, T2 — каменная двойная башня, T3 — цитадельные врата с 4 шпилями.
+-- Визуально отражают состояние: guard (закрыто), capturing (янтарный маяк), contested (красный маяк), owned (открытая арка + цвет альянса + гарнизон).
 local function buildGate(it, g)
 	local m = it.model
 	clearItem(it)
 	local tier = g.tier or 1
 	local isOwned = (g.ownerAlly or 0) ~= 0
-	local stone = tier == 3 and Color3.fromRGB(238, 226, 202) or (tier == 2 and Color3.fromRGB(168, 168, 184) or Color3.fromRGB(154, 134, 110))
-	local accent = isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
-		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))
-	local h = tier == 3 and 18 or (tier == 2 and 14 or 10)
-	local span = tier == 3 and 11 or 9.5
+	local isContested = g.contested == true or g.state == "contested"
+	local isCapturing = g.state == "capturing"
+	local hasGarrison = (g.garrison or 0) > 0
+	local stone = tier == 3 and Color3.fromRGB(242, 232, 210) or (tier == 2 and Color3.fromRGB(172, 174, 192) or Color3.fromRGB(162, 140, 114))
+	local trim = tier == 3 and Color3.fromRGB(248, 206, 86) or (tier == 2 and Color3.fromRGB(218, 214, 226) or Color3.fromRGB(118, 92, 68))
+	local accent = isContested and Color3.fromRGB(246, 72, 68)
+		or (isCapturing and Color3.fromRGB(255, 198, 56)
+		or (isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
+		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))))
+	local h = tier == 3 and 24 or (tier == 2 and 19 or 14)
+	local span = tier == 3 and 13.5 or (tier == 2 and 11.8 or 10.5)
 	local ang = math.rad(g.angle or 0)
 	local rot = (g.kind == "inner" or g.kind == "crater") and (-ang + math.pi * 0.5) or (-ang)
 	local base = CFrame.new(g.x, 0, g.z) * CFrame.Angles(0, rot, 0)
-	-- Две боковые башни + перемычка + полотно ворот (если закрыт — массивная решётка, если открыт — поднята)
-	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(span * 2 + 4.8, 3.2, 4.6), base * CFrame.new(0, h - 1.2, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(span * 2 - 4.2, isOwned and 2.0 or (h - 3.6), 1.4), base * CFrame.new(0, isOwned and (h - 3.4) or ((h - 3.6) * 0.5), 0), isOwned and accent or Color3.fromRGB(92, 62, 40), Enum.Material.SmoothPlastic)
-	-- Читаемый флаг/кристалл принадлежности над центром ворот
-	part(m, Vector3.new(3.2, 3.2, 3.2), base * CFrame.new(0, h + 2.4, 0), accent, isOwned and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
-	if tier >= 2 then
-		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(-span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+	-- Каменный фундамент-порог + парные фортификационные башни + зубчатый парапет
+	part(m, Vector3.new(span * 2 + 12, 1.4, 8.2), base * CFrame.new(0, 0.7, 0), stone, Enum.Material.Slate)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	-- Кровли/навершия башен
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(-span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	-- Перемычка-арка и верхний щит
+	part(m, Vector3.new(span * 2 + 6.4, 4.4, 5.8), base * CFrame.new(0, h - 1.4, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 + 7.0, 1.2, 6.4), base * CFrame.new(0, h + 1.2, 0), trim, Enum.Material.SmoothPlastic)
+	-- Полотно ворот: закрытая решётка (guard/contested), приподнятое (capturing), открытая арка (owned)
+	local gateClosed = (g.guard or 0) > 0 or (not isOwned and not isCapturing)
+	local gateH = gateClosed and (h - 4.4) or (isCapturing and ((h - 4.4) * 0.5) or 2.4)
+	local gateY = gateClosed and (gateH * 0.5 + 0.6) or (isCapturing and (h - 4.4 - gateH * 0.5) or (h - 4.6))
+	part(m, Vector3.new(span * 2 - 5.4, gateH, 1.6), base * CFrame.new(0, gateY, 0), gateClosed and Color3.fromRGB(92, 62, 42) or accent, Enum.Material.SmoothPlastic)
+	-- Центральный маяк состояния (отчётливо виден с высоты стратегии)
+	part(m, Vector3.new(4.6, 4.6, 4.6), base * CFrame.new(0, h + 4.2, 0), accent, (isOwned and not isContested and not isCapturing) and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
+	if hasGarrison then
+		-- Выносные знамёна гарнизона, сигнализирующие о реальных защитниках внутри
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(-span + 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(span - 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+	end
+	if tier >= 3 then
+		-- Золотые шпили цитадельных врат T3
+		cone(m, 3.2, 7.6, (base * CFrame.new(-span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(-span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
+		cone(m, 3.2, 7.6, (base * CFrame.new(span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
 	end
 end
 
@@ -20096,14 +20875,17 @@ local function applyWorldInternal(w)
 	end
 	for _, g in ipairs(w.gates or {}) do
 		local key = "gate:" .. g.id
-		local it = getItem(key, "gate", g.x, g.z, 22)
-		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.guard > 0 and 1 or 0)
+		local it = getItem(key, "gate", g.x, g.z, 28)
+		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.state or "") .. ":" .. tostring((g.garrison or 0) > 0 and 1 or 0) .. ":" .. tostring(g.contested and 1 or 0)
 		if it.sig ~= sig then
 			it.sig = sig
 			buildGate(it, g)
 		end
+		local pct = math.floor(100 * (g.progress or 0) / math.max(1, g.needTime or 1))
 		local gst = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d", g.guard, g.guardMax or g.guard)
-			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Альянс #" .. tostring(g.ownerAlly)) or "Открыт")
+			or (g.contested or g.state == "contested") and "СПОР!"
+			or (g.state == "capturing") and string.format("Захват: %d%%", pct)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and string.format("Альянс #%d · Гарнизон: %d", g.ownerAlly, g.garrison or 0) or "Свободен")
 		setLabel(it, string.format("<b>Проход #%d (ур.%d)</b> · %s", g.id, g.tier or 1, gst))
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do

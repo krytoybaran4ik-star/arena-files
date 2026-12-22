@@ -930,6 +930,12 @@ retreat = function(m)
 	m.siegeFlagId = nil
 	m.siegeHqId = nil
 	m.altarId = nil
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	local pl = homeOf(m.uid)
 	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(m.uid), alliesByAid) or nil
 	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z, gateCtx)
@@ -954,23 +960,23 @@ end
 
 ---------------------------------------------------------------- бои: общие правила
 
--- Цель боя: лагерь/цитадель/алтарь/проход — сама сущность; город/налёт — профиль защитника
+-- Цель боя: лагерь/цитадель/алтарь/проход/гарнизон ворот — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -978,7 +984,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -1014,7 +1020,7 @@ local function joinOrStart(kind, key, ent, m, pos)
 			z = pos.z,
 			t = 0,
 			fxClock = 0,
-			limit = Config.Limit[kind],
+			limit = Config.Limit[kind] or Config.Limit.gate or 150,
 			spoil = emptyRes(),
 			done = false,
 		}
@@ -1257,6 +1263,97 @@ local function stepPvp(b, dt)
 		endBattle(b, "a_wins")
 	elseif b.t >= b.limit then
 		endBattle(b, "draw")
+	end
+end
+
+-- Бой за стратегические ворота против РЕАЛЬНОГО защитного гарнизона владельца (Tarveld30).
+-- Учитывает дипломатию, выход из альянса, башни ворот и НЕ меняет владельца мгновенно.
+local function stepGateGarrison(b, dt)
+	local g = b.ent
+	if not g then
+		endBattle(b, "cancelled")
+		return
+	end
+	b.t = b.t + dt
+	b.fxClock = b.fxClock + dt
+
+	-- Актуализируем гарнизон (выход из альянса / разрыв союза / гибель)
+	local evictedDef = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, em in ipairs(evictedDef) do
+		em.battle = nil
+		Session.notify(em.uid, "Ваша армия покинула гарнизон прохода #" .. tostring(g.id), "info")
+		retreat(em)
+	end
+
+	-- Актуализируем атакующих (если вступили в союз / вышли из альянса / стали владельцами)
+	for i = #b.A, 1, -1 do
+		local a = b.A[i]
+		local aid = Social.allyOf(a.uid)
+		local stillHostile = (aid ~= 0) and (g.ownerAlly == 0 or (aid ~= g.ownerAlly and not alliesByAid(aid, g.ownerAlly)))
+		if not stillHostile or count(a.troops) <= 0.5 then
+			table.remove(b.A, i)
+			a.battle = nil
+			if count(a.troops) <= 0.5 then
+				killMarch(a)
+			else
+				Session.notify(a.uid, "Штурм прохода #" .. tostring(g.id) .. " прекращён: статус альянса изменился", "info")
+				retreat(a)
+			end
+		end
+	end
+
+	if #b.A == 0 then
+		endBattle(b, "defended")
+		return
+	end
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+		return
+	end
+
+	local A = sideOf(b.A)
+	local B = sideOf(g.garrison)
+	local preA, preB = {}, {}
+	for i, a in ipairs(A) do preA[i] = copyCounts(a.troops) end
+	for i, d in ipairs(B) do preB[i] = copyCounts(d.troops) end
+
+	local tower = (g.ownerAlly ~= 0 and (g.tower or 0)) or 0
+	local r = Battle.step(A, B, dt, { wall = 0, tower = tower })
+	for i, a in ipairs(A) do addLost(a.ref, diffCounts(preA[i], a.troops)) end
+	for i, d in ipairs(B) do addLost(d.ref, diffCounts(preB[i], d.troops)) end
+
+	local killedB, killedA = 0, 0
+	for _, k in ipairs(r.killsB) do killedB = killedB + k end
+	for _, k in ipairs(r.killsA) do killedA = killedA + k end
+	rewardSide(A, r.dealtA, killedB, dt, "gate", 1)
+	rewardSide(B, r.dealtB, killedA, dt, "gate", 1)
+
+	if b.fxClock >= Config.FxRate then
+		b.fxClock = 0
+		fxPush({ k = "hit", x = g.x, z = g.z, n = math.floor(killedB + killedA + 0.5) })
+		if tower > 0 and b.A[1] then
+			fxPush({ k = "bolt", ax = g.x, az = g.z, bx = b.A[1].x, bz = b.A[1].z })
+		end
+	end
+
+	-- Удаляем полностью разбитые армии с обеих сторон
+	removeDead(b)
+	for i = #g.garrison, 1, -1 do
+		local d = g.garrison[i]
+		if count(d.troops) <= 0.5 then
+			table.remove(g.garrison, i)
+			d.garrisonGateId = nil
+			d.battle = nil
+			killMarch(d)
+		end
+	end
+
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+	elseif #b.A == 0 then
+		endBattle(b, "defended")
+	elseif b.t >= b.limit then
+		endBattle(b, "timeout")
 	end
 end
 
@@ -1545,14 +1642,44 @@ endBattle = function(b, reason)
 			if reason == "destroyed" then
 				def.guard = 0
 				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
-				local leadAid = 0
+				-- БЕЗ мгновенного захвата! Победители остаются у ворот и начинают таймер захвата.
+				def.state = (def.ownerAlly ~= 0) and "owned" or "free"
+				Session.announce(string.format("Охрана прохода #%d (ур. %d) разбита! Удержите проход %d с для захвата.", def.id, def.tier or 1, Config.GateCaptureTime or 45), "good")
 				for _, m in ipairs(b.A) do
-					local aid = Social.allyOf(m.uid)
-					if aid ~= 0 then leadAid = aid; break end
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
 				end
-				if leadAid ~= 0 then
-					Gates.capture(def.id, leadAid, Social)
-					Session.announce(string.format("Проход #%d (ур. %d) захвачен альянсом!", def.id, def.tier or 1), "good")
+				return
+			end
+		end
+	elseif b.kind == "gate_garrison" then
+		if def then
+			-- Освобождаем выживших защитников от ссылки на завершённый бой; они ОСТАЮТСЯ в гарнизоне!
+			for _, d in ipairs(def.garrison or {}) do
+				if d.battle == b then
+					d.battle = nil
+					d.st = "garrison"
+				end
+			end
+			if reason == "garrison_broken" then
+				-- БЕЗ мгновенного захвата! Владение пока СОХРАНЯЕТСЯ; атакующие начинают таймер захвата.
+				Session.announce(string.format("Гарнизон прохода #%d прорван! Удержите ворота %d с для перехвата.", def.id, Config.GateCaptureTime or 45), "warn")
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
+				end
+				return
+			else
+				-- Победа защитников / таймаут / отмена штурма: владение проходом ПОЛНОСТЬЮ СОХРАНЯЕТСЯ!
+				def.progress = 0
+				def.captureAlly = 0
+				def.contested = false
+				if def.ownerAlly ~= 0 then
+					def.state = "owned"
 				end
 				for _, m in ipairs(b.A) do
 					m.battle = nil
@@ -1734,20 +1861,30 @@ arrive = function(m)
 		end
 		local aid = Social.allyOf(m.uid)
 		if aid == 0 then
-			Session.notify(m.uid, "Захват прохода доступен только альянсам", "warn")
+			Session.notify(m.uid, "Захват и защита прохода доступны только альянсам", "warn")
 			retreat(m)
 			return
 		end
 		Gates.syncGuard(g)
 		if g.guard > 0 then
 			joinOrStart("gate", g.id, g, m, g)
-		elseif g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
-			Session.notify(m.uid, "Проход уже открыт для вашего альянса", "info")
-			retreat(m)
+		elseif g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			local okG, errG = Gates.addGarrison(g, m, aid, alliesByAid)
+			if okG then
+				Session.notify(m.uid, "Армия размещена в гарнизоне прохода #" .. tostring(g.id), "good")
+			else
+				Session.notify(m.uid, errG or "Гарнизон прохода заполнен", "warn")
+				retreat(m)
+			end
+		elseif Gates.garrisonCount(g) > 0 then
+			-- В проходе стоит реальный гарнизон владельца — начинаем настоящий бой!
+			joinOrStart("gate_garrison", g.id, g, m, g)
 		else
-			Gates.capture(g.id, aid, Social)
-			Session.notify(m.uid, "Проход захвачен и открыт для альянса!", "good")
-			retreat(m)
+			-- Пустые ворота (после охраны или прорыва гарнизона): БЕЗ мгновенного захвата, ждём таймер!
+			m.st = "wait"
+			m.captureGateId = g.id
+			m.x, m.z = g.x, g.z
+			Session.notify(m.uid, string.format("Начат захват прохода #%d (%d с)", g.id, Config.GateCaptureTime or 45), "info")
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -2149,6 +2286,84 @@ function Match.tick(dt)
 		end
 	end
 
+	-- 6.6.0: стратегические ворота Tarveld30 — гарнизоны, дипломатия и таймер захвата
+	if #Gates.list > 0 then
+		for _, g in ipairs(Gates.list) do
+			local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+			for _, em in ipairs(evicted) do
+				if em.battle then
+					removeFrom(em.battle.A, em)
+					em.battle = nil
+				end
+				Session.notify(em.uid, "Армия выведена из гарнизона прохода #" .. tostring(g.id), "info")
+				retreat(em)
+			end
+		end
+		local gatePresence = {}
+		local touchR = Config.GateTouchRadius or 38
+		for _, m in ipairs(S.marches) do
+			local aid = Social.allyOf(m.uid)
+			local cnt = count(m.troops)
+			if m.captureGateId then
+				local g = Gates.find(m.captureGateId)
+				if not g or aid == 0 or cnt <= 0.5 then
+					m.captureGateId = nil
+					if m.st == "wait" and not m.battle then
+						retreat(m)
+					end
+				elseif g.guard == 0 and Gates.garrisonCount(g) > 0 and g.ownerAlly ~= aid and not (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
+					-- Если гарнизон владельца успел зайти на пустые ворота, враг обязан вступить с ним в бой!
+					if not m.battle then
+						m.captureGateId = nil
+						joinOrStart("gate_garrison", g.id, g, m, g)
+					end
+				elseif g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+					-- Альянс захватил ворота (или стал союзником владельца): переводим стоящую армию в гарнизон!
+					m.captureGateId = nil
+					if not m.battle then
+						local okG = Gates.addGarrison(g, m, aid, alliesByAid)
+						if not okG then
+							retreat(m)
+						end
+					end
+				elseif m.st == "wait" and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
+					gatePresence[g.id] = gatePresence[g.id] or {}
+					gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
+				end
+			elseif m.st == "wait" and aid ~= 0 and cnt > 0.5 and not m.altarId and not m.siegeFlagId and not m.siegeHqId then
+				for _, g in ipairs(Gates.list) do
+					if dist(m.x, m.z, g.x, g.z) <= touchR then
+						gatePresence[g.id] = gatePresence[g.id] or {}
+						gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
+					end
+				end
+			end
+		end
+		local gateEvents = Gates.tick(dt, gatePresence, Social, alliesByAid)
+		for _, ev in ipairs(gateEvents) do
+			if ev.kind == "captured" then
+				local verb = (ev.prevAlly and ev.prevAlly ~= 0) and "перехвачен" or "захвачен"
+				Session.announce(string.format("Проход #%d (ур. %d) %s альянсом #%d!", ev.id, ev.tier or 1, verb, ev.ally), "good")
+				-- Переводим победившие армии из ожидания захвата прямо в защитный гарнизон ворот (до лимита)!
+				local g = Gates.find(ev.id)
+				if g then
+					for _, m in ipairs(S.marches) do
+						if m.captureGateId == g.id and m.st == "wait" then
+							local mAid = Social.allyOf(m.uid)
+							if mAid == ev.ally or (Config.GateOpenToAllies ~= false and alliesByAid(mAid, ev.ally)) then
+								m.captureGateId = nil
+								local okG = Gates.addGarrison(g, m, mAid, alliesByAid)
+								if not okG then
+									retreat(m)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
 	-- 6.5.2: сначала подключаем свободные марши к уже идущим рядом групповым полевым боям
 	for _, m in ipairs(S.marches) do
 		m.online = Session.get(m.uid) ~= nil
@@ -2207,6 +2422,8 @@ function Match.tick(dt)
 		if not b.done then
 			if b.kind == "pvp" then
 				stepPvp(b, dt)
+			elseif b.kind == "gate_garrison" then
+				stepGateGarrison(b, dt)
 			else
 				stepSiege(b, dt)
 			end
@@ -2306,12 +2523,20 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 			return "Алтарь не найден"
 		end
 	elseif kind == "gate" then
-		if Social.allyOf(p.uid) == 0 then
-			return "Захват прохода доступен только альянсам"
+		local aid = Social.allyOf(p.uid)
+		if aid == 0 then
+			return "Захват и защита прохода доступны только альянсам"
 		end
 		local g = Gates.find(tid)
 		if not g then
 			return "Проход не найден"
+		end
+		Gates.syncGuard(g)
+		if g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			Gates.garrisonCount(g)
+			if #(g.garrison or {}) >= Gates.garrisonMaxArmies() then
+				return "Гарнизон прохода заполнен (максимум армий)"
+			end
 		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
@@ -2409,9 +2634,55 @@ function Match.recall(p, mid)
 		removeFrom(m.battle.A, m)
 		removeFrom(m.battle.B, m)
 	end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	m.battle = nil
 	retreat(m)
 	return nil
+end
+
+-- Игрок вышел или исключён из альянса: выводим его армии из гарнизонов ворот и сбрасываем его захваты.
+function Match.onAllyChange(uid)
+	local evicted = Gates.evictUser(uid, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, m in ipairs(evicted) do
+		if m.battle then
+			removeFrom(m.battle.A, m)
+			m.battle = nil
+		end
+		Session.notify(uid, "Армия выведена из гарнизона ворот: изменилось членство в альянсе", "info")
+		retreat(m)
+	end
+	for _, m in ipairs(marchesOf(uid)) do
+		if m.captureGateId then
+			local g = Gates.find(m.captureGateId)
+			local aid = Social.allyOf(uid)
+			if not g or aid == 0 or (g.ownerAlly ~= 0 and (g.ownerAlly == aid or alliesByAid(aid, g.ownerAlly))) then
+				m.captureGateId = nil
+				if m.st == "wait" and not m.battle then
+					retreat(m)
+				end
+			end
+		end
+	end
+end
+
+-- Пересчёт гарнизонов после изменения дипломатии между альянсами.
+function Match.onDiplomacyChange()
+	for _, g in ipairs(Gates.list) do
+		local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+		for _, em in ipairs(evicted) do
+			if em.battle then
+				removeFrom(em.battle.A, em)
+				em.battle = nil
+			end
+			Session.notify(em.uid, "Армия покинула гарнизон прохода #" .. tostring(g.id) .. ": союз расторгнут", "info")
+			retreat(em)
+		end
+	end
 end
 
 -- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются.
@@ -2431,6 +2702,12 @@ function Match.onLeave(uid)
 			m.interceptId = nil
 			m.reinforceBattleId = nil
 			m.altarId = nil
+			if m.garrisonGateId then
+				local gg = Gates.find(m.garrisonGateId)
+				if gg then Gates.removeGarrison(gg, m) end
+				m.garrisonGateId = nil
+			end
+			m.captureGateId = nil
 			m.kind = nil
 			m.tid = nil
 			homeMarch(m)
@@ -2646,7 +2923,7 @@ end
 function Match.isMarchAvailable(m)
 	if not m then return false end
 	if m.st ~= "wait" then return false end
-	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId then
+	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId or m.garrisonGateId or m.captureGateId then
 		return false
 	end
 	if m.kind ~= nil or m.tid ~= nil then
@@ -2668,6 +2945,12 @@ end
 -- Собранные ресурсы (m.cargo) СОХРАНЯЮТСЯ на армии и будут зачислены по возвращении домой!
 local function clearTaskForRedirect(m)
 	if not m then return end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	m.siegeFlagId = nil
 	m.siegeHqId = nil
 	m.interceptId = nil

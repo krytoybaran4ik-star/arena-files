@@ -952,62 +952,91 @@ local function buildAltar(it, al)
 	local col = rgb(type(al.color) == "table" and al.color or (Config.Palette[al.color] or { 250, 198, 62 }))
 	local ownerCol = al.ownerAlly ~= 0 and Color3.fromRGB(110, 224, 152) or col
 	local stone = Color3.fromRGB(248, 244, 234)
-	-- Монументальная зона контроля и постамент (+60% масштаб, 4 колонны, крупная символика)
-	local aura = part(m, Vector3.new(44, 0.35, 44), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	local trim = Color3.fromRGB(224, 208, 178)
+	-- Монументальный храм-алтарь (крупный силуэт, двухъярусный подиум, 4 колоннады, перемычки)
+	local aura = part(m, Vector3.new(54, 0.4, 54), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
 	if aura then
 		aura.Transparency = 0.72
 	end
-	part(m, Vector3.new(28, 2.4, 28), CFrame.new(al.x, 1.2, al.z), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(19.5, 1.9, 19.5), CFrame.new(al.x, 3.2, al.z), Color3.fromRGB(236, 226, 210), Enum.Material.SmoothPlastic)
-	for _, ox in ipairs({ -7.5, 7.5 }) do
-		for _, oz in ipairs({ -7.5, 7.5 }) do
-			cyl(m, 1.35, 9.8, al.x + ox, 8.6, al.z + oz, stone, Enum.Material.SmoothPlastic)
-			part(m, Vector3.new(2.8, 1.1, 2.8), CFrame.new(al.x + ox, 13.7, al.z + oz), Color3.fromRGB(224, 212, 192), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(36, 3.0, 36), CFrame.new(al.x, 1.5, al.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(25, 2.4, 25), CFrame.new(al.x, 4.1, al.z), trim, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(16, 1.4, 16), CFrame.new(al.x, 5.9, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	for _, ox in ipairs({ -9.8, 9.8 }) do
+		for _, oz in ipairs({ -9.8, 9.8 }) do
+			cyl(m, 1.8, 13.5, al.x + ox, 11.2, al.z + oz, stone, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(3.8, 1.5, 3.8), CFrame.new(al.x + ox, 18.2, al.z + oz), trim, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(al.x + ox, 19.9, al.z + oz), ownerCol, Enum.Material.Neon, Enum.PartType.Ball)
 		end
 	end
-	-- Уникальный крупный силуэт каждого из 4 алтарей (виден издалека с обычной камеры)
+	-- Уникальный гигантский символ каждого из 4 алтарей (отлично читается с любого ракурса)
 	if al.id == "abundance" then
-		cyl(m, 2.4, 12.6, al.x, 10.2, al.z, WOOD, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(13.2, 10.4, 13.2), CFrame.new(al.x, 17.5, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-		part(m, Vector3.new(3.2, 3.2, 3.2), CFrame.new(al.x, 23.6, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 3.2, 16.5, al.x, 12.6, al.z, WOOD, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(17.5, 13.5, 17.5), CFrame.new(al.x, 22.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(11.0, 8.8, 11.0), CFrame.new(al.x + 5.2, 20.2, al.z - 4.0), Color3.fromRGB(112, 232, 136), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 30.8, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "war" then
-		part(m, Vector3.new(6.4, 20.5, 6.4), CFrame.new(al.x, 13.6, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(3.6, 3.6, 3.6), CFrame.new(al.x, 25.4, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
+		part(m, Vector3.new(8.2, 27.0, 8.2), CFrame.new(al.x, 17.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 2.8, 3.2), CFrame.new(al.x, 19.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), Color3.fromRGB(255, 198, 68), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.0, 5.0, 5.0), CFrame.new(al.x, 32.8, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
 	elseif al.id == "ward" then
-		cyl(m, 7.2, 10.4, al.x, 8.8, al.z, stone, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(12.2, 8.8, 12.2), CFrame.new(al.x, 15.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
-		part(m, Vector3.new(3.4, 3.4, 3.4), CFrame.new(al.x, 21.8, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 9.2, 13.5, al.x, 11.2, al.z, stone, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 11.5, 16.0), CFrame.new(al.x, 20.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 28.4, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
 	else
-		cyl(m, 4.4, 16.4, al.x, 11.4, al.z, stone, Enum.Material.SmoothPlastic)
-		cone(m, 7.0, 8.0, al.x, 21.4, al.z, col, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(4.0, 4.0, 4.0), CFrame.new(al.x, 27.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
+		cyl(m, 5.6, 21.5, al.x, 14.5, al.z, stone, Enum.Material.SmoothPlastic)
+		cone(m, 9.2, 10.5, al.x, 27.8, al.z, col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.4, 5.4, 5.4), CFrame.new(al.x, 35.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
 	end
 end
 
--- Стратегический проход Tarveld30: 3 уровня (T1 застава, T2 двойная башня, T3 цитадельные врата)
+-- Монументальные стратегические врата Tarveld30:
+--   T1 — укреплённая пограничная застава, T2 — каменная двойная башня, T3 — цитадельные врата с 4 шпилями.
+-- Визуально отражают состояние: guard (закрыто), capturing (янтарный маяк), contested (красный маяк), owned (открытая арка + цвет альянса + гарнизон).
 local function buildGate(it, g)
 	local m = it.model
 	clearItem(it)
 	local tier = g.tier or 1
 	local isOwned = (g.ownerAlly or 0) ~= 0
-	local stone = tier == 3 and Color3.fromRGB(238, 226, 202) or (tier == 2 and Color3.fromRGB(168, 168, 184) or Color3.fromRGB(154, 134, 110))
-	local accent = isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
-		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))
-	local h = tier == 3 and 18 or (tier == 2 and 14 or 10)
-	local span = tier == 3 and 11 or 9.5
+	local isContested = g.contested == true or g.state == "contested"
+	local isCapturing = g.state == "capturing"
+	local hasGarrison = (g.garrison or 0) > 0
+	local stone = tier == 3 and Color3.fromRGB(242, 232, 210) or (tier == 2 and Color3.fromRGB(172, 174, 192) or Color3.fromRGB(162, 140, 114))
+	local trim = tier == 3 and Color3.fromRGB(248, 206, 86) or (tier == 2 and Color3.fromRGB(218, 214, 226) or Color3.fromRGB(118, 92, 68))
+	local accent = isContested and Color3.fromRGB(246, 72, 68)
+		or (isCapturing and Color3.fromRGB(255, 198, 56)
+		or (isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
+		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))))
+	local h = tier == 3 and 24 or (tier == 2 and 19 or 14)
+	local span = tier == 3 and 13.5 or (tier == 2 and 11.8 or 10.5)
 	local ang = math.rad(g.angle or 0)
 	local rot = (g.kind == "inner" or g.kind == "crater") and (-ang + math.pi * 0.5) or (-ang)
 	local base = CFrame.new(g.x, 0, g.z) * CFrame.Angles(0, rot, 0)
-	-- Две боковые башни + перемычка + полотно ворот (если закрыт — массивная решётка, если открыт — поднята)
-	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(4.4, h, 4.4), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(span * 2 + 4.8, 3.2, 4.6), base * CFrame.new(0, h - 1.2, 0), stone, Enum.Material.SmoothPlastic)
-	part(m, Vector3.new(span * 2 - 4.2, isOwned and 2.0 or (h - 3.6), 1.4), base * CFrame.new(0, isOwned and (h - 3.4) or ((h - 3.6) * 0.5), 0), isOwned and accent or Color3.fromRGB(92, 62, 40), Enum.Material.SmoothPlastic)
-	-- Читаемый флаг/кристалл принадлежности над центром ворот
-	part(m, Vector3.new(3.2, 3.2, 3.2), base * CFrame.new(0, h + 2.4, 0), accent, isOwned and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
-	if tier >= 2 then
-		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(-span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
-		part(m, Vector3.new(5.4, 1.8, 5.4), base * CFrame.new(span, h + 0.9, 0), accent, Enum.Material.SmoothPlastic)
+	-- Каменный фундамент-порог + парные фортификационные башни + зубчатый парапет
+	part(m, Vector3.new(span * 2 + 12, 1.4, 8.2), base * CFrame.new(0, 0.7, 0), stone, Enum.Material.Slate)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	-- Кровли/навершия башен
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(-span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	-- Перемычка-арка и верхний щит
+	part(m, Vector3.new(span * 2 + 6.4, 4.4, 5.8), base * CFrame.new(0, h - 1.4, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 + 7.0, 1.2, 6.4), base * CFrame.new(0, h + 1.2, 0), trim, Enum.Material.SmoothPlastic)
+	-- Полотно ворот: закрытая решётка (guard/contested), приподнятое (capturing), открытая арка (owned)
+	local gateClosed = (g.guard or 0) > 0 or (not isOwned and not isCapturing)
+	local gateH = gateClosed and (h - 4.4) or (isCapturing and ((h - 4.4) * 0.5) or 2.4)
+	local gateY = gateClosed and (gateH * 0.5 + 0.6) or (isCapturing and (h - 4.4 - gateH * 0.5) or (h - 4.6))
+	part(m, Vector3.new(span * 2 - 5.4, gateH, 1.6), base * CFrame.new(0, gateY, 0), gateClosed and Color3.fromRGB(92, 62, 42) or accent, Enum.Material.SmoothPlastic)
+	-- Центральный маяк состояния (отчётливо виден с высоты стратегии)
+	part(m, Vector3.new(4.6, 4.6, 4.6), base * CFrame.new(0, h + 4.2, 0), accent, (isOwned and not isContested and not isCapturing) and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
+	if hasGarrison then
+		-- Выносные знамёна гарнизона, сигнализирующие о реальных защитниках внутри
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(-span + 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(span - 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+	end
+	if tier >= 3 then
+		-- Золотые шпили цитадельных врат T3
+		cone(m, 3.2, 7.6, (base * CFrame.new(-span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(-span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
+		cone(m, 3.2, 7.6, (base * CFrame.new(span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
 	end
 end
 
@@ -1389,14 +1418,17 @@ local function applyWorldInternal(w)
 	end
 	for _, g in ipairs(w.gates or {}) do
 		local key = "gate:" .. g.id
-		local it = getItem(key, "gate", g.x, g.z, 22)
-		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.guard > 0 and 1 or 0)
+		local it = getItem(key, "gate", g.x, g.z, 28)
+		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.state or "") .. ":" .. tostring((g.garrison or 0) > 0 and 1 or 0) .. ":" .. tostring(g.contested and 1 or 0)
 		if it.sig ~= sig then
 			it.sig = sig
 			buildGate(it, g)
 		end
+		local pct = math.floor(100 * (g.progress or 0) / math.max(1, g.needTime or 1))
 		local gst = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d", g.guard, g.guardMax or g.guard)
-			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Альянс #" .. tostring(g.ownerAlly)) or "Открыт")
+			or (g.contested or g.state == "contested") and "СПОР!"
+			or (g.state == "capturing") and string.format("Захват: %d%%", pct)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and string.format("Альянс #%d · Гарнизон: %d", g.ownerAlly, g.garrison or 0) or "Свободен")
 		setLabel(it, string.format("<b>Проход #%d (ур.%d)</b> · %s", g.id, g.tier or 1, gst))
 	end
 	for _, fb in ipairs(w.fieldBattles or {}) do

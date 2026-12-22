@@ -172,6 +172,9 @@ handlers.ally_leave = function(p)
 	if err then
 		return err
 	end
+	if Match.onAllyChange then
+		Match.onAllyChange(p.uid)
+	end
 	return nil, "Вы вышли из альянса"
 end
 
@@ -333,6 +336,9 @@ handlers.diplo = function(p, _, otherId, state)
 	if err then
 		return err
 	end
+	if Match.onDiplomacyChange then
+		Match.onDiplomacyChange()
+	end
 	local msg = state == "war" and "Война альянсов объявлена" or state == "allied" and "Союз заключён" or "Мир подписан"
 	return nil, msg
 end
@@ -345,6 +351,9 @@ handlers.ally_kick = function(p, _, uid)
 	local err = Social.kick(p.uid, tid)
 	if err then
 		return err
+	end
+	if Match.onAllyChange then
+		Match.onAllyChange(tid)
 	end
 	return nil, "Участник исключён из альянса"
 end

@@ -1300,18 +1300,48 @@ local function describe(sel)
 			return nil
 		end
 		local myAlly = me.ally and me.ally.id or 0
-		local frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
-		local st = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
-			or ((g.ownerAlly and g.ownerAlly ~= 0) and ("Владелец: альянс #" .. tostring(g.ownerAlly)) or "Свободен")
+		local isOwner = myAlly ~= 0 and g.ownerAlly == myAlly
+		local pct = math.floor(100 * (g.progress or 0) / math.max(1, g.needTime or 1))
+		local st
+		local frac = 1
+		if (g.guard or 0) > 0 then
+			st = string.format("Охрана: %d/%d (закрыт)", g.guard, g.guardMax or g.guard)
+			frac = math.clamp((g.guard or 0) / math.max(1, g.guardMax or 1), 0, 1)
+		elseif g.contested or g.state == "contested" then
+			st = string.format("СПОР ЗА ПРОХОД · Прогресс: %d%%", pct)
+			frac = math.clamp((g.progress or 0) / math.max(1, g.needTime or 1), 0, 1)
+		elseif g.state == "capturing" then
+			st = string.format("Захват альянсом #%d: %d%% (%d/%d с)", g.captureAlly or 0, pct, g.progress or 0, g.needTime or 1)
+			frac = math.clamp((g.progress or 0) / math.max(1, g.needTime or 1), 0, 1)
+		elseif (g.ownerAlly or 0) ~= 0 then
+			st = string.format("Владелец: альянс #%d\nГарнизон: %d/%d · Армий: %d/%d", g.ownerAlly, g.garrison or 0, g.garrisonCap or 0, g.garrisonArmies or 0, g.garrisonMaxArmies or 4)
+			frac = math.clamp((g.garrison or 0) / math.max(1, g.garrisonCap or 1), 0, 1)
+		else
+			st = "Свободен (ожидает захвата)"
+		end
 		local text = string.format("Уровень %d · Провинции %d ↔ %d\n%s", g.tier or 1, g.a or 0, g.b or 0, st)
 		local act = nil
-		if myAlly ~= 0 and (g.ownerAlly ~= myAlly or (g.guard or 0) > 0) then
-			act = {
-				text = (g.guard and g.guard > 0) and "Штурм прохода" or "Захватить проход",
-				fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
-			}
+		if myAlly ~= 0 then
+			if (g.guard or 0) > 0 then
+				act = {
+					text = "Штурм охраны",
+					fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+				}
+			elseif isOwner then
+				if (g.garrisonArmies or 0) < (g.garrisonMaxArmies or 4) then
+					act = {
+						text = "В гарнизон",
+						fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+					}
+				end
+			else
+				act = {
+					text = ((g.garrison or 0) > 0) and "Штурм гарнизона" or "Захватить проход",
+					fn = function() require(script.Parent:WaitForChild("Panels")).openMarch({ kind = "gate", tid = g.id }) end,
+				}
+			end
 		end
-		local col = (g.ownerAlly and g.ownerAlly ~= 0) and C.green or C.gold
+		local col = (g.contested or g.state == "contested") and C.red or ((g.state == "capturing") and C.gold or (isOwner and C.green or C.gold))
 		return "Проход #" .. tostring(g.id), text, act, nil, { frac = frac > 0 and frac or 1, col = col }
 	elseif sel.kind == "flag" then
 		local fl = findIn(w.flags or {}, sel.id)
