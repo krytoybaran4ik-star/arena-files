@@ -1926,14 +1926,18 @@ local function removeCreditsFromStore(uid, idMap)
 	return false
 end
 
-local function queuePendingPayoutJob(aid, credit, warId)
+local function queuePendingPayoutJob(aid, credit, warId, members)
 	local wKey = warId and tostring(warId) or ""
 	for _, job in ipairs(Social.pendingPayouts) do
 		if job.aid == aid and tostring(job.warId or "") == wKey then
+			if (not job.members or #job.members == 0) and type(members) == "table" and #members > 0 then
+				job.members = clone(members)
+			end
 			return
 		end
 	end
-	table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId })
+	local membersCopy = (type(members) == "table" and #members > 0) and clone(members) or nil
+	table.insert(Social.pendingPayouts, { aid = aid, credit = clone(credit), warId = warId, members = membersCopy })
 end
 
 -- Надёжная постоянная очередь наград: уникальный ID, без обрезки старых невыплаченных наград.
@@ -2310,15 +2314,17 @@ function Social.payMembers(aid, credit, warId, opts)
 				return nil
 			end
 			local cur = doc.warPayouts[wKey]
-			if type(cur) ~= "table" or type(cur.members) ~= "table" then
-				local snap = (type(doc.members) == "table" and #doc.members > 0) and clone(doc.members) or (fallbackMembers and clone(fallbackMembers) or {})
+			if type(cur) ~= "table" or type(cur.members) ~= "table" or #cur.members == 0 then
+				-- Авторитетный снимок участников на момент события (opts.members) имеет приоритет над текущим doc.members!
+				local snap = (fallbackMembers and #fallbackMembers > 0) and clone(fallbackMembers)
+					or ((type(doc.members) == "table" and #doc.members > 0) and clone(doc.members) or {})
 				cur = {
 					warId = wKey,
 					aid = aid,
 					members = snap,
 					credit = clone(creditCopy),
-					queued = {},
-					createdAt = now(),
+					queued = (type(cur) == "table" and type(cur.queued) == "table") and cur.queued or {},
+					createdAt = (type(cur) == "table" and cur.createdAt) or now(),
 				}
 				doc.warPayouts[wKey] = cur
 			else
@@ -2349,7 +2355,7 @@ function Social.payMembers(aid, credit, warId, opts)
 				local singleIntent = buildSinglePayoutIntent(aid, clone(creditCopy), wKey, fallbackMembers)
 				savePayoutJournal(singleIntent)
 			end
-			queuePendingPayoutJob(aid, clone(creditCopy), wKey)
+			queuePendingPayoutJob(aid, clone(creditCopy), wKey, fallbackMembers)
 			return false, "error"
 		end
 	else
@@ -2366,17 +2372,22 @@ function Social.payMembers(aid, credit, warId, opts)
 			return false, "already_paid"
 		end
 		local cur = a.warPayouts[wKey]
-		if type(cur) ~= "table" or type(cur.members) ~= "table" then
-			local snap = (type(a.members) == "table" and #a.members > 0) and clone(a.members) or (fallbackMembers and clone(fallbackMembers) or {})
+		if type(cur) ~= "table" or type(cur.members) ~= "table" or #cur.members == 0 then
+			-- Режим Social.enabled == false: тот же приоритет снимка opts.members над текущим составом a.members
+			local snap = (fallbackMembers and #fallbackMembers > 0) and clone(fallbackMembers)
+				or ((type(a.members) == "table" and #a.members > 0) and clone(a.members) or {})
 			cur = {
 				warId = wKey,
 				aid = aid,
 				members = snap,
 				credit = clone(creditCopy),
-				queued = {},
-				createdAt = now(),
+				queued = (type(cur) == "table" and type(cur.queued) == "table") and cur.queued or {},
+				createdAt = (type(cur) == "table" and cur.createdAt) or now(),
 			}
 			a.warPayouts[wKey] = cur
+		else
+			cur.queued = type(cur.queued) == "table" and cur.queued or {}
+			cur.credit = type(cur.credit) == "table" and cur.credit or clone(creditCopy)
 		end
 		payout = clone(cur)
 	end
@@ -2444,7 +2455,7 @@ function Social.payMembers(aid, credit, warId, opts)
 				local singleIntent = buildSinglePayoutIntent(aid, payout.credit, wKey, payout.members)
 				savePayoutJournal(singleIntent)
 			end
-			queuePendingPayoutJob(aid, payout.credit, wKey)
+			queuePendingPayoutJob(aid, payout.credit, wKey, payout.members)
 			return false, "error"
 		end
 	else
@@ -2455,6 +2466,12 @@ function Social.payMembers(aid, credit, warId, opts)
 				a.warPayouts[wKey] = nil
 			else
 				a.warPayouts[wKey] = payout
+				if not fromJournal then
+					local singleIntent = buildSinglePayoutIntent(aid, payout.credit, wKey, payout.members)
+					savePayoutJournal(singleIntent)
+				end
+				queuePendingPayoutJob(aid, payout.credit, wKey, payout.members)
+				return false, "error"
 			end
 		end
 	end
@@ -2554,7 +2571,8 @@ function Social.resumePayouts(aid)
 	local done = 0
 	for wKey, job in pairs(clone(a.warPayouts)) do
 		if type(job) == "table" and type(job.credit) == "table" then
-			if Social.payMembers(aid, job.credit, wKey) then
+			local opts = (type(job.members) == "table" and #job.members > 0) and { members = clone(job.members) } or nil
+			if Social.payMembers(aid, job.credit, wKey, opts) then
 				done = done + 1
 			end
 		end
@@ -3669,7 +3687,8 @@ function Social.flushPending()
 		local batch = Social.pendingPayouts
 		Social.pendingPayouts = {}
 		for _, job in ipairs(batch) do
-			if Social.payMembers(job.aid, job.credit, job.warId) then
+			local opts = (type(job.members) == "table" and #job.members > 0) and { members = clone(job.members) } or nil
+			if Social.payMembers(job.aid, job.credit, job.warId, opts) then
 				done = done + 1
 			end
 		end

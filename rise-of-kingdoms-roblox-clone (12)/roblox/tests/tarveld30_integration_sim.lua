@@ -698,6 +698,192 @@ check("Повторная доставка после успешной выпл�
 	pOwner.res.gold == p1GoldBeforeFail + 500 and Session.get(3).res.gold == p3GoldBeforeFail + 500)
 Social.payMembers = realPayMembers
 
+-- 14) Приоритет снимка opts.members над изменившимся составом альянса (Social.enabled == false и true)
+local p4 = Session.get(4)
+local aidX = nil
+assert(Social.create(10, "СнимокТест") == nil)
+local p10 = Session.get(10)
+local p11 = Session.get(11)
+local p12 = Session.get(12)
+aidX = Social.info(10).id
+assert(Social.join(11, aidX) == nil)
+local g10_0, g11_0, g12_0 = p10.res.gold, p11.res.gold, p12.res.gold
+-- Игрок #11 выходит, игрок #12 вступает ДО первой записи выплаты!
+assert(Social.leave(11) == nil)
+assert(Social.join(12, aidX) == nil)
+-- Режим Social.enabled == false: передаём авторитетный снимок { 10, 11 }
+local prevEnabled = Social.enabled
+Social.enabled = false
+local okSnapOff, stSnapOff = Social.payMembers(aidX, { gold = 250, score = 100 }, "gate:test:off:1", { members = { 10, 11 } })
+Social.drainCredits(10); Social.drainCredits(11); Social.drainCredits(12)
+check("Приоритет opts.members (Social.enabled=false): платят #10 и #11, НЕ #12",
+	okSnapOff and p10.res.gold == g10_0 + 250 and p11.res.gold == g11_0 + 250 and p12.res.gold == g12_0,
+	string.format("st=%s Δ10=%d Δ11=%d Δ12=%d", tostring(stSnapOff), math.floor(p10.res.gold - g10_0), math.floor(p11.res.gold - g11_0), math.floor(p12.res.gold - g12_0)))
+
+-- 15) Игрок выходит/исключается пока награда ждёт повтора — всё равно получает награду!
+local g10_a, g11_a, g12_a = p10.res.gold, p11.res.gold, p12.res.gold
+assert(Social.leave(12) == nil)
+assert(Social.join(11, aidX) == nil)
+local g6 = Gates.find(6)
+g6.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g6.troops[k] = 0 end
+g6.ownerAlly = 0; g6.state = "free"; g6.progress = 0; g6.holdTime = 0; g6.cumProgress = 0; g6.captureAlly = 0
+local failKick = 1
+local savedPay = Social.payMembers
+Social.payMembers = function(aid, credit, warId, opts)
+	if failKick > 0 then failKick = failKick - 1; return false, "error" end
+	return savedPay(aid, credit, warId, opts)
+end
+Gates.tick(45, { [6] = { [aidX] = 700 } }, Social, isAlliedAid)
+-- Пока награда в очереди повтора, лидер исключает #11 и принимает #12!
+assert(Social.kick(10, 11) == nil)
+assert(Social.join(12, aidX) == nil)
+Gates.tick(1, {}, Social, isAlliedAid)
+Social.drainCredits(10); Social.drainCredits(11); Social.drainCredits(12)
+check("Исключённый во время повтора #11 получил награду, новый #12 — нет",
+	p10.res.gold == g10_a + 500 and p11.res.gold == g11_a + 500 and p12.res.gold == g12_a,
+	string.format("Δ10=%d Δ11=%d Δ12=%d", math.floor(p10.res.gold - g10_a), math.floor(p11.res.gold - g11_a), math.floor(p12.res.gold - g12_a)))
+Social.payMembers = savedPay
+
+-- 16) Сбой DataStore на первой записи a_<aid> и на индивидуальном pc_<uid>, восстановление журнала и рестарт!
+local dsStore = {}
+local failAllianceWrite = false
+local failPc11Write = false
+local realGetDS = services.DataStoreService.GetDataStore
+local fakeDS = {
+	GetAsync = function(_, k) return dsStore[k] end,
+	SetAsync = function(_, k, v) dsStore[k] = v; return true end,
+	UpdateAsync = function(_, k, fn)
+		if failAllianceWrite and k == ("a_" .. tostring(aidX)) then
+			error("simulated DataStore outage on alliance doc")
+		end
+		if failPc11Write and k == "pc_11" then
+			error("simulated DataStore outage on pc_11")
+		end
+		local nv = fn(dsStore[k])
+		if nv ~= nil then dsStore[k] = nv end
+		return dsStore[k]
+	end,
+	RemoveAsync = function(_, k) dsStore[k] = nil end,
+}
+-- Подключаем настоящий DataStore-путь внутри Social (пересоздаём чистый тест Social.enabled=true)
+local oldStore = cache["Server/Store.luau"]
+Social.enabled = true
+Social.store = fakeDS
+-- Сохраняем реальный документ альянса (сейчас в нём #10 и #12; снимок события будет { 10, 11 }!)
+local origMembers = { 10, 11 }
+local curAllyDoc = {
+	id = aidX, name = "СнимокТест", tag = "СНИ", leader = 10,
+	members = { 10, 12 }, roles = { [10] = "leader", [12] = "member" },
+	rewardedWars = {}, warPayouts = {},
+}
+local function copyTbl(v)
+	if type(v) ~= "table" then return v end
+	local o = {}
+	for k, x in pairs(v) do o[k] = copyTbl(x) end
+	return o
+end
+-- Подменяем dsCall через fakeDataStore в Store: проверим, работает ли Social.enabled с services.DataStoreService
+dsStore["a_" .. tostring(aidX)] = copyTbl(curAllyDoc)
+-- Загружаем свежий экземпляр Social с нашим управляемым fakeDS
+local savedDSFn = services.DataStoreService.GetDataStore
+services.DataStoreService.GetDataStore = function() return fakeDS end
+cache["Server/Social.luau"] = nil
+local SocialDS = loadMod("Server/Social.luau")
+SocialDS.init()
+SocialDS.enabled = true
+local g10_ds, g11_ds, g12_ds = p10.res.gold, p11.res.gold, p12.res.gold
+-- Сбрасываем pc_* чтобы проверить точную доставку с нуля
+dsStore["pc_10"], dsStore["pc_11"], dsStore["pc_12"] = nil, nil, nil
+-- Также обеспечиваем rt.noSave = false для проверки авто-drain
+Session.rtOf(10).noSave = false
+Session.rtOf(11).noSave = false
+Session.rtOf(12).noSave = false
+p10.claimedRewards = {}
+p11.claimedRewards = {}
+p12.claimedRewards = {}
+
+-- Фаза А: сбой ПЕРВОЙ записи в a_<aid> -> намерение с точным снимком { 10, 11 } уходит в постоянный журнал!
+failAllianceWrite = true
+local wKeyDS = "gate:7:ev:1:" .. tostring(aidX)
+local okDS1, stDS1 = SocialDS.payMembers(aidX, { gold = 300, score = 150 }, wKeyDS, { members = origMembers })
+local jMap = dsStore[SocialDS.PAYOUT_INDEX_KEY]
+local jEntry = jMap and jMap["wp:" .. wKeyDS .. ":" .. tostring(aidX)]
+check("Сбой первой записи a_<aid> сохраняет исходный снимок {10, 11} в постоянный журнал",
+	not okDS1 and stDS1 == "error" and jEntry and jEntry.entries and jEntry.entries[1]
+	and jEntry.entries[1].members[1] == 10 and jEntry.entries[1].members[2] == 11 and #jEntry.entries[1].members == 2)
+
+-- Фаза Б: a_<aid> ожил, но падает запись pc_11 -> #10 получает, #11 ждёт, rewardedWars НЕ закрыт!
+failAllianceWrite = false
+failPc11Write = true
+SocialDS.recoverPayoutJournal()
+local docAfterPartial = dsStore["a_" .. tostring(aidX)]
+check("Частичный сбой pc_11 не закрывает rewardedWars и сохраняет исходный снимок {10, 11} в warPayouts",
+	docAfterPartial and not docAfterPartial.rewardedWars[wKeyDS]
+	and docAfterPartial.warPayouts[wKeyDS] and #docAfterPartial.warPayouts[wKeyDS].members == 2
+	and docAfterPartial.warPayouts[wKeyDS].members[1] == 10 and docAfterPartial.warPayouts[wKeyDS].members[2] == 11)
+
+-- Фаза В: СИМУЛЯЦИЯ ПОЛНОГО РЕСТАРТА СЕРВЕРА (чистим ВСЮ память Gates и Social)!
+Gates.pendingRewards = {}
+Gates.rewarded = {}
+cache["Server/Social.luau"] = nil
+local SocialRestart = loadMod("Server/Social.luau")
+SocialRestart.init()
+SocialRestart.enabled = true
+failPc11Write = false
+local recoveredCount = SocialRestart.recoverPayoutJournal()
+SocialRestart.drainCredits(10)
+SocialRestart.drainCredits(11)
+SocialRestart.drainCredits(12)
+local docFinal = dsStore["a_" .. tostring(aidX)]
+check("После полного рестарта (без Gates.pendingRewards) журнал доставил награду #10 и #11 ровно 1 раз, НЕ #12",
+	recoveredCount >= 1
+	and docFinal and docFinal.rewardedWars[wKeyDS] == true
+	and p10.res.gold == g10_ds + 300 and p11.res.gold == g11_ds + 300 and p12.res.gold == g12_ds,
+	string.format("rec=%d Δ10=%d Δ11=%d Δ12=%d", recoveredCount, math.floor(p10.res.gold - g10_ds), math.floor(p11.res.gold - g11_ds), math.floor(p12.res.gold - g12_ds)))
+
+-- Повторное восстановление после рестарта не дублирует начисление
+SocialRestart.recoverPayoutJournal()
+SocialRestart.drainCredits(10)
+SocialRestart.drainCredits(11)
+check("Повторное восстановление журнала не создаёт дублей выплат",
+	p10.res.gold == g10_ds + 300 and p11.res.gold == g11_ds + 300 and p12.res.gold == g12_ds)
+
+-- Восстанавливаем исходный Social / DataStoreService для последующих проверок
+services.DataStoreService.GetDataStore = savedDSFn
+cache["Server/Social.luau"] = Social
+Social.enabled = prevEnabled
+
+-- 17) Равная численность двух союзных альянсов: ВСЕГДА побеждает меньший числовой ID независимо от порядка таблицы
+local g7a, g7b = Gates.find(7), Gates.find(8)
+for _, gg in ipairs({ g7a, g7b }) do
+	gg.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do gg.troops[k] = 0 end
+	gg.ownerAlly = 0; gg.state = "free"; gg.progress = 0; gg.holdTime = 0; gg.cumProgress = 0; gg.captureAlly = 0
+end
+assert(Social.diplomacy(1, aidC, "ally") == nil or Social.diplomacy(1, aidC, "allied") == nil)
+local minAid = math.min(aidA, aidC)
+local presOrder1 = { [7] = { [aidA] = 400, [aidC] = 400 } }
+local presOrder2 = { [8] = { [aidC] = 400, [aidA] = 400 } }
+Gates.tick(10, presOrder1, Social, isAlliedAid)
+local cap7a = g7a.captureAlly
+Gates.tick(10, presOrder2, Social, isAlliedAid)
+local cap7b = g7b.captureAlly
+check("При равной численности союзников побеждает меньший allyId независимо от порядка",
+	cap7a == minAid and cap7b == minAid,
+	string.format("min=%d g7a=%d g7b=%d", minAid, cap7a, cap7b))
+assert(Social.diplomacy(1, aidC, "neutral") == nil)
+
+-- 18) Даже при progress == 45 публичные Gates.capture и Gates.finishCapture НЕ меняют владельца напрямую
+local g9 = Gates.find(9)
+g9.guard = 0; for _, k in ipairs({ "inf", "arc", "cav", "siege" }) do g9.troops[k] = 0 end
+g9.ownerAlly = aidA; g9.state = "capturing"; g9.contested = false
+g9.captureAlly = aidB; g9.progress = 45; g9.holdTime = 45; g9.needTime = 45
+local okDirect1, errDirect1 = Gates.capture(9, aidB, Social)
+local okDirect2, errDirect2 = Gates.finishCapture(g9, aidB, Social)
+check("Даже при progress=45 публичные Gates.capture/finishCapture не меняют владельца (только Gates.tick)",
+	not okDirect1 and errDirect1 == "capture_timer_required"
+	and not okDirect2 and errDirect2 == "capture_timer_required"
+	and g9.ownerAlly == aidA)
+
 ---------------------------------------------------------------- 5. WORLD BASEPART BUDGET И SNAPSHOT
 print("== 6.6.0 Tarveld30: производительность World (BasePart/Light) и Snapshot")
 worldStats.parts, worldStats.lights, worldStats.billboards, worldStats.rects = 0, 0, 0, 0

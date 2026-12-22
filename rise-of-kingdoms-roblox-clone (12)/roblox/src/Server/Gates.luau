@@ -494,16 +494,15 @@ local function commitCapture(g, allyId, socialRef, eventSeq)
 	}
 end
 
--- Публичная обёртка: СТРОГО запрещает смену владельца до завершения непрерывного таймера Config.GateCaptureTime.
+-- Публичная проверка: смена владельца происходит ИСКЛЮЧИТЕЛЬНО внутри Gates.tick
+-- после непрерывного удержания Config.GateCaptureTime без спора.
+-- Прямой вызов Gates.finishCapture НИКОГДА не меняет владельца.
 function Gates.finishCapture(g, allyId, socialRef, eventSeq)
-	return commitCapture(g, allyId, socialRef, eventSeq)
-end
-
--- Публичная проверка захвата: НИ ОДИН игровой вызов не может обойти охрану, гарнизон или непрерывный таймер.
-function Gates.capture(gateId, allyId, socialRef, eventSeq)
-	local g = Gates.byId[gateId]
 	if not g then
 		return false, "Проход не найден"
+	end
+	if not allyId or allyId == 0 then
+		return false, "Для захвата прохода нужен альянс"
 	end
 	if eventSeq ~= nil then
 		local rwKey = "gate:" .. tostring(g.id) .. ":ev:" .. tostring(eventSeq) .. ":" .. tostring(allyId)
@@ -511,10 +510,31 @@ function Gates.capture(gateId, allyId, socialRef, eventSeq)
 			return false, "already_paid"
 		end
 	end
+	Gates.syncGuard(g)
+	if g.guard > 0 then
+		return false, "Сначала разбейте нейтральную охрану прохода"
+	end
+	if Gates.garrisonCount(g) > 0 then
+		return false, "Сначала разбейте защитный гарнизон владельца"
+	end
+	if g.contested then
+		return false, "Проход оспаривается двумя альянсами"
+	end
 	if g.ownerAlly == allyId and allyId ~= 0 then
 		return false, "already_owner"
 	end
-	return commitCapture(g, allyId, socialRef, eventSeq)
+	return false, "capture_timer_required"
+end
+
+-- Публичная проверка захвата: НИ ОДИН внешний вызов не может сменить владельца напрямую.
+-- Фактический захват фиксируется ТОЛЬКО через внутренний commitCapture внутри Gates.tick
+-- по истечении непрерывного удержания Config.GateCaptureTime.
+function Gates.capture(gateId, allyId, socialRef, eventSeq)
+	local g = Gates.byId[gateId]
+	if not g then
+		return false, "Проход не найден"
+	end
+	return Gates.finishCapture(g, allyId, socialRef, eventSeq)
 end
 
 -- Проверка, есть ли среди присутствующих альянсов пара НЕ союзников (спор за проход).
