@@ -52,7 +52,17 @@ function Session.init(map, remotes)
 	Session.plots = {}
 	for i, c in ipairs(map.cities) do
 		local x, z = MapData.cellToWorld(map, c.i, c.j)
-		Session.plots[i] = { x = x, z = z, uid = nil, index = i }
+		Session.plots[i] = {
+			x = x,
+			z = z,
+			uid = nil,
+			index = i,
+			provinceId = c.provinceId,
+			provinceName = c.provinceName,
+			townName = c.townName,
+			slotKey = c.slotKey,
+			biome = c.biome,
+		}
 	end
 end
 
@@ -169,6 +179,46 @@ function Session.saveAll(release)
 	end
 end
 
+local function hideHumanoidOverhead(char)
+	local function apply(hum)
+		pcall(function()
+			if Enum and Enum.HumanoidDisplayDistanceType then
+				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			end
+			if Enum and Enum.HumanoidHealthDisplayType then
+				hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+			end
+			hum.NameDisplayDistance = 0
+			hum.HealthDisplayDistance = 0
+		end)
+	end
+	if not char then
+		return
+	end
+	local ok, hum = pcall(function()
+		return char:FindFirstChildOfClass("Humanoid")
+	end)
+	if ok and hum then
+		apply(hum)
+		return
+	end
+	if char.ChildAdded and char.ChildAdded.Connect then
+		local conn
+		conn = char.ChildAdded:Connect(function(child)
+			local isHum = false
+			pcall(function()
+				isHum = child:IsA("Humanoid")
+			end)
+			if isHum then
+				apply(child)
+				if conn and conn.Disconnect then
+					conn:Disconnect()
+				end
+			end
+		end)
+	end
+end
+
 local function placeCharacter(player, uid)
 	local rt = Session.rt[uid]
 	local pl = rt and Session.plots[rt.plot]
@@ -176,13 +226,20 @@ local function placeCharacter(player, uid)
 		return
 	end
 	local function place(char)
+		-- Сразу отключаем имя и полосу здоровья над головой для всех клиентов на сервере
+		hideHumanoidOverhead(char)
 		task.wait(0.2)
 		if char.Parent and pl then
-			char:PivotTo(CFrame.new(pl.x, 10, pl.z + 30))
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				hrp.Anchored = true -- игрок управляет камерой, персонаж стоит на месте
+			local hrp = (char.WaitForChild and char:WaitForChild("HumanoidRootPart", 5)) or char:FindFirstChild("HumanoidRootPart")
+			if not char.Parent then
+				return
 			end
+			-- Ставим персонажа над ровной площадкой города и фиксируем HumanoidRootPart,
+			-- чтобы он не проваливался и не мешал RTS-камере.
+			if hrp then
+				hrp.Anchored = true
+			end
+			char:PivotTo(CFrame.new(pl.x, 6, pl.z + 18))
 		end
 	end
 	if player.Character then
@@ -438,11 +495,21 @@ function Session.join(player)
 		return
 	end
 
+	-- Сохраняем привязку игрока к его городскому участку при повторном входе (homePlot)
+	local preferredPlot = (status == "ok" and type(data) == "table" and tonumber(data.homePlot)) or nil
 	local slot = nil
-	for i, pl in ipairs(Session.plots) do
-		if not pl.uid then
-			slot = i
-			break
+	if preferredPlot then
+		local pf = math.floor(preferredPlot)
+		if pf >= 1 and pf <= #Session.plots and not Session.plots[pf].uid then
+			slot = pf
+		end
+	end
+	if not slot then
+		for i, pl in ipairs(Session.plots) do
+			if not pl.uid then
+				slot = i
+				break
+			end
 		end
 	end
 	if not slot then
@@ -486,6 +553,7 @@ function Session.join(player)
 	end
 
 	Session.pendingLockRelease[uid] = nil
+	p.homePlot = slot
 	Session.profiles[uid] = p
 	Session.rt[uid] = { plot = slot, name = player.Name, player = player, color = slot, noSave = noSave }
 	Session.plots[slot].uid = uid
@@ -556,7 +624,7 @@ function Session.retryPending()
 	return done
 end
 
--- Награда за альянсовую войну или системная награда: очки и золото (идемпотентно по c.id)
+-- Награда за альянсовую войну, алтарь или системная награда: очки, золото и ресурсы (идемпотентно по c.id)
 function Session.credit(uid, c)
 	local p = Session.get(uid)
 	if not p or type(c) ~= "table" then
@@ -573,13 +641,50 @@ function Session.credit(uid, c)
 		p.score = p.score + c.score
 		p.best = math.max(p.best or 0, p.score)
 	end
-	if type(c.gold) == "number" and c.gold == c.gold and c.gold ~= math.huge and c.gold > 0 then
-		City.addRes(p, { gold = c.gold })
+	local resAdd = {}
+	local hasRes = false
+	for _, rk in ipairs({ "food", "wood", "stone", "gold" }) do
+		local v = c[rk]
+		if type(v) == "number" and v == v and v ~= math.huge and v > 0 then
+			resAdd[rk] = v
+			hasRes = true
+		end
+	end
+	if hasRes then
+		City.addRes(p, resAdd)
 	end
 	if rid then
 		p.claimedRewards[rid] = os.time()
 	end
 	return true, "applied"
+end
+
+-- Единая производственная последовательность выхода игрока (используется и Main.server.luau, и тестами).
+-- Каждый этап обёрнут в xpcall: сбой одного этапа НЕ пропускает следующие.
+function Session.runPlayerRemoving(player, hooks)
+	local uid = player and player.UserId
+	local h = hooks or {}
+	local stages = {
+		{ "Match.onLeave", function() if h.onMatchLeave then h.onMatchLeave(uid) end end },
+		{ "Commands.onLeave", function() if h.onCommandsLeave then h.onCommandsLeave(uid) end end },
+		{ "Session.leave", function()
+			if h.onSessionLeave then
+				h.onSessionLeave(player)
+			else
+				Session.leave(player)
+			end
+		end },
+		{ "Social.offline", function() if h.onSocialOffline then h.onSocialOffline(uid) end end },
+	}
+	local results = {}
+	for _, st in ipairs(stages) do
+		local ok, err = xpcall(st[2], debug.traceback)
+		results[#results + 1] = { name = st[1], ok = ok, err = ok and nil or tostring(err) }
+		if not ok then
+			warn(string.format("[Blockdoms] PlayerRemoving этап %s (uid=%s) завершился ошибкой: %s", st[1], tostring(uid), tostring(err)))
+		end
+	end
+	return results
 end
 
 return Session

@@ -11,13 +11,13 @@ local st = {
 	tfocus = Vector3.new(0, 0, 0),
 	yaw = 0.7,
 	tyaw = 0.7,
-	dist = 200,
-	tdist = 200,
+	dist = 205,
+	tdist = 205,
 	half = 440,
 	pitch = math.rad(56),
 }
 
-local MIN_DIST, MAX_DIST = 55, 420
+local MIN_DIST, MAX_DIST = 60, 460
 
 function Camera.setBounds(half)
 	st.half = half
@@ -75,6 +75,12 @@ function Camera.groundAt(screenPos)
 end
 
 function Camera.step(dt)
+	if not cam then
+		cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+	end
 	local a = 1 - math.exp(-dt * 9)
 	st.focus = st.focus:Lerp(st.tfocus, a)
 	st.dist = st.dist + (st.tdist - st.dist) * a
@@ -86,7 +92,11 @@ function Camera.step(dt)
 end
 
 function Camera.init()
-	cam = workspace.CurrentCamera
+	cam = workspace.CurrentCamera or workspace:WaitForChild("Camera", 5)
+	if not cam then
+		warn("[BOOT] ERROR: workspace.CurrentCamera unavailable")
+		return
+	end
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.FieldOfView = 55
 end

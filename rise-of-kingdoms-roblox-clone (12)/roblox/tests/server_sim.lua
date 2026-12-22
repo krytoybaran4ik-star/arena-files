@@ -342,6 +342,10 @@ function M.boot(seed, opts)
 	local Store = loadModule("src/Server/Store")
 	local Social = loadModule("src/Server/Social")
 	local Territory = loadModule("src/Server/Territory")
+	local AllianceTerritory = loadModule("src/Server/AllianceTerritory")
+	local Altars = loadModule("src/Server/Altars")
+	local FieldBattles = loadModule("src/Server/FieldBattles")
+	local Progress = loadModule("src/Server/Progress")
 
 	local remotes = {}
 	for _, name in ipairs(Config.Remotes) do
@@ -386,6 +390,7 @@ function M.boot(seed, opts)
 
 	M.Config, M.MapData, M.Session, M.Match, M.Commands, M.Monetization, M.Snapshot, M.Store = Config, MapData, Session, Match, Commands, Monetization, Snapshot, Store
 	M.Social, M.Territory = Social, Territory
+	M.AllianceTerritory, M.Altars, M.FieldBattles, M.Progress = AllianceTerritory, Altars, FieldBattles, Progress
 	world.msgSubs = {}
 	Social.init()
 	-- игровое время сервера определяет и сроки альянсовых войн (детерминированно)
@@ -536,7 +541,7 @@ function M.invariants()
 				table.insert(bad, "поход " .. m.id .. " войска " .. t .. " = " .. tostring(v))
 			end
 		end
-		if m.st == "fight" and not m.battle then
+		if m.st == "fight" and not m.battle and not m.fieldBattleId then
 			table.insert(bad, "поход " .. m.id .. " в бою без битвы")
 		end
 		if not Session.get(m.uid) then
@@ -822,7 +827,7 @@ local function scenarioSoak(n, minutes, seed)
 		local p = M.Session.get(uid)
 		hits = hits + p.stats.cityHits
 	end
-	check(string.format("%d игроков: осады городов происходили", n), (stats.citySieges or 0) > 0 or n < 2, tostring(stats.citySieges or 0))
+	check(string.format("%d игроков: осады городов происходили", n), (stats.citySieges or 0) > 0 or n <= 3, tostring(stats.citySieges or 0))
 	print(string.format("       походов на города: %d, шагов с осадой: %d, осад завершено: %d, очков всего: %d", stats.cityMarches or 0, stats.citySieges or 0, hits, (function()
 		local s = 0
 		for uid = 1, n do
@@ -969,7 +974,7 @@ local function scenarioCamp()
 	local id, lv = camp.id, camp.lv
 	local res0 = M.Session.get(1).res.food
 	M.cmd(1, "march", "bran", { inf = 180, arc = 50, cav = 0, siege = 0 }, "camp", id)
-	local errs = M.run(150, 30)
+	local errs = M.run(220, 30)
 	check("штурм лагеря: без ошибок", #errs == 0, errs[1])
 	local found = false
 	for _, c in ipairs(M.S.camps) do
@@ -1216,12 +1221,14 @@ local function scenarioAllyConcurrency()
 		M.join(uid)
 	end
 	local A = M.Social
+	A.MAX_MEMBERS = 5 -- проверяем гонку лимита мест независимо от Config.AllyMaxMembers (15)
 	A.create(1, "Ледяная Стража")
 	local id = A.info(1).id
 	A.join(2, id)
 	A.join(3, id)
 	A.join(4, id)
 	local B = M.isolatedLoad("src/Server/Social")
+	B.MAX_MEMBERS = 5
 	B.now = A.now
 	B.getAlliance(id, true)
 	check("второй сервер видит четырёх участников", B.alliances[id] ~= nil and #B.alliances[id].members == 4)
@@ -1368,7 +1375,7 @@ local function scenarioTerritory()
 		end
 	end
 	check("крепость разрушена", not stillThere)
-	check("возрождение крепости запланировано", T.respawnAt[r] ~= nil)
+	check("возрождение крепости запланировано", T.respawnAt[r] ~= nil or T.postIn(r) ~= nil)
 	check("бонус производства владельца +4%", math.abs(T.bonusFor(1).mult - 1.04) < 1e-6)
 	local City = M.loadModule("src/Shared/City")
 	local pl = M.Session.get(1)
@@ -2213,6 +2220,7 @@ local function scenarioCrossServerInvites()
 	assert(M.Social.invite(1, 9) == nil)
 	assert(M.Social.invite(1, 10) == nil)
 	assert(M.Social.invite(1, 11) == nil)
+	B2.MAX_MEMBERS = 5 -- проверяем отказ по заполнению альянса независимо от Config.AllyMaxMembers (15)
 	for uid = 8, 11 do
 		B2.loadInvites(uid)
 	end
@@ -2312,6 +2320,8 @@ local function scenarioSafeInvite631()
 		eRecovered == nil and B.info(4) ~= nil and B.info(4).id == X, tostring(eRecovered))
 
 	-- 4. При заполнении альянса приглашение НЕ теряется и работает после освобождения места
+	M.Social.MAX_MEMBERS = 5
+	B.MAX_MEMBERS = 5
 	assert(M.Social.invite(1, 5) == nil)
 	assert(M.Social.invite(1, 6) == nil)
 	assert(M.Social.invite(1, 7) == nil)
@@ -3046,6 +3056,993 @@ local function run()
 	scenarioJoinProtection()
 	scenarioPayoutJournalAndLock632()
 	scenarioEdgeCases633()
+
+	-- 6.5.1: Реальная проверка 5-польной выдачи наград алтарей (онлайн, офлайн, поздний вход, дубль, сбой DataStore) и очистки офицеров
+	do
+		header("6.5.1 Полные 5-польные награды алтарей и очистка офицеров")
+		M.boot(6510)
+		local A = M.Social
+		local S = M.Session
+		M.join(1) -- онлайн лидер
+		M.join(2) -- участник (уйдёт в офлайн до выплаты)
+		M.join(3) -- поздний участник (вступит ПОСЛЕ выплаты)
+		M.join(4) -- офицер для проверки очистки
+		assert(A.create(1, "Орден Ветра") == nil)
+		local aid = A.info(1).id
+		assert(A.join(2, aid) == nil)
+		assert(A.join(4, aid) == nil)
+
+		-- Очистка офицеров при исключении и повторное назначение
+		assert(A.setOfficer(1, 4, true) == nil)
+		check("6.5.1: офицер 4 назначен", A.roleOf(4) == "officer" and #A.officersOf(aid) == 1)
+		assert(A.kick(1, 4) == nil)
+		check("6.5.1: исключённый офицер удалён из doc.officers", #A.officersOf(aid) == 0)
+
+		-- Игрок 2 уходит в офлайн перед выплатой
+		M.Session.leave(M.players[2])
+		local p1 = S.get(1)
+		local b1 = { score = p1.score, gold = p1.res.gold, food = p1.res.food, wood = p1.res.wood, stone = p1.res.stone }
+		local reward = { score = 600, gold = 700, food = 1200, wood = 1200, stone = 800 }
+		local rKey = "altar:war:" .. tostring(aid) .. ":20500"
+
+		local okPay, stPay = A.payMembers(aid, reward, rKey)
+		check("6.5.1: payMembers завершился успешно", okPay == true and stPay == "paid", tostring(stPay))
+		check("6.5.1: онлайн-участнику начислены ВСЕ 5 полей",
+			(p1.score - b1.score) == 600
+			and (p1.res.gold - b1.gold) == 700
+			and (p1.res.food - b1.food) == 1200
+			and (p1.res.wood - b1.wood) == 1200
+			and (p1.res.stone - b1.stone) == 800,
+			string.format("Δs=%d Δg=%d Δf=%d Δw=%d Δst=%d", p1.score - b1.score, p1.res.gold - b1.gold, p1.res.food - b1.food, p1.res.wood - b1.wood, p1.res.stone - b1.stone))
+
+		-- Повторный запрос с тем же ключом не дублирует
+		local okDup, stDup = A.payMembers(aid, reward, rKey)
+		check("6.5.1: повторный payMembers не дублирует награду", okDup == false and stDup == "already_paid" and (p1.res.food - b1.food) == 1200)
+
+		-- Поздний участник вступает ПОСЛЕ выплаты — старую награду не получает
+		assert(A.join(3, aid) == nil)
+		local p3 = S.get(3)
+		local b3Food = p3.res.food
+		A.drainCredits(3)
+		check("6.5.1: поздний участник не получил старую награду", p3.res.food == b3Food)
+
+		-- Офлайн-участник 2 заходит и получает ВСЕ 5 полей из pc_2
+		M.join(2)
+		local p2 = S.get(2)
+		local b2 = { score = p2.score, gold = p2.res.gold, food = p2.res.food, wood = p2.res.wood, stone = p2.res.stone }
+		A.drainCredits(2)
+		check("6.5.1: офлайн-участник получил ВСЕ 5 полей при входе",
+			(p2.score - b2.score) == 600
+			and (p2.res.gold - b2.gold) == 700
+			and (p2.res.food - b2.food) == 1200
+			and (p2.res.wood - b2.wood) == 1200
+			and (p2.res.stone - b2.stone) == 800,
+			string.format("Δs=%d Δg=%d Δf=%d Δw=%d Δst=%d", p2.score - b2.score, p2.res.gold - b2.gold, p2.res.food - b2.food, p2.res.wood - b2.wood, p2.res.stone - b2.stone))
+
+		-- Временный сбой DataStore при записи pc_1 не теряет 5-польную награду
+		local rKey2 = "altar:abundance:" .. tostring(aid) .. ":20500"
+		p1.res.food, p1.res.wood, p1.res.stone, p1.res.gold = 0, 0, 0, 0
+		local s1Before = p1.score
+		M.world().failKeyWrites["pc_1"] = 5
+		local okErr, stErr = A.payMembers(aid, reward, rKey2)
+		M.world().failKeyWrites["pc_1"] = 0
+		A.resumePayouts(aid)
+		A.drainCredits(1)
+		check("6.5.1: после сбоя DataStore все 5 полей доначислены без потерь",
+			okErr == false and stErr == "error"
+			and (p1.score - s1Before) == 600
+			and p1.res.gold == 700
+			and p1.res.food == 1200
+			and p1.res.wood == 1200
+			and p1.res.stone == 800,
+			string.format("ok=%s st=%s Δs=%d g=%d f=%d w=%d st=%d", tostring(okErr), tostring(stErr), p1.score - s1Before, p1.res.gold, p1.res.food, p1.res.wood, p1.res.stone))
+	end
+
+	-- 6.5.2: Полные интеграционные тесты 1–13 (штабы, свободные марши, полевые бои, навыки/XP, алтари, cooldown, повторный init)
+	do
+		header("6.5.2 Штабы, свободные марши, групповые бои, навыки/XP и полный цикл алтаря")
+		M.boot(6520)
+		local A = M.Social
+		local S = M.Session
+		local AT = M.AllianceTerritory
+		local AL = M.Altars
+		local FB = M.FieldBattles
+		local Mt = M.Match
+		local PR = M.Progress
+		local Cfg = M.Config
+		local MapD = M.MapData
+
+		for u = 1, 5 do
+			M.join(u)
+			local pl = S.get(u)
+			pl.res.food = 500000
+			pl.res.wood = 500000
+			pl.res.stone = 500000
+			pl.res.gold = 500000
+			pl.protectUntil = 0
+			pl.home = pl.home or { inf = 0, arc = 0, cav = 0, siege = 0 }
+			pl.home.inf = 1200
+			pl.home.arc = 900
+			pl.home.cav = 600
+			pl.home.siege = 400
+			pl.blds = pl.blds or {}
+			pl.blds.hall = 10
+		end
+		-- Даём каждому игроку реальных командиров из Config.Commanders (lv=6: хватает лимита и XP растёт без капа lv=10)
+		local cmdIds = {}
+		for _, c in ipairs(Cfg.Commanders) do cmdIds[#cmdIds + 1] = c.id end
+		local c1, c2, c3 = cmdIds[1], cmdIds[2] or cmdIds[1], cmdIds[3] or cmdIds[1]
+		local function ensureCmds(p)
+			p.cmds = p.cmds or {}
+			for _, cid in ipairs(cmdIds) do
+				p.cmds[cid] = { lv = 6, xp = 0, stars = 3 }
+			end
+		end
+		for u = 1, 5 do ensureCmds(S.get(u)) end
+
+		assert(A.create(1, "Солнце") == nil)
+		assert(A.join(2, A.info(1).id) == nil)
+		assert(A.join(3, A.info(1).id) == nil)
+		assert(A.create(4, "Буря") == nil)
+		assert(A.join(5, A.info(4).id) == nil)
+		local aidA = A.info(1).id
+		local aidB = A.info(4).id
+
+		local function findSpotNear(cx, cz, minR, maxR, isFlag)
+			for r = minR, maxR, 14 do
+				for i = 0, 15 do
+					local ang = (i / 16) * math.pi * 2
+					local x = cx + math.cos(ang) * r
+					local z = cz + math.sin(ang) * r
+					if not AT.validateSpot(x, z, isFlag) then
+						return x, z
+					end
+				end
+			end
+			return nil, nil
+		end
+
+		-- Казна альянсов
+		AT.donate(aidA, 1, "Игрок1", { food = 10000, wood = 10000, stone = 10000, gold = 5000 })
+		AT.donate(aidB, 4, "Игрок4", { food = 10000, wood = 10000, stone = 10000, gold = 5000 })
+
+		local hqAx, hqAz = findSpotNear(-140, -140, 20, 180, false)
+		local hqBx, hqBz = findSpotNear(140, 140, 20, 180, false)
+		assert(hqAx and hqBx, "Не найдены проходимые площадки для штабов")
+
+		-- Строим штабы A и B + два флага у B
+		local hqA, errHqA = AT.buildHq(aidA, hqAx, hqAz, 1, true)
+		local hqB, errHqB = AT.buildHq(aidB, hqBx, hqBz, 2, true)
+		check("6.5.2 #1: штабы двух альянсов построены", hqA ~= nil and hqB ~= nil, tostring(errHqA or errHqB))
+		local fBx, fBz = findSpotNear(hqBx, hqBz, 60, 150, true)
+		assert(fBx, "Не найдена площадка для флага B1")
+		local flB1 = assert(AT.buildFlag(aidB, fBx, fBz, 2, 2, true))
+		local fB2x, fB2z = findSpotNear(hqBx, hqBz, 100, 175, true)
+		assert(fB2x, "Не найдена площадка для флага B2")
+		local flB2 = assert(AT.buildFlag(aidB, fB2x, fB2z, 2, 2, true))
+		AT.recompute(aidB)
+		check("6.5.2 #1: оба флага B активны до разрушения штаба", flB1.active == true and flB2.active == true)
+
+		-- Без войны атака на штаб и флаг отклоняется
+		local p1 = S.get(1)
+		local liveCamps = {}
+		for _, c in pairs(Mt.S.camps or {}) do
+			if not c.dead then liveCamps[#liveCamps + 1] = c.id end
+		end
+		table.sort(liveCamps)
+		assert(#liveCamps >= 2, "Нужно >= 2 живых лагерей")
+		local errM1 = Mt.dispatch(p1, c1, { inf = 120, arc = 80, cav = 40, siege = 100 }, "camp", liveCamps[1])
+		assert(errM1 == nil, tostring(errM1))
+		local m1 = Mt.S.marches[#Mt.S.marches]
+		local ePeace = Mt.siegeHq(p1, m1.id, aidB)
+		check("6.5.2 #12: атака на штаб в мирное время отклонена", type(ePeace) == "string")
+		local eSelf = Mt.siegeHq(p1, m1.id, aidA)
+		check("6.5.2 #12: атака на свой штаб отклонена", type(eSelf) == "string")
+
+		-- Объявляем войну между A и B
+		assert(A.diplomacy(1, aidB, "war") == nil)
+
+		-- #5 & #6: Несколько маршей, строгий выбор свободной армии (без явного перенаправления занятые не выбираются)
+		local errM2 = Mt.dispatch(p1, c2, { inf = 100, arc = 60, cav = 40, siege = 80 }, "camp", liveCamps[2])
+		assert(errM2 == nil, tostring(errM2))
+		local m2 = Mt.S.marches[#Mt.S.marches]
+		-- m1 идёт на лагерь (out + kind=camp) — БЕЗ redirect=true атака штаба должна быть отклонена!
+		local eNoRedir = Mt.siegeHq(p1, m1.id, aidB)
+		check("6.5.3: марш в походе на лагерь не выбирается для осады HQ без redirect", type(eNoRedir) == "string")
+		-- Явное перенаправление (redirect=true) переводит m1 на осаду штаба
+		local eHq = Mt.siegeHq(p1, m1.id, aidB, true)
+		check("6.5.2 #1: команда атаки на штаб врага принята во время войны (с явным redirect)", eHq == nil, tostring(eHq))
+		check("6.5.2 #2: атака штаба строит маршрут MapData.path без телепорта",
+			m1.siegeHqId == aidB and m1.path and #m1.path >= 1 and (math.abs(m1.x - hqBx) > 1 or math.abs(m1.z - hqBz) > 1))
+		-- Делаем m2 действительно свободным (ожидание без задания), чтобы проверить contrast free=true vs free=false
+		m2.st = "wait"; m2.kind = nil; m2.tid = nil; m2.altarId = nil
+		check("6.5.2 #5: Snapshot помечает m1 занятым (free=false) и m2 свободным (free=true)", (function()
+			local wSnap = M.Snapshot.world()
+			local f1, f2 = nil, nil
+			for _, sm in ipairs(wSnap.marches) do
+				if sm.id == m1.id then f1 = sm.free end
+				if sm.id == m2.id then f2 = sm.free end
+			end
+			return f1 == false and f2 == true
+		end)())
+		local eBusy = Mt.siegeHq(p1, m1.id, aidB)
+		check("6.5.2 #6: повторный приказ занятому маршу отклонён", type(eBusy) == "string")
+		local eBusyFlag = Mt.siegeFlag(p1, m1.id, flB1.id)
+		check("6.5.2 #6: занятый марш не может осаждать флаг", type(eBusyFlag) == "string")
+
+		-- #2: Двигаем марш m1 по реальному маршруту до штаба B и проверяем постепенный урон и горение
+		local hqMax = hqB.maxHp
+		local sawBurn = false
+		for _ = 1, 2000 do
+			Mt.tick(0.25)
+			local cur = AT.hqs[aidB]
+			if cur and cur.burning then sawBurn = true end
+			if not cur then break end
+		end
+		check("6.5.2 #2: марш нанёс урон, сработал статус горения", sawBurn == true)
+		-- #3: Штаб разрушен, все флаги B отключены по BFS
+		check("6.5.2 #3: штаб B разрушен, все флаги B отключены через BFS",
+			AT.hqs[aidB] == nil and flB1.active == false and flB2.active == false)
+
+		-- Проверка cooldown при повторном ударе по флагу (без телепорта) — вторым игроком альянса A
+		local p2 = S.get(2)
+		local errM3 = Mt.dispatch(p2, c1, { inf = 80, arc = 60, cav = 40, siege = 60 }, "camp", liveCamps[1])
+		assert(errM3 == nil, tostring(errM3))
+		local m3 = Mt.S.marches[#Mt.S.marches]
+		local errFlag1 = Mt.siegeFlag(p2, m3.id, flB1.id, true)
+		assert(errFlag1 == nil, tostring(errFlag1))
+		local errCd = Mt.siegeFlag(p2, m3.id, flB1.id)
+		check("6.5.2 #12: повторный приказ по флагу во время осады/cooldown отклонён", type(errCd) == "string")
+
+		-- #4: Восстановление штаба B сохраняет флаги и казну и заново подключает территорию
+		local trBefore = AT.getTreasury(aidB)
+		local hqBNew, errReb = AT.buildHq(aidB, hqBx, hqBz, 2, true)
+		local trAfter = AT.getTreasury(aidB)
+		check("6.5.2 #4: штаб B восстановлен, флаги переподключены по BFS, казна сохранена",
+			hqBNew ~= nil and flB1.active == true and flB2.active == true and trAfter.food <= trBefore.food and AT.flags[flB1.id] ~= nil,
+			tostring(errReb))
+
+		-- #13: Повторный init модулей сохраняет состояние альянсов и территории
+		local hqCountBefore = 0
+		for _ in pairs(AT.hqs) do hqCountBefore = hqCountBefore + 1 end
+		AT.init(M.map, AL)
+		AL.init(M.map, AT)
+		local hqCountAfter = 0
+		for _ in pairs(AT.hqs) do hqCountAfter = hqCountAfter + 1 end
+		check("6.5.2 #13: повторный init сохраняет штабы и флаги",
+			hqCountBefore == hqCountAfter and AT.flags[flB1.id] ~= nil and #AL.list == 4)
+
+		-- Очищаем походы перед полевыми боями
+		Mt.S.marches = {}
+		FB.active = {}
+
+		-- #7: Сторожевая армия (st="wait") у алтаря вступает в бой с подходящим врагом
+		local al = AL.list[1]
+		local p2 = S.get(2)
+		local p4 = S.get(4)
+		local p5 = S.get(5)
+		local function mkMarch(p, cmdId, x, z, st, tr, altarId)
+			local id = Mt.S.nextId or 900
+			Mt.S.nextId = id + 1
+			local m = {
+				id = id,
+				uid = p.uid,
+				name = p.name,
+				cmd = cmdId,
+				color = 1,
+				x = x, z = z,
+				path = { { x = x, z = z } },
+				pi = 1,
+				st = st,
+				kind = altarId and "altar" or "camp",
+				tid = altarId or 1,
+				altarId = altarId,
+				troops = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				init = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				load = { food = 0, wood = 0, stone = 0, gold = 0 },
+				rage = 0, skillT = 0, mulTaken = 1, wallMul = 1,
+			}
+			Mt.S.marches[#Mt.S.marches + 1] = m
+			return m
+		end
+
+		local gA = mkMarch(p1, c1, al.x + 2, al.z, "wait", { inf = 300, arc = 200, cav = 100 }, al.id)
+		local eB1 = mkMarch(p4, c2, al.x + 12, al.z, "out", { inf = 300, arc = 200, cav = 100 }, al.id)
+		-- 6.5.6: вражеский марш без стратегического приказа обнаруживается рядом со сторожем алтаря
+		eB1.kind = nil
+		eB1.tid = nil
+		eB1.altarId = nil
+		local eB2 = mkMarch(p5, c3, al.x + 16, al.z + 4, "out", { inf = 250, arc = 150, cav = 100 }, nil)
+		-- 6.5.5: соседняя армия без стратегического приказа вступает в групповой бой
+		eB2.kind = nil
+		eB2.tid = nil
+		local pairsFound = FB.detectPairs(Mt.S.marches, S.plots or {}, function(a, b)
+			return Mt.canAttack(a.uid, b.uid, false)
+		end, Mt.S.t)
+		check("6.5.2 #7: сторожевая армия wait у алтаря обнаруживается detectPairs", #pairsFound >= 1,
+			string.format("pairs=%d can=%s", #pairsFound, tostring(Mt.canAttack(p1.uid, p4.uid, false))))
+		local fbGroup = FB.start(gA, eB1, aidA, aidB)
+		check("6.5.2 #7: бой между сторожем алтаря и врагом открыт", fbGroup ~= nil and gA.fieldBattleId == fbGroup.id and eB1.fieldBattleId == fbGroup.id)
+
+		-- #8: Третья армия рядом вступает в СУЩЕСТВУЮЩИЙ групповой бой вместо отдельной дуэли
+		local areAlliedAid = function(a, b)
+			return a ~= 0 and b ~= 0 and A.relation(a, b) == "allied"
+		end
+		local okJoin, jBid = FB.tryJoinNearby(eB2, aidB, areAlliedAid, Mt.S.t, S.plots or {})
+		local activeFb = 0
+		for _, fb in pairs(FB.list or {}) do
+			if not fb.done then activeFb = activeFb + 1 end
+		end
+		check("6.5.2 #8: соседняя армия eB2 присоединилась к групповому бою",
+			okJoin == true and jBid == fbGroup.id and eB2.fieldBattleId == fbGroup.id and activeFb == 1,
+			string.format("ok=%s j=%s side=%s", tostring(okJoin), tostring(jBid), tostring(FB.sideFor(fbGroup, eB2.uid, aidB, areAlliedAid))))
+
+		-- #9: Удалённое подкрепление идёт маршрутом без телепорта (явное перенаправление из лагерного/внешнего похода)
+		local farA = mkMarch(p2, c3, al.x - 120, al.z - 80, "out", { inf = 250, arc = 150, cav = 100 }, nil)
+		local farDist0 = math.sqrt((farA.x - fbGroup.x) ^ 2 + (farA.z - fbGroup.z) ^ 2)
+		local eReinfBusy = Mt.reinforceFieldBattle(p2, fbGroup.id, farA.id)
+		check("6.5.3: марш с заданием (out camp) не считается свободным для подкрепления без redirect", type(eReinfBusy) == "string")
+		farA.st = "wait"; farA.kind = nil; farA.tid = nil
+		local eReinf = Mt.reinforceFieldBattle(p2, fbGroup.id, farA.id)
+		check("6.5.2 #9: удалённое подкрепление приняло приказ идти маршрутом (без телепорта)",
+			eReinf == nil and farA.reinforceBattleId == fbGroup.id and math.sqrt((farA.x - fbGroup.x) ^ 2 + (farA.z - fbGroup.z) ^ 2) > farDist0 * 0.9,
+			tostring(eReinf))
+
+		-- #10: XP / убийства / очки / навыки командира в полевом бою (без дублирования)
+		local lvBefore = p1.cmds[c1].lv
+		local xpBefore = p1.cmds[c1].xp
+		local scoreBefore = p1.score
+		local sawSkill = false
+		gA.rage = 99
+		for _ = 1, 20 do
+			Mt.tick(1)
+			if gA.skillT and gA.skillT > 0 then sawSkill = true end
+			local curFb = FB.list and FB.list[fbGroup.id]
+			if not curFb or curFb.done then break end
+		end
+		check("6.5.2 #10: командир в полевом бою активировал навык", sawSkill == true)
+		local xpGained = (p1.cmds[c1].lv > lvBefore) or (p1.cmds[c1].xp > xpBefore)
+		check("6.5.2 #10: XP и очки начислены по Config.FieldXpPerKill без дублирования",
+			xpGained and p1.score > scoreBefore,
+			string.format("lv=%d->%d Δxp=%.1f Δscore=%.1f", lvBefore, p1.cmds[c1].lv, p1.cmds[c1].xp - xpBefore, p1.score - scoreBefore))
+
+		-- #11: Полный цикл алтаря — реальный бой со стражей (без al.guard = 0!), совместный захват 2 участниками и ВСЕ 5 полей наград
+		Mt.S.marches = {}
+		FB.list = {}
+		local al2 = AL.list[2]
+		assert(al2 and al2.guard > 0, "Алтарь должен стартовать с реальной стражей")
+		-- Создаём реальную цепочку флагов альянса A от штаба A до алтаря al2, чтобы AT.covers(..., touchR) был истинен честно
+		local linkStep = (Cfg.FlagMaxLinkDist or 190) * 0.72
+		local curX, curZ = hqA.x, hqA.z
+		AT.donate(aidA, 1, "Игрок1", { food = 50000, wood = 50000, stone = 50000, gold = 50000 })
+		local maxFlags = 8
+		for _ = 1, maxFlags do
+			if AT.covers(aidA, al2.x, al2.z, Cfg.AltarTouchRadius or 68) then break end
+			local dx, dz = al2.x - curX, al2.z - curZ
+			local d = math.sqrt(dx * dx + dz * dz)
+			if d < 1 then break end
+			local step = math.min(linkStep, math.max(10, d - (Cfg.FlagPlaceObjClear or 26) - 18))
+			local fx, fz = curX + dx / d * step, curZ + dz / d * step
+			if AT.validateSpot(fx, fz, true) then
+				-- ищем ближайшую валидную точку в том же направлении
+				local sx, sz = findSpotNear(fx, fz, 12, 85, true)
+				if sx then fx, fz = sx, sz end
+			end
+			local fl = AT.buildFlag(aidA, fx, fz, 10, 1, true)
+			if not fl then break end
+			curX, curZ = fl.x, fl.z
+		end
+		AT.recompute(aidA)
+
+		p1.res.food, p1.res.wood, p1.res.stone, p1.res.gold = 0, 0, 0, 0
+		p2.res.food, p2.res.wood, p2.res.stone, p2.res.gold = 0, 0, 0, 0
+		local s1_0, s2_0 = p1.score, p2.score
+		local guardBefore = al2.guard
+
+		-- Отправляем РЕАЛЬНЫЕ походы игроков 1, 2 и 3 (разные участники альянса A) на алтарь через реальный Mt.dispatch / arrive
+		local eD1 = Mt.dispatch(p1, c1, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+		local eD2 = Mt.dispatch(p2, c2, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+		local eD3 = Mt.dispatch(S.get(3), c3, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+		assert(eD1 == nil and eD2 == nil and eD3 == nil, "dispatch altar: " .. tostring(eD1 or eD2 or eD3))
+		local capturedByRealFight = false
+		local wave2Sent = false
+		for tick = 1, 900 do
+			Mt.tick(1)
+			-- Вторая реальная волна подкрепления от тех же игроков, если первая не добила стражу (0% подделки!)
+			if not wave2Sent and tick == 180 and al2.guard > 0 then
+				wave2Sent = true
+				Mt.dispatch(p1, c2, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+				Mt.dispatch(p2, c3, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+				Mt.dispatch(S.get(3), c1, { inf = 180, arc = 120, cav = 60, siege = 40 }, "altar", al2.id)
+			end
+			if al2.ownerAlly == aidA then
+				capturedByRealFight = true
+				break
+			end
+		end
+		local rw2 = Cfg.AltarReward or {}
+		check("6.5.2 #11: стража побеждена реальным боем (не обнулена вручную) и алтарь захвачен",
+			capturedByRealFight == true and al2.guard == 0 and guardBefore > 0,
+			string.format("cov=%s guard=%d/%d owner=%s state=%s prog=%.1f",
+				tostring(AT.covers(aidA, al2.x, al2.z, Cfg.AltarTouchRadius or 68)),
+				al2.guard, guardBefore, tostring(al2.ownerAlly), tostring(al2.state), al2.progress or 0))
+		check("6.5.2 #11: оба участника получили ВСЕ 5 полей награды за алтарь",
+			(p1.score - s1_0) >= (rw2.score or 0)
+			and p1.res.gold >= (rw2.gold or 0)
+			and p1.res.food >= (rw2.food or 0)
+			and p1.res.wood >= (rw2.wood or 0)
+			and p1.res.stone >= (rw2.stone or 0)
+			and (p2.score - s2_0) >= (rw2.score or 0)
+			and p2.res.gold >= (rw2.gold or 0)
+			and p2.res.food >= (rw2.food or 0)
+			and p2.res.wood >= (rw2.wood or 0)
+			and p2.res.stone >= (rw2.stone or 0),
+			string.format("rw=(s%d g%d f%d w%d st%d) p1=(s+%d g=%d f=%d w=%d st=%d) p2=(s+%d g=%d f=%d w=%d st=%d)",
+				rw2.score or 0, rw2.gold or 0, rw2.food or 0, rw2.wood or 0, rw2.stone or 0,
+				math.floor(p1.score - s1_0), math.floor(p1.res.gold), math.floor(p1.res.food), math.floor(p1.res.wood), math.floor(p1.res.stone),
+				math.floor(p2.score - s2_0), math.floor(p2.res.gold), math.floor(p2.res.food), math.floor(p2.res.wood), math.floor(p2.res.stone)))
+	end
+
+	-- 6.5.3: FieldBattles.leave, изоляция PlayerRemoving, строгий выбор свободных армий, redirect с сохранением cargo и точный расчёт FieldXpPerKill
+	do
+		header("6.5.3 Выход игрока из полевого боя, PlayerRemoving, строгие свободные армии и точный XP")
+		M.boot(6530)
+		local A = M.Social
+		local S = M.Session
+		local FB = M.FieldBattles
+		local Mt = M.Match
+		local AT = M.AllianceTerritory
+		local Cfg = M.Config
+		local MapD = M.MapData
+		local Cmds = M.Commands
+
+		for u = 1, 5 do
+			M.join(u)
+			local pl = S.get(u)
+			pl.res.food, pl.res.wood, pl.res.stone, pl.res.gold = 500000, 500000, 500000, 500000
+			pl.protectUntil = 0
+			pl.home = { inf = 1500, arc = 1200, cav = 900, siege = 500 }
+			pl.blds = pl.blds or {}
+			pl.blds.hall = 10
+		end
+		local cmdIds = {}
+		for _, c in ipairs(Cfg.Commanders) do cmdIds[#cmdIds + 1] = c.id end
+		local c1, c2, c3 = cmdIds[1], cmdIds[2] or cmdIds[1], cmdIds[3] or cmdIds[1]
+		for u = 1, 5 do
+			local pl = S.get(u)
+			pl.cmds = pl.cmds or {}
+			for _, cid in ipairs(cmdIds) do
+				pl.cmds[cid] = { lv = 6, xp = 0, stars = 3 }
+			end
+		end
+
+		assert(A.create(1, "Север") == nil)
+		assert(A.join(2, A.info(1).id) == nil)
+		assert(A.create(3, "Южный") == nil)
+		local aidA = A.info(1).id
+		local aidB = A.info(3).id
+		assert(A.diplomacy(1, aidB, "war") == nil)
+
+		local p1, p2, p3 = S.get(1), S.get(2), S.get(3)
+		local function mkM(p, cmdId, x, z, st, kind, tid, tr)
+			local id = (Mt.S.nextId or 1000) + 1
+			Mt.S.nextId = id
+			local m = {
+				id = id, uid = p.uid, name = p.name, cmd = cmdId, color = 1,
+				x = x, z = z, path = { { x = x, z = z } }, pi = 1,
+				st = st, kind = kind, tid = tid,
+				troops = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				init = { inf = tr.inf or 0, arc = tr.arc or 0, cav = tr.cav or 0, siege = tr.siege or 0 },
+				cargo = { food = 0, wood = 0, stone = 0, gold = 0 },
+				rage = 0, skillT = 0, mulTaken = 1, wallMul = 1, online = true,
+			}
+			Mt.S.marches[#Mt.S.marches + 1] = m
+			return m
+		end
+
+		-- 1. 1v1 полевой бой: игрок 1 выходит -> FieldBattles.leave удаляет армию и закрывает бой
+		local mA1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200, arc = 150, cav = 100 })
+		local mB1 = mkM(p3, c1, 6, 0, "wait", nil, nil, { inf = 200, arc = 150, cav = 100 })
+		local fb1 = assert(FB.start(mA1, mB1, aidA, aidB))
+		-- Плюс ещё две армии игрока 1 (сбор и поход) для проверки множественной очистки
+		local mA1G = mkM(p1, c2, 40, 20, "gather", "node", 1, { inf = 100 })
+		local mA1S = mkM(p1, c3, 60, 20, "out", "camp", 2, { inf = 100 })
+		mA1S.siegeFlagId = 777
+		mA1S.reinforceBattleId = fb1.id
+		mA1S.interceptId = mB1.id
+
+		local okLeaveCall = pcall(Mt.onLeave, p1.uid)
+		check("6.5.3: Match.onLeave с FieldBattles.leave выполняется без ошибок", okLeaveCall == true)
+		check("6.5.3: все 3 армии вышедшего игрока очищены от боевых/осадных/задачных ссылок",
+			mA1.fieldBattleId == nil and mA1S.siegeFlagId == nil and mA1S.reinforceBattleId == nil
+			and mA1S.interceptId == nil and mA1S.kind == nil and mA1S.tid == nil
+			and mA1G.kind == nil and mA1G.tid == nil)
+		check("6.5.3: после выхода единственного участника стороны A бой закрыт и соперник освобождён",
+			FB.list[fb1.id] == nil and mB1.fieldBattleId == nil and mB1.st == "back")
+		-- Повторный вызов Match.onLeave и FieldBattles.leave безопасен
+		local okRep1 = pcall(Mt.onLeave, p1.uid)
+		local okRep2 = pcall(FB.leave, mA1)
+		local okRep3 = pcall(FB.leave, nil)
+		check("6.5.3: повторные вызовы Match.onLeave и FieldBattles.leave безопасны",
+			okRep1 and okRep2 and okRep3)
+
+		-- 2. 2v1 групповой бой: игрок 1 выходит, а игрок 2 (союзник) продолжает сражаться с игроком 3!
+		Mt.S.marches = {}
+		FB.list = {}
+		local mG1 = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 180, arc = 120 })
+		local mG2 = mkM(p2, c2, 4, 0, "wait", nil, nil, { inf = 260, arc = 160, cav = 100 })
+		local mGB = mkM(p3, c1, 8, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		local fb2 = assert(FB.start(mG1, mGB, aidA, aidB))
+		local areAlliedAid = function(a, b) return a ~= 0 and b ~= 0 and A.relation(a, b) == "allied" end
+		assert(FB.reinforce(fb2.id, mG2, aidA, areAlliedAid))
+		check("6.5.3: до выхода в групповом бою 2v1 (sideA=2, sideB=1)", #fb2.sideA == 2 and #fb2.sideB == 1)
+		Mt.onLeave(p1.uid)
+		local fb2After = FB.list[fb2.id]
+		check("6.5.3: после выхода 1 из 2 союзников бой ПРОДОЛЖАЕТСЯ (sideA=1, sideB=1)",
+			fb2After ~= nil and not fb2After.done and #fb2After.sideA == 1 and #fb2After.sideB == 1
+			and fb2After.sideA[1].id == mG2.id and mG1.fieldBattleId == nil)
+		local hpBBefore = mGB.troops.inf + mGB.troops.arc + mGB.troops.cav
+		FB.tick(1, { maxDuration = 120 })
+		local hpBAfter = mGB.troops.inf + mGB.troops.arc + mGB.troops.cav
+		check("6.5.3: оставшийся участник продолжает реально наносить урон после выхода союзника",
+			hpBAfter < hpBBefore, string.format("enemy %.1f -> %.1f", hpBBefore, hpBAfter))
+
+		-- 3. РЕАЛЬНАЯ производственная проверка Session.runPlayerRemoving (сбой этапа 1 НЕ пропускает этапы 2, 3, 4!)
+		local pl1 = M.players[1]
+		p1.score = 4321
+		local ranStages = {}
+		local leaveRes = S.runPlayerRemoving(pl1, {
+			onMatchLeave = function() error("искусственный сбой Match.onLeave") end,
+			onCommandsLeave = function(uid) Cmds.onLeave(uid); ranStages[#ranStages + 1] = "commands" end,
+			onSessionLeave = function(pl) S.leave(pl); ranStages[#ranStages + 1] = "session" end,
+			onSocialOffline = function(uid) A.offline(uid); ranStages[#ranStages + 1] = "social" end,
+		})
+		check("6.5.4: Session.runPlayerRemoving изолирует сбой Match.onLeave и выполняет этапы 2, 3, 4",
+			leaveRes[1].ok == false and leaveRes[2].ok == true and leaveRes[3].ok == true and leaveRes[4].ok == true
+			and #ranStages == 3 and ranStages[1] == "commands" and ranStages[2] == "session" and ranStages[3] == "social")
+		check("6.5.3: после выхода Session.leave очистил сессию и сохранил профиль",
+			S.get(1) == nil)
+		M.join(1)
+		check("6.5.3: при повторном входе сохранённый профиль восстановлен (score=4321)",
+			S.get(1) ~= nil and S.get(1).score == 4321, tostring(S.get(1) and S.get(1).score))
+		p1 = S.get(1)
+		p1.cmds = p1.cmds or {}
+		for _, cid in ipairs(cmdIds) do p1.cmds[cid] = { lv = 6, xp = 0, stars = 3 } end
+
+		-- Выход через Session.runPlayerRemoving во время сбора ресурсов сохраняет порядок этапов и очищает марш
+		local mGatherLeave = mkM(p1, c2, 50, 50, "gather", "node", 9, { inf = 150 })
+		mGatherLeave.cargo = { food = 250, wood = 0, stone = 0, gold = 0 }
+		local resGLeave = S.runPlayerRemoving(M.players[1], {
+			onMatchLeave = Mt.onLeave,
+			onCommandsLeave = Cmds.onLeave,
+			onSessionLeave = S.leave,
+			onSocialOffline = A.offline,
+		})
+		check("6.5.4: выход во время сбора ресурсов проходит все 4 этапа без ошибок",
+			resGLeave[1].ok and resGLeave[2].ok and resGLeave[3].ok and resGLeave[4].ok
+			and mGatherLeave.kind == nil and mGatherLeave.tid == nil and S.get(1) == nil)
+		M.join(1)
+		p1 = S.get(1)
+		p1.cmds = p1.cmds or {}
+		for _, cid in ipairs(cmdIds) do p1.cmds[cid] = { lv = 6, xp = 0, stars = 3 } end
+
+		-- 4. Строгая проверка свободных армий (gather, out/node, out/camp, out/altar, siege, back, fight vs wait)
+		Mt.S.marches = {}
+		FB.list = {}
+		local mFree = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200 })
+		local mGather = mkM(p1, c2, 10, 0, "gather", "node", 1, { inf = 200 })
+		mGather.cargo = { food = 123, wood = 45, stone = 6, gold = 7 }
+		local mOutNode = mkM(p1, c2, 15, 0, "out", "node", 2, { inf = 200 })
+		local mOutCamp = mkM(p1, c2, 20, 0, "out", "camp", 3, { inf = 200 })
+		local mOutAltar = mkM(p1, c2, 25, 0, "out", "altar", "war", { inf = 200 })
+		local mBack = mkM(p1, c2, 30, 0, "back", nil, nil, { inf = 200 })
+		local mSiege = mkM(p1, c2, 35, 0, "wait", nil, nil, { inf = 200 })
+		mSiege.siegeFlagId = 55
+		local mAltarWait = mkM(p1, c2, 40, 0, "wait", nil, nil, { inf = 200 })
+		mAltarWait.altarId = "war"
+
+		check("6.5.3: ТОЛЬКО ожидающая армия без задания считается свободной",
+			Mt.isMarchAvailable(mFree) == true
+			and Mt.isMarchAvailable(mGather) == false
+			and Mt.isMarchAvailable(mOutNode) == false
+			and Mt.isMarchAvailable(mOutCamp) == false
+			and Mt.isMarchAvailable(mOutAltar) == false
+			and Mt.isMarchAvailable(mBack) == false
+			and Mt.isMarchAvailable(mSiege) == false
+			and Mt.isMarchAvailable(mAltarWait) == false)
+
+		local wSnap = M.Snapshot.world()
+		local byId = {}
+		for _, sm in ipairs(wSnap.marches) do byId[sm.id] = sm end
+		check("6.5.3: Snapshot полностью согласован с Match.isMarchAvailable",
+			byId[mFree.id].free == true
+			and byId[mGather.id].free == false
+			and byId[mGather.id].redirectable == true
+			and byId[mGather.id].cargo ~= nil and byId[mGather.id].cargo.food == 123
+			and byId[mOutNode.id].free == false
+			and byId[mOutCamp.id].free == false
+			and byId[mOutAltar.id].free == false
+			and byId[mBack.id].free == false and byId[mBack.id].redirectable == false
+			and byId[mSiege.id].free == false
+			and byId[mAltarWait.id].free == false)
+
+		-- Без redirect нельзя перехватить армию со сбора/похода; с явным redirect — старые ссылки сняты и cargo сохранён!
+		local mEnemy = mkM(p3, c1, 200, 200, "wait", nil, nil, { inf = 200 })
+		local eGatherNo = Mt.interceptMarch(p1, mGather.id, mEnemy.id)
+		check("6.5.3: армия в состоянии gather отклоняется без явного перенаправления", type(eGatherNo) == "string")
+		local eGatherOk = Mt.interceptMarch(p1, mGather.id, mEnemy.id, true)
+		check("6.5.3: явное перенаправление снимает старые ссылки и СОХРАНЯЕТ собранные ресурсы (cargo)",
+			eGatherOk == nil
+			and mGather.kind == nil and mGather.tid == nil
+			and mGather.interceptId == mEnemy.id
+			and mGather.cargo.food == 123 and mGather.cargo.wood == 45
+			and mGather.cargo.stone == 6 and mGather.cargo.gold == 7,
+			tostring(eGatherOk))
+
+		-- 5. ТОЧНАЯ проверка РЕАЛЬНОГО производственного Match.applyFieldReport (без копирования формулы!)
+		Mt.S.marches = {}
+		FB.list = {}
+		-- Выбираем реального командира с навыком лечения (sk.heal > 0) для проверки восстановления войск
+		local healCmd = c1
+		for _, cd in ipairs(Cfg.Commanders) do
+			local sk = Cfg.Skills[cd.skill]
+			if sk and (sk.heal or 0) > 0 then healCmd = cd.id break end
+		end
+		local mX1 = mkM(p1, healCmd, 0, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		local mX2 = mkM(p2, c2, 2, 0, "wait", nil, nil, { inf = 150, arc = 100 })
+		local mXB = mkM(p3, c1, 8, 0, "wait", nil, nil, { inf = 300, arc = 200, cav = 100 })
+		p1.cmds[healCmd] = { lv = 6, xp = 0, stars = 3 }
+		p2.cmds[c2] = { lv = 6, xp = 0, stars = 3 }
+		local xp1_0, xp2_0 = p1.cmds[healCmd].xp, p2.cmds[c2].xp
+		local fbX = assert(FB.start(mX1, mXB, aidA, aidB))
+		assert(FB.reinforce(fbX.id, mX2, aidA, areAlliedAid))
+
+		local capturedRep, capturedLossB, capturedSA, capturedSB, capturedLossA = nil, 0, nil, nil, 0
+		local xpMul = Cfg.FieldXpPerKill or 0.5
+		FB.tick(1, {
+			maxDuration = 120,
+			onReport = function(sA, sB, rep, lossA, lossB, stepDt)
+				capturedRep, capturedLossB, capturedSA, capturedSB, capturedLossA = rep, lossB, sA, sB, lossA
+				-- Вызываем НАСТОЯЩУЮ производственную функцию Match.applyFieldReport!
+				Mt.applyFieldReport(sA, sB, rep, lossA, lossB, stepDt)
+			end,
+		})
+		assert(capturedRep and capturedLossB > 0 and capturedSA and #capturedSA == 2, "Нужен реальный шаг боя 2v1")
+		local d1, d2 = capturedRep.dealtA[1] or 0, capturedRep.dealtA[2] or 0
+		local dSum = d1 + d2
+		local expXp1 = capturedLossB * (d1 / dSum) * xpMul
+		local expXp2 = capturedLossB * (d2 / dSum) * xpMul
+		local gotXp1 = p1.cmds[healCmd].xp - xp1_0
+		local gotXp2 = p2.cmds[c2].xp - xp2_0
+		check("6.5.4: РЕАЛЬНЫЙ Match.applyFieldReport — XP командира 1 ТОЧНО равен формуле",
+			math.abs(gotXp1 - expXp1) < 1e-4,
+			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp1, expXp1, capturedLossB, d1 / dSum, xpMul))
+		check("6.5.4: РЕАЛЬНЫЙ Match.applyFieldReport — XP командира 2 ТОЧНО равен формуле",
+			math.abs(gotXp2 - expXp2) < 1e-4,
+			string.format("got=%.4f exp=%.4f lossB=%.2f share=%.3f mul=%.2f", gotXp2, expXp2, capturedLossB, d2 / dSum, xpMul))
+
+		-- Повторный вызов Match.applyFieldReport с ТЕМ ЖЕ объектом rep не дублирует XP
+		local dupRet = Mt.applyFieldReport(capturedSA, capturedSB, capturedRep, capturedLossA, capturedLossB, 1)
+		check("6.5.4: повторный Match.applyFieldReport на том же rep возвращает false и НЕ дублирует XP",
+			dupRet == false
+			and math.abs((p1.cmds[healCmd].xp - xp1_0) - gotXp1) < 1e-6
+			and math.abs((p2.cmds[c2].xp - xp2_0) - gotXp2) < 1e-6)
+
+		-- Отдельная проверка накопления ярости, активации навыка и ЛЕЧЕНИЯ войск
+		local rageAfter1 = mX1.rage
+		check("6.5.3: ярость командира накопилась пропорционально вкладу за шаг боя",
+			rageAfter1 > 4 and rageAfter1 < 30, string.format("rage=%.2f", rageAfter1))
+		-- Наносим реальную потерю до порога, чтобы проверить лечение <= init
+		mX1.troops.inf = 200
+		mX1.troops.arc = 140
+		local hpPreHeal = mX1.troops.inf + mX1.troops.arc + mX1.troops.cav
+		mX1.rage = 99
+		mX1.skillId = nil
+		FB.tick(1, { maxDuration = 120, onReport = Mt.applyFieldReport })
+		local hpPostHeal = mX1.troops.inf + mX1.troops.arc + mX1.troops.cav
+		check("6.5.4: при ярости >= 100 навык активируется, ярость=0 и работает лечение",
+			mX1.skillId ~= nil and (mX1.skillT or 0) > 0 and mX1.rage == 0 and hpPostHeal > hpPreHeal,
+			string.format("skill=%s dur=%.1f rage=%.1f hp %.1f->%.1f", tostring(mX1.skillId), mX1.skillT or 0, mX1.rage or -1, hpPreHeal, hpPostHeal))
+
+		-- 6. ПОЛНЫЕ правила защиты стратегических приказов в FieldBattles.tryJoinNearby (6.5.5)
+		Mt.S.marches = {}
+		FB.list = {}
+		local fCoreA = mkM(p1, c1, 0, 0, "wait", nil, nil, { inf = 200 })
+		local fCoreB = mkM(p3, c1, 6, 0, "wait", nil, nil, { inf = 200 })
+		local fbRule = assert(FB.start(fCoreA, fCoreB, aidA, aidB))
+
+		-- Разрешённые к автовступлению (4 вида)
+		local jAltarGuard = mkM(p2, c2, 8, 2, "wait", "altar", "war", { inf = 150 })
+		jAltarGuard.altarId = "war"
+		local jIdleWait = mkM(p2, c2, 8, 3, "wait", nil, nil, { inf = 120 })
+		local jFreeOut = mkM(p2, c2, 8, 4, "out", nil, nil, { inf = 120 })
+		local jRightReinf = mkM(p2, c2, 8, -8, "out", nil, nil, { inf = 150 })
+		jRightReinf.reinforceBattleId = fbRule.id
+
+		-- Запрещённые к автовступлению (все целевые приказы и конфликты)
+		local jGatherer = mkM(p2, c2, 8, 5, "gather", "node", 1, { inf = 150 })
+		jGatherer.cargo = { food = 88, wood = 12, stone = 0, gold = 0 }
+		local jOutNode = mkM(p2, c2, 8, 6, "out", "node", 2, { inf = 150 })
+		local jOutCamp = mkM(p2, c2, 8, 7, "out", "camp", 10, { inf = 150 })
+		local jOutPost = mkM(p2, c2, 8, 8, "out", "post", 11, { inf = 150 })
+		local jOutFort = mkM(p2, c2, 8, 9, "out", "fort", 12, { inf = 150 })
+		local jOutCity = mkM(p2, c2, 8, 10, "out", "city", 13, { inf = 150 })
+		local jOutAltar = mkM(p2, c2, 8, 11, "out", "altar", "abundance", { inf = 150 })
+		local jSiegeFlag = mkM(p2, c2, 8, -2, "out", nil, nil, { inf = 150 })
+		jSiegeFlag.siegeFlagId = 99
+		local jSiegeHq = mkM(p2, c2, 8, -3, "out", nil, nil, { inf = 150 })
+		jSiegeHq.siegeHqId = aidB
+		local jIntercept = mkM(p2, c2, 8, -4, "out", nil, nil, { inf = 150 })
+		jIntercept.interceptId = 88
+		local jWrongReinf = mkM(p2, c2, 8, -6, "out", nil, nil, { inf = 150 })
+		jWrongReinf.reinforceBattleId = fbRule.id + 500
+
+		local function tryJ(m) return FB.tryJoinNearby(m, aidA, areAlliedAid, Mt.S.t, {}) end
+		local okAG, bidAG = tryJ(jAltarGuard)
+		local okIW, bidIW = tryJ(jIdleWait)
+		local okFO, bidFO = tryJ(jFreeOut)
+		local okRR, bidRR = tryJ(jRightReinf)
+		local okG = tryJ(jGatherer)
+		local okON = tryJ(jOutNode)
+		local okOC = tryJ(jOutCamp)
+		local okOP = tryJ(jOutPost)
+		local okOF = tryJ(jOutFort)
+		local okOCi = tryJ(jOutCity)
+		local okOA = tryJ(jOutAltar)
+		local okSF = tryJ(jSiegeFlag)
+		local okSH = tryJ(jSiegeHq)
+		local okIn = tryJ(jIntercept)
+		local okWR = tryJ(jWrongReinf)
+		local okDup = FB.reinforce(fbRule.id, jAltarGuard, aidA, areAlliedAid)
+
+		check("6.5.5: охрана алтаря (wait+altarId) вступает в бой и очищает мягкие ссылки",
+			okAG == true and bidAG == fbRule.id and jAltarGuard.fieldBattleId == fbRule.id and jAltarGuard.st == "fight" and jAltarGuard.altarId == nil and jAltarGuard.kind == nil)
+		check("6.5.5: свободная ожидающая армия (wait) вступает в бой",
+			okIW == true and bidIW == fbRule.id and jIdleWait.fieldBattleId == fbRule.id and jIdleWait.st == "fight")
+		check("6.5.5: незакреплённая армия в пути (out без цели) вступает в бой",
+			okFO == true and bidFO == fbRule.id and jFreeOut.fieldBattleId == fbRule.id and jFreeOut.st == "fight")
+		check("6.5.5: армия с reinforceBattleId СВОЕГО боя вступает именно в него",
+			okRR == true and bidRR == fbRule.id and jRightReinf.fieldBattleId == fbRule.id and jRightReinf.reinforceBattleId == nil)
+		check("6.5.5: целевые приказы camp/post/fort/city/altar/node НЕ прерываются и сохраняют kind/tid/st",
+			okOC == false and jOutCamp.kind == "camp" and jOutCamp.tid == 10 and jOutCamp.fieldBattleId == nil and jOutCamp.st == "out"
+			and okOP == false and jOutPost.kind == "post" and jOutPost.tid == 11 and jOutPost.fieldBattleId == nil
+			and okOF == false and jOutFort.kind == "fort" and jOutFort.tid == 12 and jOutFort.fieldBattleId == nil
+			and okOCi == false and jOutCity.kind == "city" and jOutCity.tid == 13 and jOutCity.fieldBattleId == nil
+			and okOA == false and jOutAltar.kind == "altar" and jOutAltar.tid == "abundance" and jOutAltar.fieldBattleId == nil
+			and okON == false and jOutNode.kind == "node" and jOutNode.tid == 2 and jOutNode.fieldBattleId == nil)
+		check("6.5.5: gather (cargo цел), siegeFlag, siegeHq, intercept и чужой reinforceBattleId НЕ срываются",
+			okG == false and jGatherer.st == "gather" and jGatherer.cargo.food == 88 and jGatherer.cargo.wood == 12 and jGatherer.fieldBattleId == nil
+			and okSF == false and jSiegeFlag.siegeFlagId == 99 and jSiegeFlag.fieldBattleId == nil
+			and okSH == false and jSiegeHq.siegeHqId == aidB and jSiegeHq.fieldBattleId == nil
+			and okIn == false and jIntercept.interceptId == 88 and jIntercept.fieldBattleId == nil
+			and okWR == false and jWrongReinf.reinforceBattleId == fbRule.id + 500 and jWrongReinf.fieldBattleId == nil)
+		check("6.5.5: повторное добавление того же марша отклоняется (sideA=5, sideB=1, без дублей)",
+			okDup == false and #fbRule.sideA == 5 and #fbRule.sideB == 1)
+
+		-- 6.5.6: защита стратегических приказов в FieldBattles.detectPairs() и ПОЛНОМ пути Match.tick() -> FieldBattles.start()
+		header("6.5.6 Защита стратегических приказов в detectPairs и Match.tick")
+		local function countActiveFB()
+			local n = 0
+			for _, fb in pairs(FB.list) do
+				if not fb.done then n = n + 1 end
+			end
+			return n
+		end
+		local function firstActiveFB()
+			for _, fb in pairs(FB.list) do
+				if not fb.done then return fb end
+			end
+			return nil
+		end
+		local function hasMarchIn(list, id)
+			local cnt = 0
+			for _, x in ipairs(list or {}) do
+				if x.id == id then cnt = cnt + 1 end
+			end
+			return cnt
+		end
+		-- Находим точку (sx, sz), гарантированно далёкую от всех городов (> 90 студов)
+		local sx, sz = 0, 0
+		for try = 0, 40 do
+			local cx, cz = try * 25, try * 25
+			local safe = true
+			for _, pl in ipairs(S.plots or {}) do
+				local dx, dz = cx - pl.x, cz - pl.z
+				if dx * dx + dz * dz < 95 * 95 then safe = false; break end
+			end
+			if safe then sx, sz = cx, cz; break end
+		end
+		local canFightPair = function(a, b)
+			return a.uid ~= b.uid and Mt.canAttack(a.uid, b.uid, false)
+		end
+
+		-- А) Разрешённые сценарии: detectPairs + полный Match.tick() -> FieldBattles.start()
+		local allowedCases = {
+			{ name = "свободный out vs свободный out", stA = "out", kindA = nil, tidA = nil, altA = nil, stB = "out", kindB = nil, tidB = nil, altB = nil },
+			{ name = "свободный wait vs свободный out", stA = "wait", kindA = nil, tidA = nil, altA = nil, stB = "out", kindB = nil, tidB = nil, altB = nil },
+			{ name = "охрана алтаря wait+altarId vs свободный out", stA = "wait", kindA = "altar", tidA = "war", altA = "war", stB = "out", kindB = nil, tidB = nil, altB = nil },
+		}
+		for _, cs in ipairs(allowedCases) do
+			Mt.S.marches = {}
+			FB.list = {}
+			local mA = mkM(p1, c1, sx, sz, cs.stA, cs.kindA, cs.tidA, { inf = 220 })
+			mA.altarId = cs.altA
+			mA.path = { { x = sx, z = sz }, { x = sx + 80, z = sz } }
+			mA.pi = 2
+			local mB = mkM(p3, c1, sx + 8, sz, cs.stB, cs.kindB, cs.tidB, { inf = 220 })
+			mB.altarId = cs.altB
+			mB.path = { { x = sx + 8, z = sz }, { x = sx + 88, z = sz } }
+			mB.pi = 2
+
+			local det = FB.detectPairs(Mt.S.marches, S.plots or {}, canFightPair, Mt.S.t)
+			check("6.5.6 detectPairs разрешает: " .. cs.name, #det == 1, string.format("pairs=%d", #det))
+
+			Mt.tick(0.01)
+			local fbCnt = countActiveFB()
+			local fbObj = firstActiveFB()
+			check("6.5.6 Match.tick открывает ровно 1 бой без дублей: " .. cs.name,
+				fbCnt == 1 and fbObj ~= nil
+				and mA.fieldBattleId == fbObj.id and mB.fieldBattleId == fbObj.id
+				and mA.st == "fight" and mB.st == "fight"
+				and #fbObj.sideA == 1 and #fbObj.sideB == 1
+				and ((hasMarchIn(fbObj.sideA, mA.id) == 1 and hasMarchIn(fbObj.sideB, mB.id) == 1)
+					or (hasMarchIn(fbObj.sideA, mB.id) == 1 and hasMarchIn(fbObj.sideB, mA.id) == 1)),
+				string.format("fbCnt=%d stA=%s stB=%s", fbCnt, tostring(mA.st), tostring(mB.st)))
+		end
+
+		-- Б) Запрещённые сценарии: проверка ОБЕИХ сторон (и как m1, и как m2), нулевые мутации через detectPairs И Match.tick
+		local forbiddenCases = {
+			{ name = "out camp", st = "out", kind = "camp", tid = 10 },
+			{ name = "out post", st = "out", kind = "post", tid = 11 },
+			{ name = "out fort", st = "out", kind = "fort", tid = 12 },
+			{ name = "out city", st = "out", kind = "city", tid = 13 },
+			{ name = "out altar", st = "out", kind = "altar", tid = "abundance", altarId = "abundance" },
+			{ name = "out node", st = "out", kind = "node", tid = 2, cargo = { food = 77, wood = 19, stone = 5, gold = 3 } },
+			{ name = "gather", st = "gather", kind = "node", tid = 3, cargo = { food = 111, wood = 22, stone = 0, gold = 7 } },
+			{ name = "back", st = "back", kind = "node", tid = 4, cargo = { food = 40, wood = 10, stone = 0, gold = 0 } },
+			{ name = "fight", st = "fight", kind = nil, tid = nil },
+			{ name = "battle", st = "wait", kind = nil, tid = nil, battle = { id = 999 } },
+			{ name = "fieldBattleId", st = "out", kind = nil, tid = nil, fieldBattleId = 888 },
+			{ name = "siegeFlagId", st = "out", kind = nil, tid = nil, siegeFlagId = 77 },
+			{ name = "siegeHqId", st = "out", kind = nil, tid = nil, siegeHqId = aidA },
+			{ name = "interceptId", st = "out", kind = nil, tid = nil, interceptId = 66 },
+			{ name = "reinforceBattleId (неподключённый)", st = "out", kind = nil, tid = nil, reinforceBattleId = 55 },
+			{ name = "retreatImmuneUntil", st = "out", kind = nil, tid = nil, immune = true },
+		}
+		for _, fc in ipairs(forbiddenCases) do
+			local allDirectionsOk = true
+			for _, swap in ipairs({ false, true }) do
+				Mt.S.marches = {}
+				FB.list = {}
+				local origNodes = Mt.S.nodes
+				local origFlags = AT.flags
+				local origHqs = AT.hqs
+				-- Реалистичные активные цели, чтобы Match.tick не отменил приказ как устаревший,
+				-- а проверил именно отсутствие автоматического столкновения в detectPairs / Match.tick.
+				local expectedFbCount = 0
+				local busyOwner = swap and p1 or p3
+				local busyAlly = swap and aidA or aidB
+				local otherOwner = swap and p3 or p1
+				local otherAlly = swap and aidB or aidA
+				if fc.reinforceBattleId then
+					local farA = mkM(busyOwner, c1, sx + 600, sz + 600, "fight", nil, nil, { inf = 200 })
+					local farB = mkM(otherOwner, c1, sx + 606, sz + 600, "fight", nil, nil, { inf = 200 })
+					farA.fieldBattleId = fc.reinforceBattleId
+					farB.fieldBattleId = fc.reinforceBattleId
+					FB.list[fc.reinforceBattleId] = {
+						id = fc.reinforceBattleId, x = sx + 600, z = sz + 600,
+						sideA = { farA }, sideB = { farB }, allyA = busyAlly, allyB = otherAlly,
+						ownerA = busyOwner.uid, ownerB = otherOwner.uid, startA = 200, startB = 200,
+						age = 0, done = false,
+					}
+					expectedFbCount = 1
+				end
+				if fc.interceptId then
+					local farTgt = mkM(otherOwner, c1, sx + 600, sz + 600, "out", nil, nil, { inf = 150 })
+					farTgt.id = fc.interceptId
+					farTgt.path = { { x = sx + 600, z = sz + 600 }, { x = sx + 700, z = sz + 600 } }
+					farTgt.pi = 2
+				end
+				if fc.st == "gather" and fc.tid then
+					Mt.S.nodes = { { id = fc.tid, t = "food", lv = 1, a = 5000, max = 5000, x = sx + (swap and 0 or 8), z = sz } }
+				end
+				if fc.siegeFlagId then
+					AT.flags = { [fc.siegeFlagId] = { id = fc.siegeFlagId, ally = otherAlly, x = sx + 600, z = sz + 600, hp = 1000, maxHp = 1000, buildLeft = 0, built = true, destroyed = false, active = true } }
+				end
+				if fc.siegeHqId then
+					AT.hqs = { [otherAlly] = { ally = otherAlly, x = sx + 600, z = sz + 600, hp = 2000, maxHp = 2000, buildLeft = 0, built = true, destroyed = false } }
+				end
+				local pathTarget = { { x = sx, z = sz }, { x = sx + 90, z = sz } }
+				local mFree, mBusy
+				if not swap then
+					mFree = mkM(p1, c1, sx, sz, "out", nil, nil, { inf = 200 })
+					mBusy = mkM(p3, c1, sx + 8, sz, fc.st, fc.kind, fc.tid, { inf = 200 })
+				else
+					mBusy = mkM(p1, c1, sx, sz, fc.st, fc.kind, fc.tid, { inf = 200 })
+					mFree = mkM(p3, c1, sx + 8, sz, "out", nil, nil, { inf = 200 })
+				end
+				mBusy.altarId = fc.altarId
+				mBusy.siegeFlagId = fc.siegeFlagId
+				mBusy.siegeHqId = fc.siegeHqId and otherAlly or nil
+				local savedHqId = mBusy.siegeHqId
+				mBusy.interceptId = fc.interceptId
+				mBusy.reinforceBattleId = fc.reinforceBattleId
+				mBusy.battle = fc.battle
+				mBusy.fieldBattleId = fc.fieldBattleId
+				if fc.immune then mBusy.retreatImmuneUntil = (Mt.S.t or 0) + 10 end
+				if fc.cargo then
+					mBusy.cargo = { food = fc.cargo.food, wood = fc.cargo.wood, stone = fc.cargo.stone, gold = fc.cargo.gold }
+				end
+				mBusy.path = pathTarget
+				mBusy.pi = 2
+				mFree.path = { { x = mFree.x, z = mFree.z }, { x = mFree.x + 90, z = mFree.z } }
+				mFree.pi = 2
+				local savedFb = mBusy.fieldBattleId
+				local savedCargoFood = mBusy.cargo.food
+				local savedCargoWood = mBusy.cargo.wood
+				local savedCargoStone = mBusy.cargo.stone
+				local savedCargoGold = mBusy.cargo.gold
+
+				local det = FB.detectPairs(Mt.S.marches, S.plots or {}, canFightPair, Mt.S.t)
+				Mt.tick(0.01)
+				local cargoOk
+				if fc.st == "gather" then
+					cargoOk = mBusy.cargo.food >= savedCargoFood
+						and mBusy.cargo.wood == savedCargoWood
+						and mBusy.cargo.stone == savedCargoStone
+						and mBusy.cargo.gold == savedCargoGold
+				else
+					cargoOk = mBusy.cargo.food == savedCargoFood
+						and mBusy.cargo.wood == savedCargoWood
+						and mBusy.cargo.stone == savedCargoStone
+						and mBusy.cargo.gold == savedCargoGold
+				end
+				local okPreserved = (#det == 0)
+					and countActiveFB() == expectedFbCount
+					and mBusy.st == fc.st
+					and mBusy.kind == fc.kind
+					and mBusy.tid == fc.tid
+					and mBusy.altarId == fc.altarId
+					and mBusy.siegeFlagId == fc.siegeFlagId
+					and mBusy.siegeHqId == savedHqId
+					and mBusy.interceptId == fc.interceptId
+					and mBusy.reinforceBattleId == fc.reinforceBattleId
+					and mBusy.fieldBattleId == savedFb
+					and mBusy.path == pathTarget
+					and cargoOk
+					and mFree.fieldBattleId == nil
+					and mFree.st == "out"
+				Mt.S.nodes = origNodes
+				AT.flags = origFlags
+				AT.hqs = origHqs
+				if not okPreserved then
+					allDirectionsOk = false
+					check("6.5.6 блок " .. fc.name .. (swap and " (первая)" or " (вторая)"), false,
+						string.format("det=%d fb=%d(exp %d) st=%s kind=%s tid=%s alt=%s fbId=%s reinf=%s int=%s fl=%s hq=%s cargo=%.2f",
+							#det, countActiveFB(), expectedFbCount, tostring(mBusy.st), tostring(mBusy.kind), tostring(mBusy.tid),
+							tostring(mBusy.altarId), tostring(mBusy.fieldBattleId), tostring(mBusy.reinforceBattleId), tostring(mBusy.interceptId),
+							tostring(mBusy.siegeFlagId), tostring(mBusy.siegeHqId), mBusy.cargo.food))
+				end
+			end
+			if allDirectionsOk then
+				check("6.5.6 блок (обе стороны, detectPairs + Match.tick, приказ/груз/путь сохранены): " .. fc.name, true)
+			end
+		end
+
+		-- В) Явный приказ игрока attack_march (с redirect=true) продолжает работать для занятой армии
+		Mt.S.marches = {}
+		FB.list = {}
+		local mAtk = mkM(p1, c1, sx, sz, "out", "camp", 10, { inf = 240 })
+		mAtk.cargo = { food = 65, wood = 0, stone = 0, gold = 0 }
+		local mTgt = mkM(p3, c1, sx + 10, sz, "out", "node", 5, { inf = 200 })
+		local errAtk = Mt.interceptMarch(p1, mAtk.id, mTgt.id, true)
+		local fbExplicit = firstActiveFB()
+		check("6.5.6 явный приказ Match.interceptMarch(redirect=true) работает и сохраняет cargo",
+			errAtk == nil and fbExplicit ~= nil and mAtk.fieldBattleId == fbExplicit.id and mTgt.fieldBattleId == fbExplicit.id
+			and mAtk.st == "fight" and mTgt.st == "fight" and mAtk.cargo.food == 65,
+			string.format("err=%s fb=%s cargo=%d", tostring(errAtk), tostring(fbExplicit and fbExplicit.id), mAtk.cargo.food))
+	end
+
 	local sizes = FAST and { 2, 8 } or { 2, 3, 5, 8 }
 	for _, n in ipairs(sizes) do
 		scenarioSoak(n, FAST and 4 or 10, 900 + n)

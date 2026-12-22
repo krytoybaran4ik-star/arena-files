@@ -2,6 +2,17 @@
 	Blockdoms — точка входа сервера (ServerScriptService/Server/Main).
 	Порядок запуска: удалённые события → карта → мир → симуляция → команды → донаты → игроки → циклы.
 ]]
+local bootStart = os.clock()
+local function bootLog(msg)
+	print(string.format("%s [%.3fs]", msg, os.clock() - bootStart))
+end
+
+local function bootError(stage, err)
+	warn(string.format("[BOOT] ERROR at %s [%.3fs]: %s", stage, os.clock() - bootStart, tostring(err)))
+end
+
+bootLog("[BOOT] Server Main started")
+
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
@@ -16,31 +27,110 @@ local Snapshot = require(Modules:WaitForChild("Snapshot"))
 local Commands = require(Modules:WaitForChild("Commands"))
 local Monetization = require(Modules:WaitForChild("Monetization"))
 local Social = require(Modules:WaitForChild("Social"))
+bootLog("[BOOT] Modules loaded")
 
--- Удалённые события: клиент ждёт их в ReplicatedStorage/Remotes
-local folder = Instance.new("Folder")
-folder.Name = "Remotes"
-folder.Parent = RS
-local R = {}
-for _, name in ipairs(Config.Remotes) do
-	local ev = Instance.new("RemoteEvent")
-	ev.Name = name
-	ev.Parent = folder
-	R[name] = ev
+-- Безопасная стартовая площадка создаётся ДО генерации карты и инициализации сервисов,
+-- чтобы игрок никогда не оказывался над пустотой при раннем входе или сбое генерации.
+local okLobby, lobbyErr = xpcall(World.ensureLobby, debug.traceback)
+if not okLobby then
+	bootError("ensureLobby", lobbyErr)
 end
 
+-- Удалённые события: клиент ждёт их в ReplicatedStorage/Remotes
+local folder = RS:FindFirstChild("Remotes")
+if not folder then
+	folder = Instance.new("Folder")
+	folder.Name = "Remotes"
+	folder.Parent = RS
+end
+local R = {}
+for _, name in ipairs(Config.Remotes) do
+	local ev = folder:FindFirstChild(name)
+	if not ev then
+		ev = Instance.new("RemoteEvent")
+		ev.Name = name
+		ev.Parent = folder
+	end
+	R[name] = ev
+end
+bootLog("[BOOT] Remotes created")
+
 local seed = (os.time() % 1000000) + math.random(1, 999999)
-local map = MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers)
-Session.init(map, R)
-Session.vipCheck = Monetization.checkVip
-Social.init()
-World.setup(map)
-Match.init(map, Random.new(seed))
-Commands.init(R)
-Monetization.init(function(uid, text, kind)
-	Session.notify(uid, text, kind)
-end)
+local tMap = os.clock()
+local okMap, mapOrErr = xpcall(function()
+	return MapData.generate(seed, Config.MapSize, Config.Tile, Config.MaxPlayers, Config.MapProfile)
+end, debug.traceback)
+if not okMap or not mapOrErr then
+	bootError("MapData.generate", mapOrErr)
+	error("[BOOT] Map generation failed: " .. tostring(mapOrErr))
+end
+local map = mapOrErr
+bootLog(string.format("[BOOT] Map generated (dt=%.3fs)", os.clock() - tMap))
+
+local okSess, sessErr = xpcall(function()
+	Session.init(map, R)
+	Session.vipCheck = Monetization.checkVip
+end, debug.traceback)
+if not okSess then
+	bootError("Session.init", sessErr)
+	error("[BOOT] Session initialization failed: " .. tostring(sessErr))
+end
+bootLog("[BOOT] Session initialized")
+
+local tWorld = os.clock()
+local okWorld, worldErr = World.setup(map)
+if not okWorld then
+	bootError("World.setup", worldErr)
+end
+bootLog(string.format("[BOOT] World.setup returned (ok=%s, dt=%.3fs)", tostring(okWorld), os.clock() - tWorld))
+
+local tMatch = os.clock()
+local okMatch, matchErr = xpcall(function()
+	Match.init(map, Random.new(seed))
+end, debug.traceback)
+if not okMatch then
+	bootError("Match.init", matchErr)
+	error("[BOOT] Match initialization failed: " .. tostring(matchErr))
+end
+bootLog(string.format("[BOOT] Match initialized (dt=%.3fs)", os.clock() - tMatch))
+
+local okCmd, cmdErr = xpcall(function()
+	Commands.init(R)
+end, debug.traceback)
+if not okCmd then
+	bootError("Commands.init", cmdErr)
+end
+
+local okMon, monErr = xpcall(function()
+	Monetization.init(function(uid, text, kind)
+		Session.notify(uid, text, kind)
+	end)
+end, debug.traceback)
+if not okMon then
+	bootError("Monetization.init", monErr)
+end
+
 Session.ready = true
+
+local function sendInitialSnapshot(player)
+	local okW, world = xpcall(Snapshot.world, debug.traceback)
+	if okW then
+		R.World:FireClient(player, world)
+	else
+		warn("[Blockdoms] ошибка Snapshot.world (вход): " .. tostring(world))
+	end
+	local p = Session.get(player.UserId)
+	if p then
+		local okM, me = xpcall(function()
+			return Snapshot.me(p)
+		end, debug.traceback)
+		if okM then
+			R.Me:FireClient(player, me)
+		else
+			warn("[Blockdoms] ошибка Snapshot.me (вход): " .. tostring(me))
+		end
+	end
+end
 
 local function enter(player)
 	task.spawn(function()
@@ -56,6 +146,7 @@ local function enter(player)
 				return Session.credit(player.UserId, c)
 			end)
 		end
+		sendInitialSnapshot(player)
 	end)
 end
 
@@ -64,11 +155,14 @@ for _, player in ipairs(Players:GetPlayers()) do
 	enter(player)
 end
 Players.PlayerRemoving:Connect(function(player)
-	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером
-	Match.onLeave(player.UserId)
-	Commands.onLeave(player.UserId)
-	Session.leave(player)
-	Social.offline(player.UserId)
+	-- Выход из игры НЕ удаляет из альянса: членство снимается только по «Покинуть» или исключению лидером.
+	-- Единая защищённая последовательность этапов в Session.runPlayerRemoving.
+	Session.runPlayerRemoving(player, {
+		onMatchLeave = Match.onLeave,
+		onCommandsLeave = Commands.onLeave,
+		onSessionLeave = Session.leave,
+		onSocialOffline = Social.offline,
+	})
 end)
 
 -- Симуляция мира с фиксированным шагом
@@ -86,16 +180,22 @@ end)
 task.spawn(function()
 	while true do
 		task.wait(1)
-		local okW, world = pcall(Snapshot.world)
+		local okW, world = xpcall(Snapshot.world, debug.traceback)
 		if okW then
 			R.World:FireAllClients(world)
+		else
+			warn("[Blockdoms] ошибка Snapshot.world: " .. tostring(world))
 		end
 		for _, p in ipairs(Session.online()) do
 			local pl = Session.playerOf(p.uid)
 			if pl then
-				local okM, me = pcall(Snapshot.me, p)
+				local okM, me = xpcall(function()
+					return Snapshot.me(p)
+				end, debug.traceback)
 				if okM then
 					R.Me:FireClient(pl, me)
+				else
+					warn("[Blockdoms] ошибка Snapshot.me: " .. tostring(me))
 				end
 			end
 		end
@@ -106,9 +206,11 @@ end)
 task.spawn(function()
 	while true do
 		task.wait(Config.MoveRate)
-		local ok, moves = pcall(Snapshot.moves)
+		local ok, moves = xpcall(Snapshot.moves, debug.traceback)
 		if ok and #moves > 0 then
 			R.Moves:FireAllClients(moves)
+		elseif not ok then
+			warn("[Blockdoms] ошибка Snapshot.moves: " .. tostring(moves))
 		end
 	end
 end)
@@ -156,4 +258,20 @@ game:BindToClose(function()
 	end
 end)
 
+-- Инициализация межсерверной дипломатии (MessagingService) НЕ должна блокировать запуск мира:
+-- SubscribeAsync может надолго приостанавливаться или быть недоступен в Roblox Studio.
+bootLog("[BOOT] Social initialization scheduled")
+task.spawn(function()
+	bootLog("[BOOT] Social.init started")
+	local okCall, initOk, initErr = xpcall(Social.init, debug.traceback)
+	if not okCall then
+		warn(string.format("[BOOT] WARNING: Social.init failed: %s [%.3fs]", tostring(initOk), os.clock() - bootStart))
+	elseif initOk == false then
+		warn(string.format("[BOOT] WARNING: Social.init failed: %s [%.3fs]", tostring(initErr or "MessagingService unavailable"), os.clock() - bootStart))
+	else
+		bootLog("[BOOT] Social.init completed")
+	end
+end)
+
+bootLog("[BOOT] Server ready")
 print("[Blockdoms] Сервер запущен. Карта " .. Config.MapSize .. "×" .. Config.MapSize .. ", игроков до " .. Config.MaxPlayers)

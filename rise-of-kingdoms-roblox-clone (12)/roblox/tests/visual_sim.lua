@@ -797,6 +797,77 @@ do
 	check("снаряд с совпадающими a и b не роняет Visuals.step", V.budget().audit and V.budget().fx >= 0)
 end
 
+print("== 6.5.2 Масштабная иерархия моделей и бюджет деталей после увеличения")
+do
+	local Vsc, _, CfgSc = freshVisuals(WORLD, PER, ConfigReal.FxBudget)
+	local wSc = makeWorld(10, 8)
+	wSc.hqs = { { id = 9001, ally = 1, x = -90, z = -90, r = 38, color = 1, hp = 3200, maxHp = 3200, built = true, active = true, burning = false } }
+	wSc.flags = { { id = 9002, ally = 1, x = -50, z = -90, r = 34, color = 1, hp = 1200, maxHp = 1200, built = true, active = true, burning = false } }
+	wSc.allyNodes = { { id = 9003, t = "gold", x = -70, z = -50, ownerAlly = 1, ratePerMin = 120 } }
+	wSc.altars = { { id = "altar_war", name = "Алтарь Войны", kind = "war", stat = "atk", x = 0, z = -120, r = 40, state = "guard", guard = 1400, ownerAlly = 0, color = { 244, 92, 82 }, progress = 0, need = 180 } }
+	wSc.fieldBattles = { { id = 9004, x = 40, z = -80, allyA = 1, allyB = 2, countA = 300, countB = 250, armiesA = 1, armiesB = 1 } }
+	Vsc.applyWorld(wSc)
+	local bb = Vsc.budget()
+	check("6.5.2 #14: бюджет деталей соблюдён после добавления штабов/флагов/алтарей/полей боя",
+		bb.audit and bb.anon == 0 and bb.total <= WORLD,
+		string.format("%d ≤ %d (anon=%d)", bb.total, WORLD, bb.anon))
+
+	local function heightOf(prefix)
+		local root
+		for ch in pairs(Workspace.__children) do
+			if ch.__props and ch.__props.Name == "BlockdomsWorld" then
+				root = ch
+			end
+		end
+		if not root then return 0 end
+		for ch in pairs(root.__children) do
+			local k = ch.__attrs and ch.__attrs.Key
+			if k and k:sub(1, #prefix) == prefix then
+				local minY, maxY = math.huge, -math.huge
+				local function scan(o)
+					if o.__class == "Part" and o.__props then
+						local sz = o.__props.Size
+						local cf = o.__props.CFrame
+						local tr = o.__props.Transparency or 0
+						if sz and cf and tr < 0.99 then
+							local py = cf.Y or (cf.Position and cf.Position.Y) or 0
+							local sy = sz.Y * 0.5
+							if py - sy < minY then minY = py - sy end
+							if py + sy > maxY then maxY = py + sy end
+						end
+					end
+					if o.__children then
+						for c2 in pairs(o.__children) do scan(c2) end
+					end
+				end
+				scan(ch)
+				return (maxY > minY) and (maxY - minY) or 0
+			end
+		end
+		return 0
+	end
+
+	local hCity = heightOf("city:")
+	local hCamp = heightOf("camp:")
+	local hFort = heightOf("fort:")
+	local hNode = heightOf("node:")
+	local hHq = heightOf("hq:")
+	local hFlag = heightOf("flag:")
+	local hAltar = heightOf("altar:")
+	local hMarch = heightOf("march:")
+	print(string.format("       высоты: node=%.1f camp=%.1f march=%.1f city=%.1f flag=%.1f hq=%.1f altar=%.1f fort=%.1f",
+		hNode, hCamp, hMarch, hCity, hFlag, hHq, hAltar, hFort))
+	check("6.5.2: города и узлы заметно увеличены (node ≥ 3.8, city ≥ 15)", hNode >= 3.8 and hCity >= 15,
+		string.format("node=%.1f city=%.1f", hNode, hCity))
+	check("6.5.2: стратегические объекты крупнее обычных (hq ≥ 18, flag ≥ 16, altar ≥ 24)",
+		hHq >= 18 and hFlag >= 16 and hAltar >= 24,
+		string.format("hq=%.1f flag=%.1f altar=%.1f", hHq, hFlag, hAltar))
+	check("6.5.2: армии и командиры читаемы (march ≥ 6.0 студов)", hMarch >= 6.0,
+		string.format("march=%.1f", hMarch))
+	check("6.5.2: алтарь и штаб выше обычных ресурсных точек", hAltar > hNode and hHq > hNode)
+	local _ = CfgSc
+end
+
 print(string.format("\nИтого проверок графики: %d ок, %d ошибок", passed, failed))
 if failed > 0 then
 	os.exit(1)

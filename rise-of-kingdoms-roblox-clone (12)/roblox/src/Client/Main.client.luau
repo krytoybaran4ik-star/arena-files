@@ -3,6 +3,7 @@
 	Собирает интерфейс, принимает данные сервера, управляет камерой и выбором объектов.
 	Ввод: клавиатура и мышь (ПК), касания и жесты (телефон и планшет).
 ]]
+print("[BOOT] Client Main started")
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
@@ -10,6 +11,11 @@ local RunService = game:GetService("RunService")
 
 local LP = Players.LocalPlayer
 local Client = script.Parent
+local CharacterHider = require(Client:WaitForChild("CharacterHider"))
+-- Скрываем персонажей ВСЕХ игроков сразу (до ожидания Remotes и построения UI),
+-- чтобы исключить даже кратковременное мерцание на экране при входе и Reset.
+CharacterHider.init(Players)
+
 local App = require(Client:WaitForChild("App"))
 local Camera = require(Client:WaitForChild("Camera"))
 local Visuals = require(Client:WaitForChild("Visuals"))
@@ -20,23 +26,12 @@ local Panels = require(Ui:WaitForChild("Panels"))
 local Config = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
 local Sfx = require(Client:WaitForChild("Sfx"))
 local Remotes = RS:WaitForChild("Remotes")
+print("[BOOT] Client Remotes ready")
 
 -- Управление персонажем отключаем: игрок управляет камерой и интерфейсом
 pcall(function()
 	require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls():Disable()
 end)
-
-local function hideCharacter(char)
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			d.LocalTransparencyModifier = 1
-		end
-	end
-end
-if LP.Character then
-	hideCharacter(LP.Character)
-end
-LP.CharacterAdded:Connect(hideCharacter)
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "Blockdoms"
@@ -51,6 +46,40 @@ Panels.build()
 Camera.init()
 Camera.setBounds(Config.MapSize * Config.Tile / 2 - 24)
 
+-- Адаптация HUD при изменении размера экрана или системного отступа Roblox (TopbarInset)
+local function bindLayoutEvents()
+	pcall(function()
+		local GS = game:GetService("GuiService")
+		GS:GetPropertyChangedSignal("TopbarInset"):Connect(function()
+			Hud.updateLayout()
+		end)
+	end)
+	local camConn
+	local function hookCam(cam)
+		if camConn then
+			pcall(function()
+				camConn:Disconnect()
+			end)
+			camConn = nil
+		end
+		if cam then
+			pcall(function()
+				camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+					Hud.updateLayout()
+				end)
+			end)
+		end
+	end
+	hookCam(workspace.CurrentCamera)
+	pcall(function()
+		workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			hookCam(workspace.CurrentCamera)
+			Hud.updateLayout()
+		end)
+	end)
+end
+bindLayoutEvents()
+
 ---------------------------------------------------------------- данные сервера
 
 local focused = false
@@ -62,15 +91,20 @@ local function focusOwnCity()
 	end
 	for _, c in ipairs(w.cities) do
 		if c.uid == me.uid then
-			Camera.focusOn(c.x, c.z, 150)
+			Camera.focusOn(c.x, c.z, 136)
 			return
 		end
 	end
 end
 
+local firstWorldLogged = false
 Remotes.World.OnClientEvent:Connect(function(w)
+	if not firstWorldLogged then
+		firstWorldLogged = true
+		print("[BOOT] Client received first World snapshot")
+	end
 	App.world = w
-	local ok, err = pcall(Visuals.applyWorld, w)
+	local ok, err = xpcall(Visuals.applyWorld, debug.traceback, w)
 	if not ok then
 		warn("[Blockdoms] мир: " .. tostring(err))
 	end
@@ -80,6 +114,12 @@ Remotes.World.OnClientEvent:Connect(function(w)
 		Camera.snap()
 	end
 	App.emit("world", w)
+end)
+
+task.delay(6, function()
+	if not firstWorldLogged then
+		warn("[BOOT] Client has not received Remotes.World after 6s — check Server Output for [BOOT] errors")
+	end
 end)
 
 Remotes.Me.OnClientEvent:Connect(function(me)
@@ -118,9 +158,24 @@ end)
 local function pick(pos)
 	local cam = workspace.CurrentCamera
 	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	-- В режиме размещения штаба/флага клик или касание ставит объект в точку земли (сервер всё перепроверяет)
+	if Visuals.placementKind() then
+		if math.abs(ray.Direction.Y) > 1e-4 then
+			local t = -ray.Origin.Y / ray.Direction.Y
+			if t > 0 then
+				local gp = ray.Origin + ray.Direction * t
+				Visuals.updatePlacement(gp.X, gp.Z)
+				local ok, err = Visuals.confirmPlacement()
+				if not ok and err then
+					App.emit("notify", { text = err, kind = "warn" })
+				end
+			end
+		end
+		return
+	end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = LP.Character and { LP.Character } or {}
+	params.FilterDescendantsInstances = CharacterHider.getCharacters()
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
 	local key, bt = nil, nil
 	if hit then
@@ -130,12 +185,12 @@ local function pick(pos)
 		Hud.select(nil)
 		return
 	end
-	local kind, idText = key:match("^(%a+):(%d+)$")
+	local kind, idText = key:match("^(%a+):([%w_]+)$")
 	if not kind then
 		Hud.select(nil)
 		return
 	end
-	local id = tonumber(idText)
+	local id = tonumber(idText) or idText
 	if bt then
 		Hud.select({ kind = "bld", t = bt, uid = id })
 	elseif kind == "city" then
@@ -178,7 +233,9 @@ local function onKey(code)
 	elseif code == Enum.KeyCode.F1 then
 		Hud.open("help")
 	elseif code == Enum.KeyCode.Escape then
-		if Kit.anyOpen() then
+		if Visuals.placementKind() then
+			Visuals.cancelPlacement()
+		elseif Kit.anyOpen() then
 			Kit.closeAll()
 		else
 			Hud.select(nil)
@@ -237,6 +294,19 @@ local function movePointer(key, delta, pos)
 	end
 	if p.moved and not p.ui then
 		Camera.pan(-delta.X, -delta.Y)
+	end
+	if Visuals.placementKind() then
+		local cam = workspace.CurrentCamera
+		if cam then
+			local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+			if math.abs(ray.Direction.Y) > 1e-4 then
+				local t = -ray.Origin.Y / ray.Direction.Y
+				if t > 0 then
+					local gp = ray.Origin + ray.Direction * t
+					Visuals.updatePlacement(gp.X, gp.Z)
+				end
+			end
+		end
 	end
 end
 
@@ -366,4 +436,5 @@ end
 applyQuality()
 App.on("quality", applyQuality)
 
+print("[BOOT] Client ready")
 print("[Blockdoms] Клиент готов")

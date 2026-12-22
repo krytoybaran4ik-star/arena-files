@@ -22,7 +22,49 @@ Kit.C = {
 	red = Color3.fromRGB(190, 50, 50),
 	blue = Color3.fromRGB(70, 120, 210),
 	green = Color3.fromRGB(70, 170, 90),
+	eventBlue = Color3.fromRGB(24, 62, 128),
+	eventBlueStroke = Color3.fromRGB(130, 190, 255),
+	threatRed = Color3.fromRGB(168, 42, 24),
+	threatOrange = Color3.fromRGB(184, 88, 24),
+	threatStroke = Color3.fromRGB(255, 190, 130),
 }
+
+local RES_LABELS = {
+	food = "Еда",
+	wood = "Дерево",
+	stone = "Камень",
+	gold = "Золото",
+}
+
+local RES_SHORT = {
+	food = "Еда",
+	wood = "Дер.",
+	stone = "Кам.",
+	gold = "Зол.",
+}
+
+function Kit.resLabel(k, short)
+	if short then
+		return RES_SHORT[k] or tostring(k)
+	end
+	return RES_LABELS[k] or tostring(k)
+end
+
+function Kit.resText(tbl, order, short)
+	if not tbl then
+		return ""
+	end
+	local keys = order or { "food", "wood", "stone", "gold" }
+	local out = {}
+	for _, k in ipairs(keys) do
+		local v = tbl[k]
+		if v and v > 0 then
+			local num = v >= 1000 and string.format("%.1fк", v / 1000) or tostring(math.floor(v + 0.5))
+			table.insert(out, Kit.resLabel(k, short) .. " " .. num)
+		end
+	end
+	return table.concat(out, " · ")
+end
 
 Kit.screen = nil
 Kit.layer = nil
@@ -153,6 +195,12 @@ function Kit.badge(parent, letter, col, size)
 	return f
 end
 
+function Kit.setToastOffset(y)
+	if Kit.toastBox then
+		Kit.toastBox.Position = UDim2.new(0.5, 0, 0, math.max(56, math.floor(y or 62)))
+	end
+end
+
 function Kit.init(screen)
 	Kit.screen = screen
 	Kit.layer = Kit.new("Frame", { Name = "Modals", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 20 }, screen)
@@ -160,10 +208,11 @@ function Kit.init(screen)
 		Name = "Toasts",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 62),
-		Size = UDim2.fromOffset(560, 240),
+		Position = UDim2.new(0.5, 0, 0, 108),
+		Size = UDim2.new(0.92, 0, 0, 240),
 		ZIndex = 30,
 	}, screen)
+	Kit.new("UISizeConstraint", { MaxSize = Vector2.new(560, 260), MinSize = Vector2.new(220, 40) }, Kit.toastBox)
 	Kit.new("UIListLayout", { Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, Kit.toastBox)
 end
 

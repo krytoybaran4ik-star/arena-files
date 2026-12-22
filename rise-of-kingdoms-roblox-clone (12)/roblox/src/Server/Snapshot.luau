@@ -13,6 +13,10 @@ local Battle = require(Shared:WaitForChild("Battle"))
 local Session = require(script.Parent:WaitForChild("Session"))
 local Social = require(script.Parent:WaitForChild("Social"))
 local Territory = require(script.Parent:WaitForChild("Territory"))
+local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
+local Altars = require(script.Parent:WaitForChild("Altars"))
+local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 local Match = require(script.Parent:WaitForChild("Match"))
 
 local Snapshot = {}
@@ -61,6 +65,8 @@ function Snapshot.world()
 	local w = {
 		t = round(S.t),
 		wl = S.wl,
+		mapProfile = S.map and S.map.profile or "classic",
+		provinces = S.map and S.map.provinces or {},
 		cities = {},
 		camps = {},
 		nodes = {},
@@ -107,6 +113,9 @@ function Snapshot.world()
 			name = rt.name,
 			x = pl.x,
 			z = pl.z,
+			provinceId = pl.provinceId,
+			provinceName = pl.provinceName,
+			townName = pl.townName,
 			color = rt.color,
 			vip = p.vip,
 			hall = City.hall(p),
@@ -133,7 +142,16 @@ function Snapshot.world()
 		w.fort = { id = f.id, lv = f.lv, n = round(Battle.count(f.troops)), max = round(Battle.count(f.init)), wall = round(f.wall), wallMax = round(f.wallMax), tower = round(f.tower), x = f.x, z = f.z }
 	end
 	for _, nd in ipairs(S.nodes) do
-		table.insert(w.nodes, { id = nd.id, t = nd.t, a = round(nd.a), m = round(nd.m), x = nd.x, z = nd.z })
+		table.insert(w.nodes, {
+			id = nd.id,
+			t = nd.t,
+			tier = nd.tier or "common",
+			rateMul = nd.rateMul or 1,
+			a = round(nd.a),
+			m = round(nd.m),
+			x = nd.x,
+			z = nd.z,
+		})
 	end
 	for _, m in ipairs(S.marches) do
 		local rt = Session.rtOf(m.uid)
@@ -150,9 +168,23 @@ function Snapshot.world()
 			tid = m.tid,
 			n = round(Battle.count(m.troops)),
 			tr = ints(m.troops),
+			cargo = m.cargo and {
+				food = round(m.cargo.food or 0),
+				wood = round(m.cargo.wood or 0),
+				stone = round(m.cargo.stone or 0),
+				gold = round(m.cargo.gold or 0),
+			} or nil,
 			x = m.x,
 			z = m.z,
 			skill = m.skillId,
+			free = Match.isMarchAvailable(m),
+			redirectable = Match.canRedirectMarch(m),
+			fieldBattleId = m.fieldBattleId,
+			siegeFlagId = m.siegeFlagId,
+			siegeHqId = m.siegeHqId,
+			interceptId = m.interceptId,
+			reinforceBattleId = m.reinforceBattleId,
+			altarId = m.altarId,
 		})
 	end
 	for _, r in ipairs(S.raids) do
@@ -163,6 +195,13 @@ function Snapshot.world()
 	for _, b in ipairs(S.battles) do
 		table.insert(w.battles, { id = b.id, kind = b.kind, key = b.key, x = b.x, z = b.z, a = #b.A, b = #b.B })
 	end
+	local terrSnap = AllianceTerritory.snapshot()
+	w.hqs = terrSnap.hqs
+	w.flags = terrSnap.flags
+	w.allyNodes = terrSnap.allyNodes
+	w.altars = Altars.snapshot()
+	w.fieldBattles = FieldBattles.snapshot()
+	w.gates = Gates.snapshot()
 	return w
 end
 
@@ -212,6 +251,33 @@ function Snapshot.me(p)
 	end
 	local tut = Config.Tutorial[p.tut]
 	local al = Social.info(p.uid)
+	local allyId = al and al.id or 0
+	local allyStrategy = nil
+	if allyId ~= 0 and AllianceTerritory.getTreasury then
+		local tr = AllianceTerritory.getTreasury(allyId)
+		local ab = Altars.bonusFor and Altars.bonusFor(allyId) or {}
+		local recent = {}
+		local srcLog = tr.log or {}
+		for i = math.max(1, #srcLog - 7), #srcLog do
+			recent[#recent + 1] = srcLog[i]
+		end
+		allyStrategy = {
+			role = al.role or "member",
+			officers = al.officers or {},
+			maxMembers = al.max or (Config.AllyMaxMembers or 15),
+			memberCount = al.n or 1,
+			treasury = { food = tr.food or 0, wood = tr.wood or 0, stone = tr.stone or 0, gold = tr.gold or 0 },
+			log = recent,
+			flags = AllianceTerritory.flagsOf and #AllianceTerritory.flagsOf(allyId) or 0,
+			flagLimit = AllianceTerritory.flagLimit and AllianceTerritory.flagLimit(al.n or 1) or 0,
+			altars = {
+				gather = math.floor((ab.gather or 0) * 100 + 0.5),
+				atk = math.floor((ab.atk or 0) * 100 + 0.5),
+				def = math.floor((ab.def or 0) * 100 + 0.5),
+				prod = math.floor((ab.prod or 0) * 100 + 0.5),
+			},
+		}
+	end
 	return {
 		uid = p.uid,
 		name = rt.name,
@@ -239,6 +305,7 @@ function Snapshot.me(p)
 		quests = quests,
 		login = { streak = p.login.streak, today = p.login.day == Util.dayNum() },
 		ally = al,
+		allyStrategy = allyStrategy,
 		allies = Social.list(),
 		starter = p.starter,
 		noSave = rt.noSave,

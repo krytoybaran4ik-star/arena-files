@@ -109,7 +109,7 @@ handlers.march = function(p, _, cmdId, req, kind, tid)
 	if not isStr(cmdId) or type(req) ~= "table" or not isStr(kind) then
 		return "Неверный приказ похода"
 	end
-	local id = finiteInt(tid)
+	local id = (kind == "altar") and (isStr(tid) and tid or nil) or finiteInt(tid)
 	local err = Match.dispatch(p, cmdId, req, kind, id)
 	if err then
 		return err
@@ -171,6 +171,9 @@ handlers.ally_leave = function(p)
 	local err = Social.leave(p.uid)
 	if err then
 		return err
+	end
+	if Match.onAllyChange then
+		Match.onAllyChange(p.uid)
 	end
 	return nil, "Вы вышли из альянса"
 end
@@ -333,6 +336,9 @@ handlers.diplo = function(p, _, otherId, state)
 	if err then
 		return err
 	end
+	if Match.onDiplomacyChange then
+		Match.onDiplomacyChange()
+	end
 	local msg = state == "war" and "Война альянсов объявлена" or state == "allied" and "Союз заключён" or "Мир подписан"
 	return nil, msg
 end
@@ -345,6 +351,9 @@ handlers.ally_kick = function(p, _, uid)
 	local err = Social.kick(p.uid, tid)
 	if err then
 		return err
+	end
+	if Match.onAllyChange then
+		Match.onAllyChange(tid)
 	end
 	return nil, "Участник исключён из альянса"
 end
@@ -394,6 +403,156 @@ handlers.skip_tutorial = function(p)
 	p.tutDone = true
 	p.tut = #Config.Tutorial + 1
 	return nil, "Обучение пропущено"
+end
+
+---------------------------------------------------------------- 6.5.0: КАЗНА, РОЛИ, ФЛАГИ, ПОЛЕВЫЕ БОИ
+
+handlers.donate_ally = function(p, _, resKey, amount)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Вы не состоите в альянсе"
+	end
+	if not isStr(resKey) or not Config.ResName[resKey] then
+		return "Неизвестный ресурс"
+	end
+	local n = finiteInt(amount)
+	if not n or n <= 0 then
+		return "Укажите положительную сумму"
+	end
+	n = math.min(n, Config.AllyDonateMaxPerCmd or 50000)
+	if (p.res[resKey] or 0) < n then
+		return "Не хватает ресурса: " .. Config.ResName[resKey]
+	end
+	local ok, added = Match.AllianceTerritory.donate(aid, p.uid, Session.rtOf(p.uid) and Session.rtOf(p.uid).name or nil, { [resKey] = n })
+	if not ok then
+		return added
+	end
+	City.pay(p, { [resKey] = n })
+	return nil, "Внесено в казну альянса: " .. Config.ResName[resKey] .. " " .. n
+end
+
+handlers.set_officer = function(p, _, targetUid, promote)
+	local tid = finiteInt(targetUid)
+	if not tid or tid <= 0 then
+		return "Неверный игрок"
+	end
+	local err = Social.setOfficer(p.uid, tid, promote == true)
+	if err then
+		return err
+	end
+	return nil, promote and "Назначен офицер альянса" or "Офицер снят с должности"
+end
+
+handlers.build_hq = function(p, _, x, z)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	if not Social.canManageTerritory(p.uid) then
+		return "Нужна роль лидера или офицера"
+	end
+	local rt = Session.rtOf(p.uid)
+	local hq, err = Match.AllianceTerritory.buildHq(aid, tonumber(x), tonumber(z), rt and rt.color or 1, false)
+	if not hq then
+		return err
+	end
+	return nil, "Строительство штаба альянса начато"
+end
+
+handlers.build_flag = function(p, _, x, z)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	if not Social.canManageTerritory(p.uid) then
+		return "Нужна роль лидера или офицера"
+	end
+	local al = Social.info(p.uid)
+	local rt = Session.rtOf(p.uid)
+	local fl, err = Match.AllianceTerritory.buildFlag(aid, tonumber(x), tonumber(z), al and al.n or 1, rt and rt.color or 1, false)
+	if not fl then
+		return err
+	end
+	return nil, "Строительство флага альянса начато"
+end
+
+handlers.repair_flag = function(p, _, flagId)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс"
+	end
+	local fid = finiteInt(flagId)
+	if not fid then
+		return "Неверный флаг"
+	end
+	local ok, err = Match.AllianceTerritory.repairFlag(aid, fid)
+	if not ok then
+		return err
+	end
+	return nil, "Флаг отремонтирован"
+end
+
+handlers.reinforce_battle = function(p, _, battleId, marchId, redirect)
+	local bid, mid = finiteInt(battleId), finiteInt(marchId)
+	if not bid or not mid then
+		return "Неверные данные подкрепления"
+	end
+	local err, msg = Match.reinforceFieldBattle(p, bid, mid, redirect == true)
+	if err then
+		return err
+	end
+	return nil, msg or "Подкрепление направлено к бою"
+end
+
+handlers.retreat_march = function(p, _, marchId)
+	local mid = finiteInt(marchId)
+	if not mid then
+		return "Неверная армия"
+	end
+	for _, m in ipairs(Match.S.marches) do
+		if m.id == mid and m.uid == p.uid then
+			Match.FieldBattles.retreat(m, Match.S.t)
+			return nil, "Армия отступает"
+		end
+	end
+	return "Армия не найдена"
+end
+
+handlers.attack_march = function(p, _, myMarchId, targetMarchId, redirect)
+	local mid, tid = finiteInt(myMarchId), finiteInt(targetMarchId)
+	if not mid or not tid or mid == tid then
+		return "Неверные армии"
+	end
+	local err, msg = Match.interceptMarch(p, mid, tid, redirect == true)
+	if err then
+		return err
+	end
+	return nil, msg or "Армия направлена на перехват!"
+end
+
+handlers.attack_flag = function(p, _, marchId, flagId, redirect)
+	local mid, fid = finiteInt(marchId), finiteInt(flagId)
+	if not mid or not fid then
+		return "Неверные данные атаки на флаг"
+	end
+	-- Серверная проверка прав, войны, маршрута, частоты ударов и подсчёт урона через Config.TroopOrder
+	local err, msg = Match.siegeFlag(p, mid, fid, redirect == true)
+	if err then
+		return err
+	end
+	return nil, msg or "Осада флага начата!"
+end
+
+handlers.attack_hq = function(p, _, marchId, targetAllyId, redirect)
+	local mid, aid = finiteInt(marchId), finiteInt(targetAllyId)
+	if not mid or not aid then
+		return "Неверные данные атаки на штаб"
+	end
+	local err, msg = Match.siegeHq(p, mid, aid, redirect == true)
+	if err then
+		return err
+	end
+	return nil, msg or "Осада вражеского штаба начата!"
 end
 
 function Commands.init(remotes)

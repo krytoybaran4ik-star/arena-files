@@ -32,9 +32,9 @@ root.Parent = Workspace
 
 -- Профиль качества графики: low (слабые), medium (стандартные), high (мощные устройства)
 local DEFAULT_PRESETS = {
-	low = { world = 3600, perModel = 190, decorShare = 0.0, fx = 30, anchors = 120, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
-	medium = { world = 6800, perModel = 320, decorShare = 0.68, fx = 70, anchors = 160, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
-	high = { world = 11000, perModel = 440, decorShare = 0.80, fx = 120, anchors = 200, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
+	low = { world = 5400, perModel = 210, decorShare = 0.0, fx = 30, anchors = 180, units = 4, coneSteps = 1, shadows = false, lights = false, flags = false, windows = false, projectiles = false, debris = 0 },
+	medium = { world = 10500, perModel = 320, decorShare = 0.68, fx = 70, anchors = 260, units = 6, coneSteps = 2, shadows = true, lights = false, flags = true, windows = true, projectiles = true, debris = 3 },
+	high = { world = 18000, perModel = 460, decorShare = 0.80, fx = 120, anchors = 340, units = 8, coneSteps = 3, shadows = true, lights = true, flags = true, windows = true, projectiles = true, debris = 5 },
 }
 
 local function presetFor(mode)
@@ -92,15 +92,15 @@ local rebuildGen = 0
 local flags, lights, hammers, lifts = {}, {}, {}, {}
 local projectiles, debrisBits, ramHits = {}, {}, {}
 
-local SKIN = Color3.fromRGB(241, 194, 125)
-local STONE = Color3.fromRGB(150, 146, 140)
-local STONE_D = Color3.fromRGB(104, 100, 110)
-local SAND = Color3.fromRGB(205, 186, 135)
-local WOOD = Color3.fromRGB(128, 88, 50)
-local WOOD_D = Color3.fromRGB(88, 60, 34)
-local IRON = Color3.fromRGB(196, 202, 214)
-local GLOW = Color3.fromRGB(255, 214, 140)
-local ROPE = Color3.fromRGB(190, 168, 120)
+local SKIN = Color3.fromRGB(246, 204, 146)
+local STONE = Color3.fromRGB(224, 218, 206)
+local STONE_D = Color3.fromRGB(168, 162, 174)
+local SAND = Color3.fromRGB(242, 216, 148)
+local WOOD = Color3.fromRGB(168, 112, 62)
+local WOOD_D = Color3.fromRGB(116, 76, 42)
+local IRON = Color3.fromRGB(206, 216, 232)
+local GLOW = Color3.fromRGB(255, 224, 124)
+local ROPE = Color3.fromRGB(224, 198, 138)
 
 local function rgb(c)
 	return Color3.fromRGB(c[1], c[2], c[3])
@@ -241,27 +241,39 @@ local function anchorAt(x, y, z)
 	return a
 end
 
-local function labelOn(anchor, offset, width)
+local LABEL_SPEC = {
+	fort = { w = 178, h = 32, dist = 650 },
+	city = { w = 168, h = 30, dist = 520 },
+	region = { w = 156, h = 26, dist = 480 },
+	camp = { w = 152, h = 28, dist = 360 },
+	raid = { w = 122, h = 26, dist = 340 },
+	march = { w = 144, h = 26, dist = 300 },
+	node = { w = 112, h = 24, dist = 240 },
+}
+
+local function labelOn(anchor, offset, width, kind)
+	local spec = LABEL_SPEC[kind] or { w = width or 152, h = 28, dist = 420 }
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "Label"
-	bb.Size = UDim2.fromOffset(width or 190, 44)
+	bb.Size = UDim2.fromOffset(width or spec.w, spec.h)
 	bb.StudsOffset = Vector3.new(0, offset, 0)
-	bb.AlwaysOnTop = true
-	bb.MaxDistance = 900
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = spec.dist
+	bb.Enabled = App.settings.labels ~= false
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")
 	tl.Size = UDim2.fromScale(1, 1)
 	tl.BackgroundColor3 = Color3.fromRGB(10, 26, 56)
-	tl.BackgroundTransparency = 0.2
+	tl.BackgroundTransparency = 0.18
 	tl.TextColor3 = Color3.fromRGB(255, 233, 168)
 	tl.Font = Enum.Font.GothamBold
-	tl.TextSize = 13
+	tl.TextSize = 11
 	tl.RichText = true
 	tl.TextWrapped = true
 	tl.Parent = bb
 	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 8)
+	c.CornerRadius = UDim.new(0, 7)
 	c.Parent = tl
 	local s = Instance.new("UIStroke")
 	s.Color = Color3.fromRGB(232, 195, 106)
@@ -269,6 +281,17 @@ local function labelOn(anchor, offset, width)
 	s.Parent = tl
 	return tl
 end
+
+App.on("labels", function(on)
+	local show = on ~= false
+	for _, it in pairs(items) do
+		if it.tl and it.tl.Parent then
+			pcall(function()
+				it.tl.Parent.Enabled = show
+			end)
+		end
+	end
+end)
 
 local function getItem(key, kind, x, z, labelOffset)
 	local it = items[key]
@@ -280,12 +303,12 @@ local function getItem(key, kind, x, z, labelOffset)
 		it = { model = model, anchor = nil, tl = nil, kind = kind, sig = nil, px = x, pz = z, tx = x, tz = z, yaw = 0, lastLv = {}, parts = 0, hasAnchor = false, groups = {} }
 		if PB.anchorAcquire(ledger, it) then
 			it.anchor = anchorAt(x, 1, z)
-			it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+			it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 		end
 		items[key] = it
 	elseif not it.anchor and PB.anchorAcquire(ledger, it) then
 		it.anchor = anchorAt(x, 1, z)
-		it.tl = labelOn(it.anchor, labelOffset or 8, kind == "march" and 170 or 200)
+		it.tl = labelOn(it.anchor, labelOffset or 8, nil, kind)
 	end
 	seen[key] = true
 	curItem = it
@@ -339,28 +362,28 @@ end
 local BUILDERS = {}
 
 BUILDERS.hall = function(m, x, z, lv, team)
-	local body = Color3.fromRGB(235, 235, 235)
-	local roof = Color3.fromRGB(47, 111, 237)
+	local body = Color3.fromRGB(248, 244, 236)
+	local roof = rgb(team):Lerp(Color3.fromRGB(48, 122, 246), 0.35)
 	local h = 3.2 + lv * 0.35
-	-- донжон: главный корпус с башнями по углам
-	part(m, Vector3.new(6.4, 0.7, 6.4), CFrame.new(x, 0.75, z), STONE_D, Enum.Material.Slate)
-	part(m, Vector3.new(5.0, h, 5.0), CFrame.new(x, 0.7 + h / 2, z), body, Enum.Material.Concrete)
+	-- фэнтези-донжон: светлые стены, яркая крыша, башни с золотыми шпилями
+	part(m, Vector3.new(6.4, 0.7, 6.4), CFrame.new(x, 0.75, z), STONE, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(5.0, h, 5.0), CFrame.new(x, 0.7 + h / 2, z), body, Enum.Material.SmoothPlastic)
 	for _, sx in ipairs({ -1, 1 }) do
 		for _, sz in ipairs({ -1, 1 }) do
 			local tx, tz = x + sx * 3.4, z + sz * 3.4
-			cyl(m, 1.15, h + 1.6, tx, (h + 1.6) / 2 + 0.7, tz, body, Enum.Material.Concrete)
+			cyl(m, 1.15, h + 1.6, tx, (h + 1.6) / 2 + 0.7, tz, body, Enum.Material.SmoothPlastic)
 			battlement(m, tx, h + 2.6, tz, 2.6, 2.6, body, true)
 			battlement(m, tx, h + 2.6, tz, 2.6, 2.6, body, false)
-			cone(m, 1.5, 2.2, tx, h + 3.0, tz, roof, Enum.Material.Slate)
+			cone(m, 1.5, 2.2, tx, h + 3.0, tz, roof, Enum.Material.SmoothPlastic)
 			flag(m, tx, h + 5.0, tz, rgb(team), sx + sz)
 		end
 	end
 	-- окна и ворота
 	window(m, x - 1.3, 0.7 + h * 0.6, z + 2.52, 0, lv >= 2)
 	window(m, x + 1.3, 0.7 + h * 0.6, z + 2.52, 0, lv >= 3)
-	part(m, Vector3.new(2.0, 2.6, 0.3), CFrame.new(x, 2.0, z + 2.6), WOOD_D, Enum.Material.Wood)
-	part(m, Vector3.new(2.2, 0.35, 0.4), CFrame.new(x, 3.4, z + 2.6), STONE, Enum.Material.Slate)
-	cone(m, 3.2, 1.6, x, 0.7 + h + 0.2, z, roof, Enum.Material.Slate)
+	part(m, Vector3.new(2.0, 2.6, 0.3), CFrame.new(x, 2.0, z + 2.6), WOOD, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(2.2, 0.35, 0.4), CFrame.new(x, 3.4, z + 2.6), Color3.fromRGB(255, 210, 74), Enum.Material.Metal)
+	cone(m, 3.2, 1.6, x, 0.7 + h + 0.2, z, roof, Enum.Material.SmoothPlastic)
 	flag(m, x, 0.7 + h + 1.6, z, rgb(team), 1.3)
 	torch(m, x - 2.2, 0.7, z + 3.2, x)
 	torch(m, x + 2.2, 0.7, z + 3.2, z)
@@ -553,8 +576,8 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 	end
 	local R = 33
 	local h = 2.6 + wl * 0.9
-	local col = wl <= 2 and Color3.fromRGB(150, 110, 70) or (wl <= 5 and Color3.fromRGB(190, 190, 198) or Color3.fromRGB(232, 228, 216))
-	local mat = wl <= 2 and Enum.Material.Wood or Enum.Material.Concrete
+	local col = wl <= 2 and Color3.fromRGB(186, 134, 78) or (wl <= 5 and Color3.fromRGB(232, 228, 220) or Color3.fromRGB(250, 246, 236))
+	local mat = Enum.Material.SmoothPlastic
 	local len = (2 * R - 8) / 2
 	for _, sgn in ipairs({ -1, 1 }) do
 		local along = sgn * (4 + len / 2)
@@ -585,9 +608,9 @@ local function buildWalls(m, cx, cz, wl, tl, it)
 		for _, sx in ipairs({ -1, 1 }) do
 			for _, sz in ipairs({ -1, 1 }) do
 				local px, pz = cx + sx * 33, cz + sz * 33
-				cyl(m, 2.2, th, px, th / 2, pz, Color3.fromRGB(110, 110, 124), Enum.Material.Slate)
-				battlement(m, px, th + 1.0, pz, 4.4, 4.4, Color3.fromRGB(110, 110, 124), true)
-				cone(m, 2.4, 1.8, px, th + 1.4, pz, rgb(Config.Buildings.tower.roof), Enum.Material.Slate)
+				cyl(m, 2.2, th, px, th / 2, pz, Color3.fromRGB(236, 230, 220), Enum.Material.SmoothPlastic)
+				battlement(m, px, th + 1.0, pz, 4.4, 4.4, Color3.fromRGB(236, 230, 220), true)
+				cone(m, 2.4, 1.8, px, th + 1.4, pz, rgb(Config.Buildings.tower.roof), Enum.Material.SmoothPlastic)
 				flag(m, px, th + 3.2, pz, rgb(Config.Buildings.tower.roof), sx + sz)
 			end
 		end
@@ -602,21 +625,46 @@ local function citySig(c)
 	return table.concat(parts, "|")
 end
 
--- Стройплощадка: леса и фундамент вместо здания, пока оно строится (уровень 0)
+-- Стройплощадка: леса, перекрестные распорки и фундамент вместо здания, пока оно строится (уровень 0)
 local function buildSite(m, x, z)
 	part(m, Vector3.new(4.2, 0.5, 4.2), CFrame.new(x, 0.5, z), SAND, Enum.Material.Sand)
 	part(m, Vector3.new(3.0, 0.9, 3.0), CFrame.new(x, 0.95, z), STONE, Enum.Material.Concrete)
 	for _, o in ipairs({ { -1.8, -1.8 }, { 1.8, -1.8 }, { -1.8, 1.8 }, { 1.8, 1.8 } }) do
 		part(m, Vector3.new(0.3, 4.4, 0.3), CFrame.new(x + o[1], 2.6, z + o[2]), WOOD, Enum.Material.Wood)
 	end
+	if not lowDetail() then
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z - 1.8) * CFrame.Angles(0, 0, 0.48), WOOD_D, Enum.Material.Wood)
+		part(m, Vector3.new(3.8, 0.22, 0.22), CFrame.new(x, 3.3, z + 1.8) * CFrame.Angles(0, 0, -0.48), WOOD_D, Enum.Material.Wood)
+	end
+end
+
+-- Системное масштабирование Low-Poly модели вокруг (ox, 0, oz) без лишних Part и без смещения игровых координат
+local function scaleModelAround(m, ox, oz, s)
+	if not m or s == 1 then return end
+	local function walk(parent)
+		for _, ch in ipairs(parent:GetChildren()) do
+			if ch:IsA("BasePart") then
+				local sz = ch.Size
+				local cf = ch.CFrame
+				local p = cf.Position
+				ch.Size = Vector3.new(sz.X * s, sz.Y * s, sz.Z * s)
+				local okRot, rot = pcall(function() return cf - p end)
+				local np = CFrame.new(ox + (p.X - ox) * s, p.Y * s, oz + (p.Z - oz) * s)
+				ch.CFrame = (okRot and rot) and (np * rot) or np
+			elseif ch.GetChildren then
+				walk(ch)
+			end
+		end
+	end
+	pcall(walk, m)
 end
 
 local function buildCity(it, c)
 	local m = it.model
 	clearItem(it)
 	local team = Config.Palette[c.color] or Config.Palette[1]
-	part(m, Vector3.new(68, 0.4, 68), CFrame.new(c.x, 0.2, c.z), SAND, Enum.Material.Sand)
-	part(m, Vector3.new(13, 0.45, 13), CFrame.new(c.x, 0.42, c.z), Color3.fromRGB(176, 168, 152), Enum.Material.Cobblestone)
+	part(m, Vector3.new(68, 0.4, 68), CFrame.new(c.x, 0.2, c.z), Color3.fromRGB(116, 208, 86), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(13, 0.45, 13), CFrame.new(c.x, 0.42, c.z), Color3.fromRGB(236, 226, 204), Enum.Material.Cobblestone)
 	local changed = {}
 	for _, b in ipairs(c.blds) do
 		if type(b.s) == "number" then
@@ -648,7 +696,19 @@ local function buildCity(it, c)
 		end
 	end
 	buildWalls(m, c.x, c.z, c.wall, c.tower, it)
+	-- Визуальное состояние повреждений: проломы и завалы у стен/ратуши при осаде
+	if c.wallMax and c.wallMax > 0 and c.wallHp < c.wallMax * 0.55 then
+		part(m, Vector3.new(3.6, 1.1, 2.2), CFrame.new(c.x + 12, 0.55, c.z + 25), Color3.fromRGB(96, 90, 84), Enum.Material.Slate)
+		part(m, Vector3.new(2.2, 0.9, 2.0), CFrame.new(c.x - 14, 0.45, c.z - 25), Color3.fromRGB(108, 102, 94), Enum.Material.Slate)
+		if curPreset().lights ~= false then
+			part(m, Vector3.new(1.0, 0.9, 1.0), CFrame.new(c.x + 12, 1.35, c.z + 25), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+	if c.hallMax and c.hallMax > 0 and c.hallHp < c.hallMax * 0.65 then
+		part(m, Vector3.new(2.4, 0.8, 2.4), CFrame.new(c.x - 4.8, 0.8, c.z + 4.8), Color3.fromRGB(64, 58, 56), Enum.Material.Slate)
+	end
 	flag(m, c.x + 5.5, 1, c.z - 5.5, rgb(team), 0.5)
+	scaleModelAround(m, c.x, c.z, 1.30)
 	return changed
 end
 
@@ -658,8 +718,8 @@ local function buildCamp(it, c)
 	for k = 1, 5 do
 		local a = k / 5 * math.pi * 2
 		local x, z = c.x + math.cos(a) * 5, c.z + math.sin(a) * 5
-		part(m, Vector3.new(3.2, 2.4, 3.2), CFrame.new(x, 1.2, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(201, 163, 107), Enum.Material.Fabric)
-		part(m, Vector3.new(3.8, 0.6, 3.8), CFrame.new(x, 2.7, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(143, 58, 46), Enum.Material.Fabric)
+		part(m, Vector3.new(3.2, 2.4, 3.2), CFrame.new(x, 1.2, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(244, 218, 168), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(3.8, 0.6, 3.8), CFrame.new(x, 2.7, z) * CFrame.Angles(0, -a, 0), Color3.fromRGB(228, 84, 72), Enum.Material.SmoothPlastic)
 		part(m, Vector3.new(0.3, 1.4, 0.3), CFrame.new(x + 1.2, 2.4, z + 1.2), WOOD_D, Enum.Material.Wood)
 	end
 	part(m, Vector3.new(1.2, 2.8, 1.2), CFrame.new(c.x, 1.4, c.z), Color3.fromRGB(70, 50, 30), Enum.Material.Wood)
@@ -675,34 +735,36 @@ local function buildCamp(it, c)
 	if fire and curPreset().lights ~= false then
 		local light = Instance.new("PointLight")
 		light.Color = Color3.fromRGB(255, 150, 60)
-		light.Range = 12
+		light.Range = 16
 		light.Parent = fire
 		lights[#lights + 1] = { light = light, ph = c.x * 0.01 }
 	end
+	scaleModelAround(m, c.x, c.z, 1.36)
 end
 
--- Региональная крепость: высокий донжон с флагом владельца региона (отличается от лагеря)
+-- Региональная крепость: яркий стилизованный донжон со светлыми стенами и башнями цвета владельца
 local function buildPost(it, c, teamCol)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(96, 92, 104)
+	local stone = Color3.fromRGB(242, 236, 224)
 	local h = 7 + math.min(c.lv, 12) * 0.4
-	part(m, Vector3.new(16, 1.2, 16), CFrame.new(c.x, 0.6, c.z), Color3.fromRGB(120, 112, 98), Enum.Material.Cobblestone)
-	cyl(m, 5, h, c.x, h / 2 + 0.6, c.z, stone, Enum.Material.Slate)
-	cone(m, 5.6, 3, c.x, h + 0.6, c.z, teamCol, Enum.Material.Slate)
+	part(m, Vector3.new(16, 1.2, 16), CFrame.new(c.x, 0.6, c.z), Color3.fromRGB(226, 212, 186), Enum.Material.Cobblestone)
+	cyl(m, 5, h, c.x, h / 2 + 0.6, c.z, stone, Enum.Material.SmoothPlastic)
+	cone(m, 5.6, 3, c.x, h + 0.6, c.z, teamCol, Enum.Material.SmoothPlastic)
 	for _, o in ipairs({ { -6, -6 }, { 6, -6 }, { -6, 6 }, { 6, 6 } }) do
-		cyl(m, 1.6, h * 0.7, c.x + o[1], h * 0.35 + 0.6, c.z + o[2], stone, Enum.Material.Slate)
-		cone(m, 2.2, 1.8, c.x + o[1], h * 0.7 + 0.6, c.z + o[2], teamCol, Enum.Material.Slate)
+		cyl(m, 1.6, h * 0.7, c.x + o[1], h * 0.35 + 0.6, c.z + o[2], stone, Enum.Material.SmoothPlastic)
+		cone(m, 2.2, 1.8, c.x + o[1], h * 0.7 + 0.6, c.z + o[2], teamCol, Enum.Material.SmoothPlastic)
 	end
 	battlement(m, c.x, h + 0.8, c.z, 12, 12, stone, true)
 	flag(m, c.x, h + 3.2, c.z, teamCol, c.x)
 	if c.wall > 0 then
 		for k = 0, 9 do
 			local a = k / 10 * math.pi * 2
-			part(m, Vector3.new(0.6, 2.4, 0.6), CFrame.new(c.x + math.cos(a) * 9, 1.2, c.z + math.sin(a) * 9), Color3.fromRGB(150, 130, 100), Enum.Material.Concrete)
+			part(m, Vector3.new(0.6, 2.4, 0.6), CFrame.new(c.x + math.cos(a) * 9, 1.2, c.z + math.sin(a) * 9), Color3.fromRGB(214, 198, 174), Enum.Material.SmoothPlastic)
 		end
 	end
 	torch(m, c.x + 3, 0.6, c.z + 3, c.x)
+	scaleModelAround(m, c.x, c.z, 1.38)
 end
 
 -- Маркер региона: полупрозрачная плита цветом владельца и четыре угловых столба
@@ -722,73 +784,84 @@ end
 local function buildFort(it, f)
 	local m = it.model
 	clearItem(it)
-	local stone = Color3.fromRGB(93, 88, 102)
-	local dark = Color3.fromRGB(69, 65, 77)
-	local roof = Color3.fromRGB(163, 42, 42)
-	local hgt = 6 + math.min(f.lv, 15) * 0.4
-	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.Slate)
-	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.Slate)
-	cone(m, 14, 6, f.x, hgt + 16.5, f.z, roof, Enum.Material.Slate)
+	-- Грандиозный мультяшный фэнтези-дворец Цитадели: белоснежный камень, королевский кобальт и золото
+	local stone = Color3.fromRGB(246, 240, 230)
+	local dark = Color3.fromRGB(214, 206, 224)
+	local roof = Color3.fromRGB(48, 124, 248)
+	local accentRoof = Color3.fromRGB(238, 72, 92)
+	local goldTrim = Color3.fromRGB(255, 210, 72)
+	local hgt = 7 + math.min(f.lv, 15) * 0.4
+	-- Заметный светлый подиум с золотой окантовкой, чтобы Цитадель читалась с любого расстояния
+	part(m, Vector3.new(46, 0.7, 46), CFrame.new(f.x, 0.35, f.z), Color3.fromRGB(238, 228, 208), Enum.Material.Cobblestone)
+	for _, s in ipairs({ { 0, 23.2, 46.8, 0.6 }, { 0, -23.2, 46.8, 0.6 }, { 23.2, 0, 0.6, 46.8 }, { -23.2, 0, 0.6, 46.8 } }) do
+		part(m, Vector3.new(s[3], 0.85, s[4]), CFrame.new(f.x + s[1], 0.45, f.z + s[2]), goldTrim, Enum.Material.Metal)
+	end
+	part(m, Vector3.new(40, hgt, 40), CFrame.new(f.x, hgt / 2, f.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(24, 16, 24), CFrame.new(f.x, hgt + 8, f.z), dark, Enum.Material.SmoothPlastic)
+	cone(m, 14, 6, f.x, hgt + 16.5, f.z, accentRoof, Enum.Material.SmoothPlastic)
+	-- Золотой маяк-навершие над центральной башней
+	part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(f.x, hgt + 20.6, f.z) * CFrame.Angles(0, math.pi / 4, 0), goldTrim, Enum.Material.Neon)
 	battlement(m, f.x, hgt + 0.9, f.z + 20.6, 40, 1.2, stone, true)
-	flag(m, f.x, hgt + 17, f.z, roof, 1.1)
+	flag(m, f.x, hgt + 17, f.z, accentRoof, 1.1)
 	for _, sx in ipairs({ -1, 1 }) do
 		for _, sz in ipairs({ -1, 1 }) do
 			local px, pz = f.x + sx * 19, f.z + sz * 19
-			cyl(m, 3.6, hgt + 12, px, (hgt + 12) / 2, pz, stone, Enum.Material.Slate)
-			cone(m, 4.4, 4.0, px, hgt + 13, pz, roof, Enum.Material.Slate)
+			cyl(m, 3.6, hgt + 12, px, (hgt + 12) / 2, pz, stone, Enum.Material.SmoothPlastic)
+			cone(m, 4.4, 4.0, px, hgt + 13, pz, roof, Enum.Material.SmoothPlastic)
 			torch(m, px + 3.5, hgt + 6, pz, px)
-			flag(m, px, hgt + 17.5, pz, roof, sx + sz)
+			flag(m, px, hgt + 17.5, pz, goldTrim, sx + sz)
 		end
 	end
-	-- ворота с решёткой
-	part(m, Vector3.new(6.0, 7.0, 1.0), CFrame.new(f.x, 3.6, f.z + 20.4), dark, Enum.Material.Slate)
+	-- ворота с золотой решёткой
+	part(m, Vector3.new(6.0, 7.0, 1.0), CFrame.new(f.x, 3.6, f.z + 20.4), Color3.fromRGB(132, 92, 58), Enum.Material.SmoothPlastic)
 	for k = -2, 2 do
-		part(m, Vector3.new(0.25, 6.0, 0.25), CFrame.new(f.x + k * 1.3, 3.6, f.z + 21.0), IRON, Enum.Material.Metal)
+		part(m, Vector3.new(0.25, 6.0, 0.25), CFrame.new(f.x + k * 1.3, 3.6, f.z + 21.0), goldTrim, Enum.Material.Metal)
 	end
 	if f.wall > 0 then
 		local h = 4
 		for _, s in ipairs({ { 0, 19 }, { 0, -19 }, { 19, 0 }, { -19, 0 } }) do
 			local size = s[1] ~= 0 and Vector3.new(0.8, h, 38) or Vector3.new(38, h, 0.8)
-			part(m, size, CFrame.new(f.x + s[1], h / 2 + 0.2, f.z + s[2]), dark, Enum.Material.Slate)
+			part(m, size, CFrame.new(f.x + s[1], h / 2 + 0.2, f.z + s[2]), stone, Enum.Material.SmoothPlastic)
 		end
 	end
+	scaleModelAround(m, f.x, f.z, 1.42)
 end
 
 local NODE_BUILDERS = {
 	food = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(120, 104, 84), Enum.Material.Ground)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(142, 212, 92), Enum.Material.SmoothPlastic)
 		for r = 0, 2 do
 			for k = 0, 3 do
-				part(m, Vector3.new(1.0, 1.1, 1.0), CFrame.new(x - 2.0 + k * 1.3, 0.85, z - 1.6 + r * 1.3), col, Enum.Material.Grass)
+				part(m, Vector3.new(1.05, 1.15, 1.05), CFrame.new(x - 2.0 + k * 1.3, 0.85, z - 1.6 + r * 1.3), Color3.fromRGB(252, 212, 68), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
 			end
 		end
-		part(m, Vector3.new(2.2, 1.6, 2.2), CFrame.new(x + 1.8, 1.0, z + 1.6), WOOD, Enum.Material.WoodPlanks)
-		cone(m, 1.7, 1.0, x + 1.8, 2.0, z + 1.6, Color3.fromRGB(178, 60, 50), Enum.Material.Slate)
+		part(m, Vector3.new(2.2, 1.6, 2.2), CFrame.new(x + 1.8, 1.0, z + 1.6), Color3.fromRGB(246, 232, 206), Enum.Material.SmoothPlastic)
+		cone(m, 1.7, 1.0, x + 1.8, 2.0, z + 1.6, Color3.fromRGB(238, 72, 74), Enum.Material.SmoothPlastic)
 	end,
 	wood = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(110, 96, 78), Enum.Material.Ground)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(122, 198, 86), Enum.Material.SmoothPlastic)
 		for k = 0, 2 do
-			cyl(m, 0.6, 3.6, x - 1.6, 0.9 + k * 1.0, z + 1.4, WOOD, Enum.Material.Wood)
+			cyl(m, 0.6, 3.6, x - 1.6, 0.9 + k * 1.0, z + 1.4, WOOD, Enum.Material.SmoothPlastic)
 		end
 		for _, o in ipairs({ { 1.8, -1.6, 1.2 }, { 2.4, 0.6, 0.9 } }) do
-			cyl(m, 0.5, 3.4, x + o[1], 1.9, z + o[2], Color3.fromRGB(104, 150, 78), Enum.Material.Grass)
-			cyl(m, 0.22, 1.8, x + o[1], 0.9, z + o[2], WOOD_D, Enum.Material.Wood)
+			cyl(m, 0.72, 2.2, x + o[1], 2.5, z + o[2], Color3.fromRGB(82, 198, 86), Enum.Material.SmoothPlastic)
+			cyl(m, 0.24, 1.8, x + o[1], 0.9, z + o[2], WOOD_D, Enum.Material.SmoothPlastic)
 		end
-		part(m, Vector3.new(2.6, 0.5, 0.5), CFrame.new(x - 0.4, 0.6, z - 1.9), WOOD, Enum.Material.Wood)
+		part(m, Vector3.new(2.6, 0.5, 0.5), CFrame.new(x - 0.4, 0.6, z - 1.9), WOOD, Enum.Material.SmoothPlastic)
 	end,
 	stone = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(132, 128, 122), Enum.Material.Ground)
-		part(m, Vector3.new(2.4, 1.8, 2.0), CFrame.new(x - 1.0, 1.1, z - 0.6) * CFrame.Angles(0, 0.4, 0), col, Enum.Material.Slate)
-		part(m, Vector3.new(1.7, 1.3, 1.5), CFrame.new(x + 1.2, 0.9, z + 0.6) * CFrame.Angles(0, -0.5, 0), col:Lerp(Color3.new(1, 1, 1), 0.1), Enum.Material.Slate)
-		part(m, Vector3.new(1.0, 0.8, 1.0), CFrame.new(x + 0.4, 0.6, z + 1.8), col, Enum.Material.Slate)
-		part(m, Vector3.new(1.4, 0.6, 1.0), CFrame.new(x - 2.2, 0.6, z + 1.6), WOOD_D, Enum.Material.Wood)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(198, 192, 184), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.4, 1.8, 2.0), CFrame.new(x - 1.0, 1.1, z - 0.6) * CFrame.Angles(0, 0.4, 0), Color3.fromRGB(184, 190, 206), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.7, 1.3, 1.5), CFrame.new(x + 1.2, 0.9, z + 0.6) * CFrame.Angles(0, -0.5, 0), Color3.fromRGB(214, 220, 232), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.0, 0.8, 1.0), CFrame.new(x + 0.4, 0.6, z + 1.8), Color3.fromRGB(168, 174, 192), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(1.4, 0.6, 1.0), CFrame.new(x - 2.2, 0.6, z + 1.6), WOOD, Enum.Material.SmoothPlastic)
 	end,
 	gold = function(m, x, z, col)
-		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(146, 130, 108), Enum.Material.Ground)
-		part(m, Vector3.new(2.6, 2.0, 2.2), CFrame.new(x - 0.8, 1.2, z - 0.4), Color3.fromRGB(112, 100, 88), Enum.Material.Rock)
-		part(m, Vector3.new(1.4, 1.6, 0.4), CFrame.new(x - 0.8, 1.0, z + 0.8), Color3.fromRGB(24, 22, 26), Enum.Material.Slate)
-		for _, o in ipairs({ { 1.6, 0.8, 1.4 }, { 2.2, 0.7, -0.6 }, { 0.9, 0.7, 2.0 }, { -2.0, 0.7, 1.2 } }) do
-			part(m, Vector3.new(0.55, 0.55, 0.55), CFrame.new(x + o[1], o[2], z + o[3]) * CFrame.Angles(0.5, 0.4, 0), Color3.fromRGB(255, 205, 60), Enum.Material.Neon)
+		part(m, Vector3.new(6.5, 0.4, 6.5), CFrame.new(x, 0.4, z), Color3.fromRGB(238, 212, 148), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(2.6, 2.0, 2.2), CFrame.new(x - 0.8, 1.2, z - 0.4), Color3.fromRGB(166, 150, 134), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(1.4, 1.6, 0.4), CFrame.new(x - 0.8, 1.0, z + 0.8), Color3.fromRGB(64, 52, 46), Enum.Material.SmoothPlastic)
+		for _, o in ipairs({ { 1.6, 0.85, 1.4 }, { 2.2, 0.75, -0.6 }, { 0.9, 0.8, 2.0 }, { -2.0, 0.75, 1.2 } }) do
+			part(m, Vector3.new(0.65, 0.65, 0.65), CFrame.new(x + o[1], o[2], z + o[3]) * CFrame.Angles(0.5, 0.4, 0), Color3.fromRGB(255, 216, 56), Enum.Material.Neon)
 		end
 	end,
 }
@@ -805,8 +878,174 @@ local function buildNode(it, nd)
 		fn(m, nd.x, nd.z, col)
 	end
 	if nd.a > 0 then
-		part(m, Vector3.new(1.0, 1.0, 1.0), CFrame.new(nd.x, 3.0, nd.z), col, Enum.Material.Neon, Enum.PartType.Ball)
+		local glowCol = nd.tier == "rare" and Color3.fromRGB(255, 112, 244) or (nd.tier == "rich" and Color3.fromRGB(255, 224, 68) or col)
+		local sz = nd.tier == "rare" and 1.85 or (nd.tier == "rich" and 1.55 or 1.2)
+		part(m, Vector3.new(sz, sz, sz), CFrame.new(nd.x, 3.6, nd.z), glowCol, Enum.Material.Neon, Enum.PartType.Ball)
 	end
+	scaleModelAround(m, nd.x, nd.z, 1.34)
+end
+
+---------------------------------------------------------------- 6.5.2: КРУПНЫЕ ШТАБЫ, ФЛАГИ, АЛТАРИ, ОСОБЫЕ ТОЧКИ, ПОЛЕВЫЕ БОИ
+
+local function buildHq(it, hq, teamCol)
+	local m = it.model
+	clearItem(it)
+	local col = hq.active and teamCol or Color3.fromRGB(150, 154, 162)
+	local stone = Color3.fromRGB(248, 242, 230)
+	local goldTrim = Color3.fromRGB(246, 204, 68)
+	-- Граница территории строго соответствует серверному радиусу hq.r
+	local ringP = part(m, Vector3.new(hq.r * 2, 0.28, hq.r * 2), CFrame.new(hq.x, 0.35, hq.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+	if ringP then
+		ringP.CFrame = CFrame.new(hq.x, 0.35, hq.z) * CFrame.Angles(0, 0, math.pi / 2)
+		ringP.Transparency = 0.85
+	end
+	-- Крупный штаб альянса (+40% масштаб, башни по углам, золотой герб, большое знамя)
+	part(m, Vector3.new(15.5, 2.0, 15.5), CFrame.new(hq.x, 1.0, hq.z), Color3.fromRGB(234, 224, 206), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(11.0, 8.2, 11.0), CFrame.new(hq.x, 5.8, hq.z), stone, Enum.Material.SmoothPlastic)
+	cone(m, 8.4, 5.4, hq.x, 12.2, hq.z, col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(3.2, 4.0, 0.6), CFrame.new(hq.x, 4.2, hq.z + 5.6), goldTrim, Enum.Material.Metal)
+	for _, ox in ipairs({ -5.6, 5.6 }) do
+		for _, oz in ipairs({ -5.6, 5.6 }) do
+			cyl(m, 1.7, 9.4, hq.x + ox, 5.2, hq.z + oz, stone, Enum.Material.SmoothPlastic)
+			cone(m, 2.2, 2.6, hq.x + ox, 10.6, hq.z + oz, col, Enum.Material.SmoothPlastic)
+		end
+	end
+	flag(m, hq.x, 15.8, hq.z, col, hq.id)
+	if hq.burning then
+		part(m, Vector3.new(3.4, 3.4, 3.4), CFrame.new(hq.x, 10.8, hq.z + 3.8), Color3.fromRGB(255, 118, 36), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+local function buildFlag(it, fl, teamCol)
+	local m = it.model
+	clearItem(it)
+	local col = fl.active and teamCol or Color3.fromRGB(142, 146, 156)
+	-- Граница территории строго соответствует серверному радиусу fl.r
+	local ringP = part(m, Vector3.new(fl.r * 2, 0.22, fl.r * 2), CFrame.new(fl.x, 0.3, fl.z), col, Enum.Material.SmoothPlastic)
+	if ringP then
+		ringP.Transparency = 0.88
+	end
+	-- Выразительное знамя альянса (+42% высота, широкий постамент, широкое полотно)
+	part(m, Vector3.new(6.4, 1.6, 6.4), CFrame.new(fl.x, 0.8, fl.z), Color3.fromRGB(242, 234, 218), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(4.4, 1.0, 4.4), CFrame.new(fl.x, 2.0, fl.z), Color3.fromRGB(224, 214, 194), Enum.Material.SmoothPlastic)
+	cyl(m, 0.65, 14.2, fl.x, 8.8, fl.z, WOOD_D, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(6.2, 3.8, 0.38), CFrame.new(fl.x + 3.1, 13.6, fl.z), col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(1.5, 1.5, 1.5), CFrame.new(fl.x, 16.4, fl.z), Color3.fromRGB(255, 214, 72), Enum.Material.Neon, Enum.PartType.Ball)
+	if fl.burning then
+		part(m, Vector3.new(2.8, 2.8, 2.8), CFrame.new(fl.x, 6.2, fl.z), Color3.fromRGB(255, 112, 32), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+local function buildAllyNode(it, an)
+	local m = it.model
+	clearItem(it)
+	local col = rgb(Config.ResColor[an.t] or { 255, 210, 68 })
+	part(m, Vector3.new(12.2, 1.3, 12.2), CFrame.new(an.x, 0.65, an.z), Color3.fromRGB(246, 238, 214), Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(8.2, 0.9, 8.2), CFrame.new(an.x, 1.65, an.z), Color3.fromRGB(230, 220, 198), Enum.Material.SmoothPlastic)
+	cyl(m, 3.4, 5.2, an.x, 4.2, an.z, col, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(2.8, 2.8, 2.8), CFrame.new(an.x, 8.2, an.z) * CFrame.Angles(0.5, 0.7, 0), Color3.fromRGB(255, 218, 72), Enum.Material.Neon)
+end
+
+local function buildAltar(it, al)
+	local m = it.model
+	clearItem(it)
+	local col = rgb(type(al.color) == "table" and al.color or (Config.Palette[al.color] or { 250, 198, 62 }))
+	local ownerCol = al.ownerAlly ~= 0 and Color3.fromRGB(110, 224, 152) or col
+	local stone = Color3.fromRGB(248, 244, 234)
+	local trim = Color3.fromRGB(224, 208, 178)
+	-- Монументальный храм-алтарь (крупный силуэт, двухъярусный подиум, 4 колоннады, перемычки)
+	local aura = part(m, Vector3.new(54, 0.4, 54), CFrame.new(al.x, 0.35, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	if aura then
+		aura.Transparency = 0.72
+	end
+	part(m, Vector3.new(36, 3.0, 36), CFrame.new(al.x, 1.5, al.z), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(25, 2.4, 25), CFrame.new(al.x, 4.1, al.z), trim, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(16, 1.4, 16), CFrame.new(al.x, 5.9, al.z), ownerCol, Enum.Material.SmoothPlastic)
+	for _, ox in ipairs({ -9.8, 9.8 }) do
+		for _, oz in ipairs({ -9.8, 9.8 }) do
+			cyl(m, 1.8, 13.5, al.x + ox, 11.2, al.z + oz, stone, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(3.8, 1.5, 3.8), CFrame.new(al.x + ox, 18.2, al.z + oz), trim, Enum.Material.SmoothPlastic)
+			part(m, Vector3.new(2.2, 2.2, 2.2), CFrame.new(al.x + ox, 19.9, al.z + oz), ownerCol, Enum.Material.Neon, Enum.PartType.Ball)
+		end
+	end
+	-- Уникальный гигантский символ каждого из 4 алтарей (отлично читается с любого ракурса)
+	if al.id == "abundance" then
+		cyl(m, 3.2, 16.5, al.x, 12.6, al.z, WOOD, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(17.5, 13.5, 17.5), CFrame.new(al.x, 22.8, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(11.0, 8.8, 11.0), CFrame.new(al.x + 5.2, 20.2, al.z - 4.0), Color3.fromRGB(112, 232, 136), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 30.8, al.z), Color3.fromRGB(168, 255, 186), Enum.Material.Neon, Enum.PartType.Ball)
+	elseif al.id == "war" then
+		part(m, Vector3.new(8.2, 27.0, 8.2), CFrame.new(al.x, 17.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 2.8, 3.2), CFrame.new(al.x, 19.5, al.z) * CFrame.Angles(0, math.pi / 4, 0), Color3.fromRGB(255, 198, 68), Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.0, 5.0, 5.0), CFrame.new(al.x, 32.8, al.z), Color3.fromRGB(255, 198, 68), Enum.Material.Neon, Enum.PartType.Ball)
+	elseif al.id == "ward" then
+		cyl(m, 9.2, 13.5, al.x, 11.2, al.z, stone, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(16.0, 11.5, 16.0), CFrame.new(al.x, 20.6, al.z), col, Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+		part(m, Vector3.new(4.8, 4.8, 4.8), CFrame.new(al.x, 28.4, al.z), Color3.fromRGB(132, 206, 255), Enum.Material.Neon, Enum.PartType.Ball)
+	else
+		cyl(m, 5.6, 21.5, al.x, 14.5, al.z, stone, Enum.Material.SmoothPlastic)
+		cone(m, 9.2, 10.5, al.x, 27.8, al.z, col, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(5.4, 5.4, 5.4), CFrame.new(al.x, 35.0, al.z), Color3.fromRGB(255, 224, 84), Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+-- Монументальные стратегические врата Tarveld30:
+--   T1 — укреплённая пограничная застава, T2 — каменная двойная башня, T3 — цитадельные врата с 4 шпилями.
+-- Визуально отражают состояние: guard (закрыто), capturing (янтарный маяк), contested (красный маяк), owned (открытая арка + цвет альянса + гарнизон).
+local function buildGate(it, g)
+	local m = it.model
+	clearItem(it)
+	local tier = g.tier or 1
+	local isOwned = (g.ownerAlly or 0) ~= 0
+	local isContested = g.contested == true or g.state == "contested"
+	local isCapturing = g.state == "capturing"
+	local hasGarrison = (g.garrison or 0) > 0
+	local stone = tier == 3 and Color3.fromRGB(242, 232, 210) or (tier == 2 and Color3.fromRGB(172, 174, 192) or Color3.fromRGB(162, 140, 114))
+	local trim = tier == 3 and Color3.fromRGB(248, 206, 86) or (tier == 2 and Color3.fromRGB(218, 214, 226) or Color3.fromRGB(118, 92, 68))
+	local accent = isContested and Color3.fromRGB(246, 72, 68)
+		or (isCapturing and Color3.fromRGB(255, 198, 56)
+		or (isOwned and rgb(Config.Palette[((g.ownerAlly - 1) % #Config.Palette) + 1] or { 96, 214, 132 })
+		or (tier == 3 and Color3.fromRGB(248, 198, 62) or (tier == 2 and Color3.fromRGB(236, 132, 62) or Color3.fromRGB(218, 166, 78)))))
+	local h = tier == 3 and 24 or (tier == 2 and 19 or 14)
+	local span = tier == 3 and 13.5 or (tier == 2 and 11.8 or 10.5)
+	local ang = math.rad(g.angle or 0)
+	local rot = (g.kind == "inner" or g.kind == "crater") and (-ang + math.pi * 0.5) or (-ang)
+	local base = CFrame.new(g.x, 0, g.z) * CFrame.Angles(0, rot, 0)
+	-- Каменный фундамент-порог + парные фортификационные башни + зубчатый парапет
+	part(m, Vector3.new(span * 2 + 12, 1.4, 8.2), base * CFrame.new(0, 0.7, 0), stone, Enum.Material.Slate)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(-span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(6.2, h, 6.2), base * CFrame.new(span, h * 0.5, 0), stone, Enum.Material.SmoothPlastic)
+	-- Кровли/навершия башен
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(-span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(7.4, 2.4, 7.4), base * CFrame.new(span, h + 1.0, 0), accent, Enum.Material.SmoothPlastic)
+	-- Перемычка-арка и верхний щит
+	part(m, Vector3.new(span * 2 + 6.4, 4.4, 5.8), base * CFrame.new(0, h - 1.4, 0), stone, Enum.Material.SmoothPlastic)
+	part(m, Vector3.new(span * 2 + 7.0, 1.2, 6.4), base * CFrame.new(0, h + 1.2, 0), trim, Enum.Material.SmoothPlastic)
+	-- Полотно ворот: закрытая решётка (guard/contested), приподнятое (capturing), открытая арка (owned)
+	local gateClosed = (g.guard or 0) > 0 or (not isOwned and not isCapturing)
+	local gateH = gateClosed and (h - 4.4) or (isCapturing and ((h - 4.4) * 0.5) or 2.4)
+	local gateY = gateClosed and (gateH * 0.5 + 0.6) or (isCapturing and (h - 4.4 - gateH * 0.5) or (h - 4.6))
+	part(m, Vector3.new(span * 2 - 5.4, gateH, 1.6), base * CFrame.new(0, gateY, 0), gateClosed and Color3.fromRGB(92, 62, 42) or accent, Enum.Material.SmoothPlastic)
+	-- Центральный маяк состояния (отчётливо виден с высоты стратегии)
+	part(m, Vector3.new(4.6, 4.6, 4.6), base * CFrame.new(0, h + 4.2, 0), accent, (isOwned and not isContested and not isCapturing) and Enum.Material.SmoothPlastic or Enum.Material.Neon, Enum.PartType.Ball)
+	if hasGarrison then
+		-- Выносные знамёна гарнизона, сигнализирующие о реальных защитниках внутри
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(-span + 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+		part(m, Vector3.new(1.8, 5.2, 1.2), base * CFrame.new(span - 4.2, 6.2, 3.6), accent, Enum.Material.SmoothPlastic)
+	end
+	if tier >= 3 then
+		-- Золотые шпили цитадельных врат T3
+		cone(m, 3.2, 7.6, (base * CFrame.new(-span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(-span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
+		cone(m, 3.2, 7.6, (base * CFrame.new(span, h + 5.8, 0)).X, h + 5.8, (base * CFrame.new(span, h + 5.8, 0)).Z, trim, Enum.Material.SmoothPlastic)
+	end
+end
+
+local function buildFieldBattle(it, fb)
+	local m = it.model
+	clearItem(it)
+	part(m, Vector3.new(14.5, 0.45, 14.5), CFrame.new(fb.x, 0.45, fb.z), Color3.fromRGB(255, 108, 72), Enum.Material.Neon)
+	part(m, Vector3.new(1.3, 8.4, 1.3), CFrame.new(fb.x, 5.4, fb.z) * CFrame.Angles(0, 0, 0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
+	part(m, Vector3.new(1.3, 8.4, 1.3), CFrame.new(fb.x, 5.4, fb.z) * CFrame.Angles(0, 0, -0.65), Color3.fromRGB(255, 214, 74), Enum.Material.Neon)
 end
 
 ---------------------------------------------------------------- ВОЙСКА И ОСАДНЫЕ МАШИНЫ
@@ -826,6 +1065,7 @@ local function unitInf(m, x, z, tc, sw)
 	part(g, Vector3.new(0.3, 0.9, 0.3), CFrame.new(x + 0.62, 1.5, z), tc, Enum.Material.Fabric)
 	local sword = part(g, Vector3.new(0.14, 1.5, 0.14), CFrame.new(x + 0.86, 1.9, z), IRON, Enum.Material.Metal)
 	part(g, Vector3.new(0.4, 0.12, 0.12), CFrame.new(x + 0.86, 1.2, z), WOOD_D, Enum.Material.Wood)
+	scaleModelAround(g, x, z, 1.55) -- ~4.8 студа высотой с плюмажем
 	if sw and sword then
 		sw[#sw + 1] = { w = sword, base = sword.CFrame, ph = (x + z) * 0.9, kind = "inf" }
 	end
@@ -845,6 +1085,7 @@ local function unitArc(m, x, z, tc, sw)
 	local bow = part(g, Vector3.new(0.14, 1.9, 0.14), CFrame.new(x + 0.78, 1.7, z + 0.25) * CFrame.Angles(0, 0, 0.12), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.12, 1.7, 0.12), CFrame.new(x + 0.9, 1.7, z + 0.02), ROPE, Enum.Material.Fabric)
 	part(g, Vector3.new(0.12, 1.7, 0.12), CFrame.new(x + 0.62, 1.72, z + 0.48), ROPE, Enum.Material.Fabric)
+	scaleModelAround(g, x, z, 1.58) -- ~4.6 студа высотой
 	if sw and bow then
 		sw[#sw + 1] = { w = bow, base = bow.CFrame, ph = (x + z) * 0.9, kind = "arc" }
 	end
@@ -869,6 +1110,7 @@ local function unitCav(m, x, z, tc, sw)
 	part(g, Vector3.new(0.8, 0.32, 0.8), CFrame.new(x, 3.5, z + 0.15), IRON, Enum.Material.Metal)
 	local lance = part(g, Vector3.new(0.12, 0.12, 3.2), CFrame.new(x + 0.8, 2.9, z + 0.9), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.26, 0.26, 0.5), CFrame.new(x + 0.8, 2.9, z + 2.5), IRON, Enum.Material.Metal)
+	scaleModelAround(g, x, z, 1.48) -- ~5.4 студа всадник с пикой
 	if sw and lance then
 		sw[#sw + 1] = { w = lance, base = lance.CFrame, ph = (x + z) * 0.9, kind = "cav" }
 	end
@@ -888,9 +1130,10 @@ local function unitSiege(m, x, z, tc, sw)
 	local arm = part(g, Vector3.new(0.3, 3.4, 0.3), CFrame.new(x, 2.0, z - 0.6) * CFrame.Angles(-0.85, 0, 0), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(0.9, 0.9, 0.9), CFrame.new(x, 1.3, z + 1.0), STONE, Enum.Material.Slate)
 	part(g, Vector3.new(0.22, 1.3, 0.22), CFrame.new(x, 1.7, z + 1.1), ROPE, Enum.Material.Fabric)
+	scaleModelAround(g, x, z, 1.38)
 	-- расчёт из двух бойцов
-	unitInf(m, x - 2.3, z + 0.6, tc, sw)
-	unitInf(m, x + 2.3, z - 0.4, tc, sw)
+	unitInf(m, x - 3.0, z + 0.8, tc, sw)
+	unitInf(m, x + 3.0, z - 0.6, tc, sw)
 	if sw and arm then
 		sw[#sw + 1] = { w = arm, base = arm.CFrame, ph = (x + z) * 0.7, kind = "siege" }
 	end
@@ -911,11 +1154,12 @@ local function siegeRam(m, x, z, tc)
 	end
 	local log = part(g, Vector3.new(0.9, 0.9, 4.2), CFrame.new(x, 1.7, z) * CFrame.Angles(0, 0, math.pi / 2), WOOD, Enum.Material.Wood)
 	part(g, Vector3.new(1.0, 1.0, 0.5), CFrame.new(x, 1.7, z + 2.2), IRON, Enum.Material.Metal)
+	scaleModelAround(g, x, z, 1.38)
 	if log then
 		ramHits[#ramHits + 1] = { part = log, base = log.CFrame, ph = x * 0.3 }
 	end
-	unitInf(m, x - 2.4, z + 0.8, tc, nil)
-	unitInf(m, x + 2.4, z - 0.8, tc, nil)
+	unitInf(m, x - 3.2, z + 1.0, tc, nil)
+	unitInf(m, x + 3.2, z - 1.0, tc, nil)
 	return g
 end
 
@@ -930,14 +1174,48 @@ local function siegeTower(m, x, z, tc)
 	part(g, Vector3.new(3.2, 5.0, 4.2), CFrame.new(x, 3.5, z), WOOD, Enum.Material.WoodPlanks)
 	part(g, Vector3.new(3.6, 0.3, 4.6), CFrame.new(x, 6.1, z), WOOD_D, Enum.Material.Wood)
 	part(g, Vector3.new(3.6, 1.2, 0.3), CFrame.new(x, 6.8, z + 2.2), WOOD_D, Enum.Material.Wood)
-	unitArc(m, x, z + 1.0, tc, nil)
-	unitInf(m, x, z - 1.0, tc, nil)
+	scaleModelAround(g, x, z, 1.35)
+	unitArc(m, x, z + 1.4, tc, nil)
+	unitInf(m, x, z - 1.4, tc, nil)
 	return g
 end
 
 -- Отряд: смесь фигурок по составу, максимум UNITS_MAX фигурок (меньше в «низкой» графике)
+-- Уникальная фигурка командира во главе отряда (плащ, наплечники, гребень, оружие по специализации)
+local function unitCommander(m, x, z, tc, cmdId, sw)
+	local g = Instance.new("Model")
+	g.Parent = m
+	local GOLD_TRIM = Color3.fromRGB(238, 196, 68)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x - 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(0.42, 0.95, 0.42), CFrame.new(x + 0.2, 0.48, z), Color3.fromRGB(38, 34, 42), Enum.Material.Metal)
+	part(g, Vector3.new(1.2, 1.35, 0.78), CFrame.new(x, 1.62, z), tc, Enum.Material.Metal)
+	part(g, Vector3.new(1.45, 0.36, 0.84), CFrame.new(x, 2.22, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(1.15, 1.6, 0.16), CFrame.new(x, 1.55, z - 0.48), tc, Enum.Material.Fabric)
+	part(g, Vector3.new(0.88, 0.88, 0.88), CFrame.new(x, 2.75, z), SKIN)
+	part(g, Vector3.new(1.0, 0.48, 1.0), CFrame.new(x, 3.12, z), GOLD_TRIM, Enum.Material.Metal)
+	part(g, Vector3.new(0.22, 0.68, 0.56), CFrame.new(x, 3.55, z), Color3.fromRGB(210, 56, 52), Enum.Material.Fabric)
+	local wep = nil
+	if cmdId == "elara" then
+		wep = part(g, Vector3.new(0.16, 2.4, 0.16), CFrame.new(x + 0.95, 2.0, z + 0.22), GOLD_TRIM, Enum.Material.Metal)
+	elseif cmdId == "grom" then
+		wep = part(g, Vector3.new(0.2, 2.4, 0.2), CFrame.new(x + 1.0, 2.1, z), WOOD_D, Enum.Material.Wood)
+		part(g, Vector3.new(0.85, 0.72, 0.18), CFrame.new(x + 1.0, 3.0, z + 0.18), IRON, Enum.Material.Metal)
+	elseif cmdId == "aurel" then
+		wep = part(g, Vector3.new(0.16, 3.4, 0.16), CFrame.new(x + 0.95, 2.4, z), GOLD_TRIM, Enum.Material.Metal)
+		part(g, Vector3.new(1.2, 0.8, 0.12), CFrame.new(x + 1.5, 3.7, z), tc, Enum.Material.Fabric)
+	else
+		wep = part(g, Vector3.new(0.18, 2.1, 0.18), CFrame.new(x + 1.02, 2.2, z), IRON, Enum.Material.Metal)
+		part(g, Vector3.new(1.05, 1.45, 0.18), CFrame.new(x - 0.88, 1.7, z + 0.12), GOLD_TRIM, Enum.Material.Metal)
+	end
+	scaleModelAround(g, x, z, 1.55) -- ~6.1 студа героический командир с гребнем и плащом
+	if sw and wep then
+		sw[#sw + 1] = { w = wep, base = wep.CFrame, ph = 0.25, kind = "inf" }
+	end
+	return g
+end
+
 local UNITS_MAX = 8
-local function buildArmy(it, tr, team, raid, kind)
+local function buildArmy(it, tr, team, raid, kind, cmdId)
 	local m = it.model
 	clearItem(it)
 	local total = tr.inf + tr.arc + tr.cav + tr.siege
@@ -956,6 +1234,9 @@ local function buildArmy(it, tr, team, raid, kind)
 		kinds[#kinds + 1] = "inf"
 	end
 	local sw = {}
+	if cmdId and cmdId ~= "" and not raid and not lowDetail() then
+		unitCommander(m, 0, 2.8, bodyCol, cmdId, sw)
+	end
 	local builders = { inf = unitInf, arc = unitArc, cav = unitCav, siege = unitSiege }
 	local col, row = 0, 0
 	local siegeUsed = false
@@ -965,13 +1246,13 @@ local function buildArmy(it, tr, team, raid, kind)
 			siegeUsed = true
 			-- осадная машина в центре: таран для штурма города, катапульта в остальных случаях
 			if kind == "city" then
-				siegeRam(m, 0, 1.6, bodyCol)
+				siegeRam(m, 0, 2.2, bodyCol)
 			else
-				unitSiege(m, 0, 1.6, bodyCol, sw)
+				unitSiege(m, 0, 2.2, bodyCol, sw)
 			end
 		else
-			local px = (col - 1.5) * 2.4
-			local pz = -1.2 - row * 2.4
+			local px = (col - 1.5) * 3.2
+			local pz = -1.8 - row * 3.2
 			builders[kk](m, px, pz, bodyCol, sw)
 			col = col + 1
 			if col > 3 then
@@ -980,15 +1261,15 @@ local function buildArmy(it, tr, team, raid, kind)
 			end
 		end
 	end
-	part(m, Vector3.new(0.16, 5.0, 0.16), CFrame.new(0, 2.5, -3.0), WOOD_D, Enum.Material.Wood)
-	local banner = part(m, Vector3.new(2.2, 1.4, 0.1), CFrame.new(1.1, 4.4, -3.0), team, Enum.Material.Fabric)
+	part(m, Vector3.new(0.24, 7.2, 0.24), CFrame.new(0, 3.6, -4.0), WOOD_D, Enum.Material.Wood)
+	local banner = part(m, Vector3.new(3.2, 2.0, 0.14), CFrame.new(1.6, 6.2, -4.0), team, Enum.Material.Fabric)
 	it.swingers = sw
 	it.banner = banner and { part = banner, base = banner.CFrame } or nil
 	it.mode = it.mode or "out"
 end
 
-local function armySig(tr, team, raid, kind)
-	return string.format("%d/%d/%d/%d/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind))
+local function armySig(tr, team, raid, kind, cmdId)
+	return string.format("%d/%d/%d/%d/%s/%s/%s/%s", math.floor(tr.inf / 4), math.floor(tr.arc / 4), math.floor(tr.cav / 4), math.floor(tr.siege / 4), tostring(team), tostring(raid), tostring(kind), tostring(cmdId or ""))
 end
 
 local function setLabel(it, text)
@@ -1005,11 +1286,12 @@ local function applyWorldInternal(w)
 	lastWorld = w
 	seen = {}
 	-- сколько объектов будет в мире: под их минимальные силуэты держится резерв бюджета
-	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}))
+	local extra650 = #(w.hqs or {}) + #(w.flags or {}) + #(w.allyNodes or {}) + #(w.altars or {}) + #(w.fieldBattles or {})
+	PB.setExpected(ledger, #w.cities + #w.camps + (w.fort and 1 or 0) + #w.nodes + #w.marches + #w.raids + #(w.regions or {}) + extra650)
 	local me = App.me
 	for _, c in ipairs(w.cities) do
 		local key = "city:" .. c.uid
-		local it = getItem(key, "city", c.x, c.z, 16)
+		local it = getItem(key, "city", c.x, c.z, 22)
 		it.tx, it.tz = c.x, c.z
 		local sig = citySig(c)
 		if it.sig ~= sig then
@@ -1032,7 +1314,7 @@ local function applyWorldInternal(w)
 	end
 	for _, c in ipairs(w.camps) do
 		local key = "camp:" .. c.id
-		local it = getItem(key, "camp", c.x, c.z, c.post and 26 or 12)
+		local it = getItem(key, "camp", c.x, c.z, c.post and 34 or 17)
 		local owner = c.post and regionOf[c.region] or nil
 		local ownerCol = (owner and owner.ownerColor ~= 0) and Config.Palette[owner.ownerColor] or nil
 		local sig = c.lv .. ":" .. (c.wall > 0 and "w" or "n") .. (c.post and (":p" .. tostring(owner and owner.owner or 0)) or "")
@@ -1066,7 +1348,7 @@ local function applyWorldInternal(w)
 	if w.fort then
 		local f = w.fort
 		local key = "fort:" .. f.id
-		local it = getItem(key, "fort", f.x, f.z, 30)
+		local it = getItem(key, "fort", f.x, f.z, 42)
 		local sig = f.lv .. ":" .. (f.wall > 0 and "w" or "n")
 		if it.sig ~= sig then
 			it.sig = sig
@@ -1077,22 +1359,96 @@ local function applyWorldInternal(w)
 	end
 	for _, nd in ipairs(w.nodes) do
 		local key = "node:" .. nd.id
-		local it = getItem(key, "node", nd.x, nd.z, 8)
-		local sig = nd.a > 0 and "a" or "d"
+		local it = getItem(key, "node", nd.x, nd.z, 12)
+		local sig = (nd.a > 0 and "a" or "d") .. ":" .. tostring(nd.tier or "common")
 		if it.sig ~= sig then
 			it.sig = sig
 			buildNode(it, nd)
 		end
-		setLabel(it, string.format("%s %d", Config.ResLetter[nd.t], nd.a))
+		local tierTag = nd.tier == "rare" and " ★Редкий" or (nd.tier == "rich" and " ◆Богатый" or "")
+		setLabel(it, string.format("%s%s %d", Config.ResName[nd.t] or Config.ResLetter[nd.t], tierTag, nd.a))
+	end
+	for _, hq in ipairs(w.hqs or {}) do
+		local key = "hq:" .. hq.id
+		local it = getItem(key, "hq", hq.x, hq.z, 24)
+		local col = rgb(Config.Palette[hq.color] or Config.Palette[1])
+		local sig = tostring(hq.active) .. ":" .. tostring(hq.burning) .. ":" .. tostring(hq.built)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildHq(it, hq, col)
+		end
+		setLabel(it, string.format("<b>Штаб альянса</b> · %d/%d HP%s", hq.hp, hq.maxHp, hq.burning and " 🔥" or ""))
+	end
+	for _, fl in ipairs(w.flags or {}) do
+		local key = "flag:" .. fl.id
+		local it = getItem(key, "flag", fl.x, fl.z, 21)
+		local col = rgb(Config.Palette[fl.color] or Config.Palette[1])
+		local sig = tostring(fl.active) .. ":" .. tostring(fl.burning) .. ":" .. tostring(fl.built)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildFlag(it, fl, col)
+		end
+		local st = not fl.built and ("Строится " .. fl.buildLeft .. "с") or (fl.active and "Активен" or "Отключён")
+		setLabel(it, string.format("<b>Флаг</b> · %s · %d/%d%s", st, fl.hp, fl.maxHp, fl.burning and " 🔥" or ""))
+	end
+	for _, an in ipairs(w.allyNodes or {}) do
+		local key = "anode:" .. an.id
+		local it = getItem(key, "anode", an.x, an.z, 14)
+		local sig = tostring(an.ownerAlly)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildAllyNode(it, an)
+		end
+		setLabel(it, string.format("<b>Точка альянса: %s</b> · +%d/мин", Config.ResName[an.t] or an.t, an.ratePerMin))
+	end
+	for _, al in ipairs(w.altars or {}) do
+		local key = "altar:" .. al.id
+		local it = getItem(key, "altar", al.x, al.z, 34)
+		local sig = tostring(al.ownerAlly) .. ":" .. tostring(al.contested) .. ":" .. tostring(al.state or "")
+		if it.sig ~= sig then
+			it.sig = sig
+			buildAltar(it, al)
+		end
+		local pct = math.floor(100 * (al.progress or 0) / math.max(1, al.needTime or 1))
+		local st = (al.guard and al.guard > 0) and string.format("Охрана: %d/%d", al.guard, al.guardMax or al.guard)
+			or (al.state == "contested" or al.contested) and "СПОР!"
+			or (al.ownerAlly and al.ownerAlly ~= 0) and ("Владелец #" .. tostring(al.ownerAlly))
+			or (pct > 0 and ("Захват: " .. pct .. "%") or "Свободен")
+		setLabel(it, string.format("<b>%s</b> · %s · %s", al.name, al.desc, st))
+	end
+	for _, g in ipairs(w.gates or {}) do
+		local key = "gate:" .. g.id
+		local it = getItem(key, "gate", g.x, g.z, 28)
+		local sig = tostring(g.tier) .. ":" .. tostring(g.ownerAlly) .. ":" .. tostring(g.state or "") .. ":" .. tostring((g.garrison or 0) > 0 and 1 or 0) .. ":" .. tostring(g.contested and 1 or 0)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildGate(it, g)
+		end
+		local pct = math.floor(100 * (g.progress or 0) / math.max(1, g.needTime or 1))
+		local gst = (g.guard and g.guard > 0) and string.format("Охрана: %d/%d", g.guard, g.guardMax or g.guard)
+			or (g.contested or g.state == "contested") and "СПОР!"
+			or (g.state == "capturing") and string.format("Захват: %d%%", pct)
+			or ((g.ownerAlly and g.ownerAlly ~= 0) and string.format("Альянс #%d · Гарнизон: %d", g.ownerAlly, g.garrison or 0) or "Свободен")
+		setLabel(it, string.format("<b>Проход #%d (ур.%d)</b> · %s", g.id, g.tier or 1, gst))
+	end
+	for _, fb in ipairs(w.fieldBattles or {}) do
+		local key = "fb:" .. fb.id
+		local it = getItem(key, "fb", fb.x, fb.z, 15)
+		local sig = tostring(fb.armiesA) .. ":" .. tostring(fb.armiesB)
+		if it.sig ~= sig then
+			it.sig = sig
+			buildFieldBattle(it, fb)
+		end
+		setLabel(it, string.format("<b>⚔ Полевой бой</b> · %d vs %d армий", fb.armiesA, fb.armiesB))
 	end
 	for _, m in ipairs(w.marches) do
 		local key = "march:" .. m.id
-		local it = getItem(key, "march", m.x, m.z, 6)
+		local it = getItem(key, "march", m.x, m.z, 9)
 		local team = rgb(Config.Palette[m.color] or Config.Palette[1])
-		local sig = armySig(m.tr, m.color, false, m.kind)
+		local sig = armySig(m.tr, m.color, false, m.kind, m.cmd)
 		if it.sig ~= sig then
 			it.sig = sig
-			buildArmy(it, m.tr, team, false, m.kind)
+			buildArmy(it, m.tr, team, false, m.kind, m.cmd)
 		end
 		it.mode = m.st
 		local st = ({ out = "В пути", fight = "В бою", gather = "Сбор", back = "Возвращается", wait = "Ждёт" })[m.st] or ""
@@ -1316,9 +1672,9 @@ function Visuals.step(dt)
 			ring.Parent = root
 			local px = it.px or (it.anchor and it.anchor.Position.X) or 0
 			local pz = it.pz or (it.anchor and it.anchor.Position.Z) or 0
-			ring.CFrame = CFrame.new(px, 0.4, pz) * CFrame.Angles(0, 0, math.pi / 2)
-			ring.Size = Vector3.new(0.3, r * 2, r * 2)
-			ring.Transparency = 0.35 + 0.2 * math.sin(now * 4)
+			ring.CFrame = CFrame.new(px, 0.45, pz) * CFrame.Angles(0, 0, math.pi / 2)
+			ring.Size = Vector3.new(0.45, r * 2, r * 2)
+			ring.Transparency = 0.28 + 0.16 * math.sin(now * 4)
 		else
 			ring:Destroy()
 			ring = nil
@@ -1375,8 +1731,9 @@ local function floatText(x, y, z, text, color, size)
 	end)
 	local anchor = anchorAt(x, y, z)
 	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(140, 30)
-	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(132, 26)
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 320
 	bb.Adornee = anchor
 	bb.Parent = anchor
 	local tl = Instance.new("TextLabel")
@@ -1575,6 +1932,157 @@ end
 
 function Visuals.isRebuilding()
 	return rebuilding
+end
+
+---------------------------------------------------------------- 6.5.1: интерактивное размещение штаба/флага
+
+local placeState = { kind = nil, model = nil, core = nil, ring = nil, x = 0, z = 0, valid = false, reason = nil }
+
+local function checkPlaceLocal(wx, wz, kind)
+	local w = lastWorld
+	if not w then return false, "Мир ещё не загружен" end
+	local half = 740
+	if math.abs(wx) > half or math.abs(wz) > half then
+		return false, "За пределами карты"
+	end
+	local cityClear = Config.FlagPlaceCityClear or 52
+	for _, c in ipairs(w.cities or {}) do
+		local dx, dz = wx - c.x, wz - c.z
+		if dx * dx + dz * dz < cityClear * cityClear then
+			return false, "Слишком близко к городу"
+		end
+	end
+	local minSpace = Config.FlagMinSpacing or 54
+	for _, hq in ipairs(w.hqs or {}) do
+		local dx, dz = wx - hq.x, wz - hq.z
+		if dx * dx + dz * dz < minSpace * minSpace then
+			return false, "Слишком близко к штабу"
+		end
+	end
+	for _, fl in ipairs(w.flags or {}) do
+		local dx, dz = wx - fl.x, wz - fl.z
+		if dx * dx + dz * dz < minSpace * minSpace then
+			return false, "Слишком близко к флагу"
+		end
+	end
+	local altarClear = (Config.FlagPlaceObjClear or 26) + 12
+	for _, al in ipairs(w.altars or {}) do
+		local dx, dz = wx - al.x, wz - al.z
+		if dx * dx + dz * dz < altarClear * altarClear then
+			return false, "Нельзя ставить на алтарь"
+		end
+	end
+	if kind == "flag" then
+		local me = App.me
+		local myAlly = me and me.ally and me.ally.id or 0
+		local maxLink = Config.FlagMaxLinkDist or 190
+		local linked = false
+		for _, hq in ipairs(w.hqs or {}) do
+			if hq.ally == myAlly and (wx - hq.x) ^ 2 + (wz - hq.z) ^ 2 <= maxLink * maxLink then
+				linked = true
+				break
+			end
+		end
+		if not linked then
+			for _, fl in ipairs(w.flags or {}) do
+				if fl.ally == myAlly and (wx - fl.x) ^ 2 + (wz - fl.z) ^ 2 <= maxLink * maxLink then
+					linked = true
+					break
+				end
+			end
+		end
+		if not linked then
+			return false, "Нужна связь со штабом или флагом"
+		end
+	end
+	return true, nil
+end
+
+function Visuals.checkPlaceValid(wx, wz, kind)
+	return checkPlaceLocal(wx, wz, kind)
+end
+
+function Visuals.cancelPlacement()
+	if placeState.model then
+		placeState.model:Destroy()
+	end
+	placeState.kind = nil
+	placeState.model = nil
+	placeState.core = nil
+	placeState.ring = nil
+	placeState.valid = false
+	placeState.reason = nil
+	App.emit("placement", nil)
+end
+
+function Visuals.placementKind()
+	return placeState.kind
+end
+
+function Visuals.beginPlacement(kind)
+	Visuals.cancelPlacement()
+	if kind ~= "hq" and kind ~= "flag" then
+		return
+	end
+	placeState.kind = kind
+	local mdl = Instance.new("Model")
+	mdl.Name = "PlacementGhost"
+	local core = Instance.new("Part")
+	core.Anchored = true
+	core.CanCollide = false
+	core.CanQuery = false
+	core.Transparency = 0.45
+	core.Size = (kind == "hq") and Vector3.new(20, 15, 20) or Vector3.new(7, 16, 7)
+	core.Material = Enum.Material.Neon
+	core.Parent = mdl
+	local r = (kind == "hq") and (Config.HqRadius or 128) or (Config.FlagRadius or 96)
+	local ring = Instance.new("Part")
+	ring.Shape = Enum.PartType.Cylinder
+	ring.Anchored = true
+	ring.CanCollide = false
+	ring.CanQuery = false
+	ring.Transparency = 0.78
+	ring.Size = Vector3.new(0.4, r * 2, r * 2)
+	ring.Material = Enum.Material.Neon
+	ring.Parent = mdl
+	mdl.Parent = Workspace
+	placeState.model = mdl
+	placeState.core = core
+	placeState.ring = ring
+	App.emit("placement", { kind = kind, valid = false })
+end
+
+function Visuals.updatePlacement(wx, wz)
+	if not placeState.kind then return false end
+	placeState.x, placeState.z = wx, wz
+	local ok, reason = checkPlaceLocal(wx, wz, placeState.kind)
+	placeState.valid = ok
+	placeState.reason = reason
+	local col = ok and Color3.fromRGB(64, 232, 118) or Color3.fromRGB(240, 68, 68)
+	local y = (placeState.kind == "hq") and 6 or 7
+	if placeState.core then
+		placeState.core.Color = col
+		placeState.core.CFrame = CFrame.new(wx, y, wz)
+	end
+	if placeState.ring then
+		placeState.ring.Color = col
+		placeState.ring.CFrame = CFrame.new(wx, 0.35, wz) * CFrame.Angles(0, 0, math.pi / 2)
+	end
+	App.emit("placement", { kind = placeState.kind, valid = ok, reason = reason, x = wx, z = wz })
+	return ok, reason
+end
+
+function Visuals.confirmPlacement()
+	if not placeState.kind then return false end
+	local kind = placeState.kind
+	local wx, wz = placeState.x, placeState.z
+	local ok, reason = checkPlaceLocal(wx, wz, kind)
+	if not ok then
+		return false, reason
+	end
+	Visuals.cancelPlacement()
+	App.cmd(kind == "hq" and "build_hq" or "build_flag", wx, wz)
+	return true, nil
 end
 
 -- Сводка бюджета деталей (для диагностики и тестов)

@@ -40,10 +40,10 @@ local function costText(cost)
 	local parts = {}
 	for _, k in ipairs(Config.Res) do
 		if cost[k] and cost[k] > 0 then
-			table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(cost[k]))
+			table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(cost[k]))
 		end
 	end
-	return table.concat(parts, "   ")
+	return table.concat(parts, " · ")
 end
 
 local function canPay(cost)
@@ -244,6 +244,12 @@ local function targetInfo()
 		for _, nd in ipairs(w.nodes) do
 			if nd.id == d.tid then
 				return { name = "Ресурс: " .. Config.ResName[nd.t] .. " (" .. Util.fmt(nd.a) .. ")", node = true, troops = nil, wall = 0, tower = 0, x = nd.x, z = nd.z }
+			end
+		end
+	elseif d.kind == "altar" then
+		for _, al in ipairs(w.altars or {}) do
+			if al.id == d.tid then
+				return { name = tostring(al.name or al.id) .. (al.guard and al.guard > 0 and (" · охрана " .. Util.fmt(al.guard)) or ""), troops = al.guard and al.guard > 0 and { inf = al.guard, arc = 0, cav = 0, siege = 0 } or nil, wall = 0, tower = 0, x = al.x, z = al.z }
 			end
 		end
 	end
@@ -513,15 +519,16 @@ local function tasksPanel()
 	Kit.label(m.body, "Ежедневные задания обновляются каждый день по UTC.", 12, { Size = UDim2.new(1, -6, 0, 18), LayoutOrder = 0, TextColor3 = C.sub })
 	Panels.loginLabel = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 40), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	for i = 1, 4 do
-		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 64), LayoutOrder = 10 + i, BackgroundColor3 = C.card })
-		local text = Kit.label(card, "", 14, { Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -170, 0, 22) })
+		local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 10 + i, BackgroundColor3 = C.card })
+		Kit.pad(card, 10)
+		local text = Kit.label(card, "", 13, { Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, -158, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
 		local bg, fill = Kit.bar(card, 0, C.green)
-		bg.Position = UDim2.fromOffset(12, 38)
-		bg.Size = UDim2.new(1, -190, 0, 10)
-		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(12, 50), Size = UDim2.new(1, -190, 0, 12), TextColor3 = C.goldHi })
+		bg.Position = UDim2.fromOffset(0, 28)
+		bg.Size = UDim2.new(1, -158, 0, 10)
+		local reward = Kit.label(card, "", 11, { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, -158, 0, 18), TextWrapped = true, TextColor3 = C.goldHi })
 		local claim = Kit.button(card, "Забрать", function()
 			App.cmd("claim", i)
-		end, { Size = UDim2.fromOffset(140, 36), Position = UDim2.new(1, -152, 0.5, -18), TextSize = 13 })
+		end, { Size = UDim2.fromOffset(140, 36), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), TextSize = 13 })
 		questRows[i] = { card = card, text = text, fill = fill, reward = reward, claim = claim }
 	end
 end
@@ -538,18 +545,20 @@ local function refreshTasks()
 		local q = me.quests[i]
 		r.card.Visible = q ~= nil
 		if q then
-			r.text.Text = q.text .. " — " .. q.p .. "/" .. q.target
+			local icon = q.claimed and "✔ " or ((q.p >= q.target) and "★ " or "• ")
+			r.text.Text = icon .. q.text .. " — " .. q.p .. "/" .. q.target
 			r.fill.Size = UDim2.new(math.clamp(q.p / q.target, 0, 1), 0, 1, 0)
+			r.fill.BackgroundColor3 = q.claimed and C.green or ((q.p >= q.target) and C.gold or C.blue)
 			local parts = {}
 			for _, k in ipairs(Config.Res) do
 				if q.reward[k] then
-					table.insert(parts, Config.ResLetter[k] .. " " .. Util.fmt(q.reward[k]))
+					table.insert(parts, Kit.resLabel(k, true) .. " " .. Util.fmt(q.reward[k]))
 				end
 			end
 			if q.reward.xp then
 				table.insert(parts, "опыт " .. q.reward.xp)
 			end
-			r.reward.Text = "Награда: " .. table.concat(parts, " ")
+			r.reward.Text = "Награда: " .. table.concat(parts, " · ")
 			if q.claimed then
 				r.claim.Text = "Получено"
 				Kit.setEnabled(r.claim, false)
@@ -565,7 +574,8 @@ end
 
 local function allyPanel()
 	local m = Kit.modal("ally", "Альянсы и дипломатия", 680, 640)
-	Kit.label(m.body, "Альянс объединяет до 5 игроков (сохраняется между серверами). Союзники в одном бою получают +4% урона за каждого.", 12, { Size = UDim2.new(1, -6, 0, 34), LayoutOrder = 0, TextColor3 = C.sub, TextWrapped = true })
+	local maxMem = Config.AllyMaxMembers or 15
+	Kit.label(m.body, "Альянс объединяет до " .. maxMem .. " игроков (сохраняется между серверами). Союзники в одном бою получают +4% урона за каждого.", 12, { Size = UDim2.new(1, -6, 0, 34), LayoutOrder = 0, TextColor3 = C.sub, TextWrapped = true })
 	Panels.allyStatus = Kit.label(m.body, "", 14, { Size = UDim2.new(1, -6, 0, 24), LayoutOrder = 1, Font = Enum.Font.GothamBold })
 	local createRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 38), LayoutOrder = 2 }, m.body)
 	local box = Kit.new("TextBox", {
@@ -715,7 +725,8 @@ local function refreshAlly()
 	clearChildren(Panels.allyList)
 
 	if me.ally then
-		Panels.allyStatus.Text = "Ваш альянс: [" .. me.ally.tag .. "] " .. me.ally.name .. " · роль: " .. (me.ally.role == "leader" and "лидер" or "участник")
+		local roleTxt = me.ally.role == "leader" and "лидер" or (me.ally.role == "officer" and "офицер" or "участник")
+		Panels.allyStatus.Text = "Ваш альянс: [" .. me.ally.tag .. "] " .. me.ally.name .. " · роль: " .. roleTxt
 		local tr = me.territory
 		if tr then
 			Panels.allyStatus.Text = Panels.allyStatus.Text .. string.format(" · регионов альянса %d · ваш бонус территорий +%d%%", tr.allyRegions or 0, tr.pct or 0)
@@ -743,24 +754,120 @@ local function refreshAlly()
 		end
 	end
 
-	-- состав своего альянса и история войн
+	-- состав своего альянса, казна, флаги, алтари, полевые бои и история войн
 	if me.ally and Panels.allyDetail then
 		local isLeader = me.ally.role == "leader"
-		Kit.label(Panels.allyMine, "Участники (" .. #(Panels.allyDetail.members or {}) .. "/5)", 14, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, LayoutOrder = 1 })
+		local strat = me.allyStrategy
+		local maxM = (strat and strat.maxMembers) or (me.ally.max) or (Config.AllyMaxMembers or 15)
+		local offMap = {}
+		for _, oid in ipairs((strat and strat.officers) or me.ally.officers or {}) do
+			offMap[oid] = true
+		end
+		Kit.label(Panels.allyMine, "Участники (" .. #(Panels.allyDetail.members or {}) .. "/" .. maxM .. ")", 14, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, LayoutOrder = 1 })
 		for i, mm in ipairs(Panels.allyDetail.members or {}) do
 			local row = Kit.card(Panels.allyMine, { Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 1 + i, BackgroundColor3 = C.card })
-			local role = mm.role == "leader" and " · лидер" or ""
+			local isOff = offMap[mm.uid] == true
+			local role = mm.role == "leader" and " · лидер" or (isOff and " · офицер" or "")
 			local online = mm.online and "" or " · другой сервер / офлайн"
-			Kit.label(row, mm.name .. role .. " · очки " .. Util.fmt(mm.score) .. online, 13, { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -220, 0, 22), Font = Enum.Font.GothamBold })
+			Kit.label(row, mm.name .. role .. " · очки " .. Util.fmt(mm.score) .. online, 13, { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -300, 0, 22), Font = Enum.Font.GothamBold })
 			if isLeader and mm.uid ~= me.uid then
+				Kit.button(row, isOff and "Снять оф." or "Офицер", function()
+					App.cmd("set_officer", mm.uid, not isOff)
+				end, { Size = UDim2.fromOffset(88, 26), Position = UDim2.new(1, -292, 0.5, -13), TextSize = 11, BackgroundColor3 = C.gold, TextColor3 = C.bg })
 				Kit.button(row, "Лидер", function()
 					App.cmd("ally_transfer", mm.uid)
-				end, { Size = UDim2.fromOffset(90, 26), Position = UDim2.new(1, -200, 0.5, -13), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+				end, { Size = UDim2.fromOffset(84, 26), Position = UDim2.new(1, -198, 0.5, -13), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
 				Kit.button(row, "Исключить", function()
 					App.cmd("ally_kick", mm.uid)
-				end, { Size = UDim2.fromOffset(100, 26), Position = UDim2.new(1, -100, 0.5, -13), TextSize = 11, BackgroundColor3 = C.red, TextColor3 = C.text })
+				end, { Size = UDim2.fromOffset(100, 26), Position = UDim2.new(1, -108, 0.5, -13), TextSize = 11, BackgroundColor3 = C.red, TextColor3 = C.text })
 			end
 		end
+
+		if strat then
+			local tr = strat.treasury or {}
+			local alB = strat.altars or {}
+			local stCard = Kit.card(Panels.allyMine, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 60, BackgroundColor3 = Color3.fromRGB(22, 48, 88) })
+			Kit.pad(stCard, 8)
+			Kit.new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, stCard)
+			Kit.label(stCard, string.format("Казна текущего сервера: Еда %s · Дерево %s · Камень %s · Золото %s", Util.fmt(tr.food or 0), Util.fmt(tr.wood or 0), Util.fmt(tr.stone or 0), Util.fmt(tr.gold or 0)), 12, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, TextWrapped = true })
+			local dRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
+			local dKeys = { { "food", "+100 Еда" }, { "wood", "+100 Дер." }, { "stone", "+100 Кам." }, { "gold", "+100 Зол." } }
+			for idx, pair in ipairs(dKeys) do
+				Kit.button(dRow, pair[2], function()
+					App.cmd("donate_ally", pair[1], 100)
+				end, { Size = UDim2.new(0.24, -4, 0, 26), Position = UDim2.new((idx - 1) * 0.25, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
+			end
+			Kit.label(stCard, string.format("Территория (текущий сервер): флаги %d/%d · Алтари: Сбор +%d%% · Атака +%d%% · Защита +%d%% · Произв. +%d%%", strat.flags or 0, strat.flagLimit or 0, alB.gather or 0, alB.atk or 0, alB.def or 0, alB.prod or 0), 11, { Size = UDim2.new(1, 0, 0, 24), TextColor3 = C.text, TextWrapped = true })
+			local canBuild = (me.ally.role == "leader" or me.ally.role == "officer")
+			if canBuild then
+				local bRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28) }, stCard)
+				Kit.button(bRow, "Поставить штаб", function()
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Kit.closeAll()
+					Vis.beginPlacement("hq")
+				end, { Size = UDim2.new(0.35, -4, 0, 26), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+				Kit.button(bRow, "Поставить флаг", function()
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Kit.closeAll()
+					Vis.beginPlacement("flag")
+				end, { Size = UDim2.new(0.35, -4, 0, 26), Position = UDim2.new(0.36, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.blue, TextColor3 = C.text })
+				Kit.button(bRow, "Отмена", function()
+					local Vis = require(script.Parent.Parent:WaitForChild("Visuals"))
+					Vis.cancelPlacement()
+				end, { Size = UDim2.new(0.28, -2, 0, 26), Position = UDim2.new(0.72, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.btnOff, TextColor3 = C.text })
+			end
+			if #(strat.log or {}) > 0 then
+				local last = strat.log[#strat.log]
+				Kit.label(stCard, "Последний вклад: " .. tostring(last.name or "?") .. " · " .. Util.fmt((last.food or 0) + (last.wood or 0) + (last.stone or 0) + (last.gold or 0)), 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.sub })
+			end
+			local wAlts = (App.world and App.world.altars) or {}
+			if #wAlts > 0 then
+				local parts = {}
+				for _, al in ipairs(wAlts) do
+					local pct = math.floor(100 * (al.progress or 0) / math.max(1, al.needTime or 1))
+					local st
+					if al.guard and al.guard > 0 then
+						st = string.format("охрана %d/%d", al.guard, al.guardMax or al.guard)
+					elseif al.state == "contested" or al.contested then
+						st = "спор!"
+					elseif al.ownerAlly and al.ownerAlly ~= 0 then
+						st = "владелец #" .. tostring(al.ownerAlly)
+					elseif pct > 0 then
+						st = "захват " .. pct .. "%"
+					else
+						st = "свободен"
+					end
+					local bon = al.bonus and math.floor(al.bonus * 100 + 0.5) or 0
+					parts[#parts + 1] = string.format("%s (+%d%%): %s", tostring(al.name or al.id), bon, st)
+				end
+				Kit.label(stCard, "Алтари мира: " .. table.concat(parts, " · "), 11, { Size = UDim2.new(1, 0, 0, 42), TextColor3 = C.goldHi, TextWrapped = true })
+			end
+			local fbs = (App.world and App.world.fieldBattles) or {}
+			if #fbs > 0 then
+				local fb = fbs[1]
+				Kit.label(stCard, string.format("Полевой бой #%s: %d vs %d (%d/%d с · %d актив.)", tostring(fb.id), fb.nA or 0, fb.nB or 0, fb.age or 0, fb.maxDur or (Config.FieldMaxDuration or 120), #fbs), 11, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = Color3.fromRGB(255, 190, 120), TextWrapped = true })
+				local fRow = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26) }, stCard)
+				Kit.button(fRow, "Подкрепить", function()
+					local h = hudRef()
+					local fm = h.pickFreeMarch()
+					if fm then
+						App.cmd("reinforce_battle", fb.id, fm.id)
+					elseif #h.redirectableMarches() > 0 then
+						h.openRedirect("Подкрепление полевого боя #" .. tostring(fb.id), function(rm)
+							App.cmd("reinforce_battle", fb.id, rm.id, true)
+						end)
+					else
+						App.emit("notify", { text = "Нет свободных или перенаправляемых армий", kind = "warn" })
+					end
+				end, { Size = UDim2.new(0.49, -4, 0, 24), Position = UDim2.new(0, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.green, TextColor3 = C.text })
+				Kit.button(fRow, "Отступить", function()
+					for _, mm in ipairs((App.world and App.world.marches) or {}) do
+						if mm.uid == me.uid then App.cmd("retreat_march", mm.id) break end
+					end
+				end, { Size = UDim2.new(0.49, -4, 0, 24), Position = UDim2.new(0.51, 0, 0, 1), TextSize = 11, BackgroundColor3 = C.red, TextColor3 = C.text })
+			end
+		end
+
 		Kit.label(Panels.allyMine, "История войн альянса", 14, { Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextColor3 = C.goldHi, LayoutOrder = 90 })
 		if #(Panels.allyDetail.history or {}) == 0 then
 			Kit.label(Panels.allyMine, "Войн ещё не было.", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.sub, LayoutOrder = 91 })
@@ -828,14 +935,15 @@ local function refreshAlly()
 	for i, a in ipairs(dirItems) do
 		local card = Kit.card(Panels.allyList, { Size = UDim2.new(1, 0, 0, 48), LayoutOrder = i, BackgroundColor3 = C.card })
 		Kit.label(card, "[" .. a.tag .. "] " .. a.name, 14, { Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -250, 0, 20), Font = Enum.Font.GothamBold })
-		Kit.label(card, a.n .. "/" .. (a.max or 5) .. " · регионы " .. (a.regions or 0) .. " · рейтинг " .. Util.fmt(a.score), 12, { Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -250, 0, 16), TextColor3 = C.sub })
+		local mx = a.max or (Config.AllyMaxMembers or 15)
+		Kit.label(card, a.n .. "/" .. mx .. " · регионы " .. (a.regions or 0) .. " · рейтинг " .. Util.fmt(a.score), 12, { Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -250, 0, 16), TextColor3 = C.sub })
 		Kit.button(card, "Состав", function()
 			App.cmd("ally_inspect", a.id)
 		end, { Size = UDim2.fromOffset(92, 32), Position = UDim2.new(1, -234, 0.5, -16), TextSize = 12, BackgroundColor3 = C.blue, TextColor3 = C.text })
 		local join = Kit.button(card, me.ally and "Занят" or "Вступить", function()
 			App.cmd("ally_join", a.id)
 		end, { Size = UDim2.fromOffset(120, 32), Position = UDim2.new(1, -132, 0.5, -16), TextSize = 13 })
-		Kit.setEnabled(join, (not me.ally) and a.n < (a.max or 5))
+		Kit.setEnabled(join, (not me.ally) and a.n < mx)
 	end
 	local nav = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 100 }, Panels.allyList)
 	local prevBtn = Kit.button(nav, "◀ Пред.", function()
@@ -1051,6 +1159,7 @@ local function settingsPanel()
 		return App.settings.labels
 	end, function(v)
 		App.settings.labels = v
+		App.emit("labels", v)
 	end)
 	toggle("Эффекты боя", function()
 		return App.settings.fx
@@ -1126,6 +1235,56 @@ local function introPanel()
 	end, { Size = UDim2.new(1, -6, 0, 40), TextSize = 14, BackgroundColor3 = C.btnOff, TextColor3 = C.text, LayoutOrder = 4 })
 end
 
+local function profilePanel()
+	local m = Kit.modal("profile", "Профиль игрока", 480, 500)
+	Panels.profileHead = Kit.label(m.body, "", 16, { Size = UDim2.new(1, -6, 0, 26), LayoutOrder = 1, Font = Enum.Font.GothamBlack, TextColor3 = C.goldHi })
+	Panels.profileMeta = Kit.label(m.body, "", 13, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, TextColor3 = C.sub })
+	local card = Kit.card(m.body, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, BackgroundColor3 = C.card })
+	Kit.pad(card, 10)
+	Panels.profileStats = Kit.label(card, "", 13, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true })
+	local row = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, 38), LayoutOrder = 4 }, m.body)
+	Kit.new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center }, row)
+	Kit.button(row, "Рейтинг", function()
+		App.cmd("rank")
+		Kit.open("rank")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = C.blue, TextColor3 = C.text })
+	Kit.button(row, "Настройки", function()
+		Kit.open("settings")
+	end, { Size = UDim2.new(0.5, -4, 1, 0), TextSize = 13, BackgroundColor3 = Color3.fromRGB(54, 72, 112), TextColor3 = C.text })
+end
+
+local function refreshProfile()
+	local me, w = App.me, App.world
+	if not me or not Panels.profileHead then
+		return
+	end
+	local tag = (me.ally and me.ally.tag and me.ally.tag ~= "") and (" [" .. me.ally.tag .. "]") or ""
+	Panels.profileHead.Text = tostring(me.name or "Игрок") .. tag
+	local meta = {
+		"Очки: <b>" .. Util.fmt(me.score or 0) .. "</b> (лучший: " .. Util.fmt(me.best or 0) .. ")",
+		"Ратуша ур. " .. tostring(me.hall or 1) .. " · Прочность: " .. Util.fmt(me.hallHp or 0) .. "/" .. Util.fmt(me.hallMax or 0),
+		"Мир ур. " .. tostring(w and w.wl or 1) .. (me.vip and " · VIP активен" or ""),
+	}
+	if me.ally then
+		table.insert(meta, "Альянс: " .. tostring(me.ally.name or me.ally.tag))
+	end
+	if me.territory and (me.territory.pct or 0) > 0 then
+		table.insert(meta, "Бонус территорий: +" .. tostring(me.territory.pct) .. "%")
+	end
+	Panels.profileMeta.Text = table.concat(meta, "\n")
+	local st = me.stats or {}
+	local statLines = {
+		"Построено / улучшено зданий: " .. Util.fmt(st.built or 0),
+		"Обучено бойцов: " .. Util.fmt(st.trained or 0),
+		"Собрано ресурсов: " .. Util.fmt(st.gathered or 0),
+		"Побед над лагерями: " .. Util.fmt(st.camps or 0) .. " · Цитаделей: " .. Util.fmt(st.forts or 0),
+		"Отбито налётов: " .. Util.fmt(st.raids or 0),
+		"Войны: побед " .. Util.fmt(st.warWins or 0) .. " · поражений " .. Util.fmt(st.warLosses or 0),
+		"Повержено врагов: " .. Util.fmt(st.kills or 0) .. " · Потери: " .. Util.fmt(st.dead or 0),
+	}
+	Panels.profileStats.Text = table.concat(statLines, "\n")
+end
+
 ---------------------------------------------------------------- публичное API
 
 function Panels.build()
@@ -1137,6 +1296,7 @@ function Panels.build()
 	allyPanel()
 	rankPanel()
 	shopPanel()
+	profilePanel()
 	settingsPanel()
 	helpPanel()
 	introPanel()
@@ -1189,6 +1349,9 @@ function Panels.refresh()
 	end
 	if Kit.isOpen("map") then
 		refreshMap()
+	end
+	if Kit.isOpen("profile") then
+		refreshProfile()
 	end
 end
 

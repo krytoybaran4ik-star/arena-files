@@ -20,8 +20,16 @@ local Session = require(script.Parent:WaitForChild("Session"))
 local Progress = require(script.Parent:WaitForChild("Progress"))
 local Social = require(script.Parent:WaitForChild("Social"))
 local Territory = require(script.Parent:WaitForChild("Territory"))
+local AllianceTerritory = require(script.Parent:WaitForChild("AllianceTerritory"))
+local Altars = require(script.Parent:WaitForChild("Altars"))
+local FieldBattles = require(script.Parent:WaitForChild("FieldBattles"))
+local Gates = require(script.Parent:WaitForChild("Gates"))
 
 local Match = {}
+Match.AllianceTerritory = AllianceTerritory
+Match.Altars = Altars
+Match.FieldBattles = FieldBattles
+Match.Gates = Gates
 local TYPES = Config.TroopOrder
 local RES = Config.Res
 local NODE_KINDS = { "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood", "stone", "gold", "food", "wood" }
@@ -359,14 +367,15 @@ local function flushPending(p)
 	end
 end
 
--- Множитель урона марша: командир, навык, академия, союзники
+-- Множитель урона марша: командир, навык, академия, союзники, алтарь войны
 local function marchMul(m, allies)
 	local p = Session.get(m.uid)
 	local lv = p and p.cmds[m.cmd] and p.cmds[m.cmd].lv or 1
 	local acad = p and City.academyMul(p) or 1
 	local sk = m.skillId and Config.Skills[m.skillId]
 	local skAtk = sk and sk.atk or 1
-	return (1 + 0.03 * lv) * skAtk * acad * (1 + Config.allyBonus(allies))
+	local altarAtk = Altars.bonusFor(Social.allyOf(m.uid)).atk
+	return (1 + 0.03 * lv) * skAtk * acad * (1 + Config.allyBonus(allies)) * (1 + altarAtk)
 end
 
 local function alliesIn(list, e)
@@ -393,13 +402,24 @@ local function mulFor(list, e)
 	return e.mulAtk or 1
 end
 
+local function takenMulFor(e)
+	local base = e.mulTaken or 1
+	if e.uid then
+		local defB = Altars.bonusFor(Social.allyOf(e.uid)).def or 0
+		if defB > 0 then
+			return base / (1 + defB)
+		end
+	end
+	return base
+end
+
 -- Участники для Battle.step: { troops, mulAtk, mulTaken, wallMul, ref }
 local function sideOf(list)
 	local out = {}
 	for _, e in ipairs(list) do
 		local tr = e.troops or e.home
 		if tr and (count(tr) > 0.5 or (e.wall or 0) > 0.5) then
-			out[#out + 1] = { troops = tr, mulAtk = mulFor(list, e), mulTaken = e.mulTaken or 1, wallMul = e.wallMul or 1, ref = e }
+			out[#out + 1] = { troops = tr, mulAtk = mulFor(list, e), mulTaken = takenMulFor(e), wallMul = e.wallMul or 1, ref = e }
 		end
 	end
 	return out
@@ -460,9 +480,16 @@ local function spawnFort()
 	}
 end
 
+local function mapRadius()
+	return S.map.n * S.map.tile / 2
+end
+
 local function spawnCamp()
-	local x, z = MapData.randomSpot(S.map, rng, 90, 260, function(px, pz)
-		return nearCity(px, pz, 90)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.20)
+	local rmax = math.floor(mr * 0.84)
+	local x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+		return nearCity(px, pz, 76)
 	end)
 	if not x then
 		return
@@ -488,15 +515,84 @@ local function spawnCamp()
 	}
 end
 
-local function spawnNode(kind)
-	local x, z = MapData.randomSpot(S.map, rng, 70, 230, function(px, pz)
-		return nearCity(px, pz, 60)
-	end)
+-- Выбор уровня богатства узла (common / rich / rare) по весам из Config.NodeTiers
+local function rollNodeTier()
+	local tiers = Config.NodeTiers
+	if not tiers then
+		return "common", 1.0, 1.0, Config.NodeRespawn or 150
+	end
+	local wC = tiers.common.weight or 60
+	local wR = tiers.rich.weight or 28
+	local wRa = tiers.rare.weight or 12
+	local roll = rng:NextInteger(1, wC + wR + wRa)
+	local key = roll <= wC and "common" or (roll <= wC + wR and "rich" or "rare")
+	local d = tiers[key]
+	return key, d.mul or 1.0, d.rateMul or 1.0, d.respawn or 150
+end
+
+local function nodeTooClose(px, pz, minSpacing)
+	local s2 = minSpacing * minSpacing
+	for _, nd in ipairs(S.nodes) do
+		local dx, dz = px - nd.x, pz - nd.z
+		if dx * dx + dz * dz < s2 then
+			return true
+		end
+	end
+	return false
+end
+
+local function spawnNode(kind, sectorIdx, sectorTotal)
+	local mr = mapRadius()
+	local rmin = math.floor(mr * 0.16)
+	local rmax = math.floor(mr * 0.88)
+	local cityClear = Config.NodeCityClear or 48
+	local minSpace = Config.NodeMinSpacing or 44
+	local x, z = nil, nil
+	-- Если задан сектор — равномерно распределяем по 16 углам/регионам без пустых зон
+	if sectorIdx and sectorTotal and sectorTotal > 0 then
+		local cx, cz = MapData.cellToWorld(S.map, S.map.center.i, S.map.center.j)
+		local a0 = ((sectorIdx - 1) / sectorTotal) * math.pi * 2
+		local aSpan = (math.pi * 2) / sectorTotal
+		for _ = 1, 60 do
+			local a = a0 + rng:NextNumber() * aSpan
+			local r = rmin + rng:NextNumber() * (rmax - rmin)
+			local tx, tz = cx + math.cos(a) * r, cz + math.sin(a) * r
+			local i, j = MapData.worldToCell(S.map, tx, tz)
+			if MapData.passable(S.map, i, j) and MapData.tileAt(S.map, i, j) ~= MapData.ROAD then
+				local wx, wz = MapData.cellToWorld(S.map, i, j)
+				if not nearCity(wx, wz, cityClear) and not nodeTooClose(wx, wz, minSpace) then
+					x, z = wx, wz
+					break
+				end
+			end
+		end
+	end
+	if not x then
+		x, z = MapData.randomSpot(S.map, rng, rmin, rmax, function(px, pz)
+			local i, j = MapData.worldToCell(S.map, px, pz)
+			if MapData.tileAt(S.map, i, j) == MapData.ROAD then
+				return true
+			end
+			return nearCity(px, pz, cityClear) or nodeTooClose(px, pz, minSpace * 0.85)
+		end)
+	end
 	if not x then
 		return
 	end
-	local amount = Config.nodeAmount(kind, S.wl)
-	S.nodes[#S.nodes + 1] = { id = newId(), t = kind, x = x, z = z, a = amount, m = amount, cool = 0 }
+	local tier, amtMul, rateMul, respawn = rollNodeTier()
+	local amount = math.floor(Config.nodeAmount(kind, S.wl) * amtMul)
+	S.nodes[#S.nodes + 1] = {
+		id = newId(),
+		t = kind,
+		tier = tier,
+		rateMul = rateMul,
+		respawn = respawn,
+		x = x,
+		z = z,
+		a = amount,
+		m = amount,
+		cool = 0,
+	}
 end
 
 -- Крепость региона: усиленный лагерь, за захват которого даётся территория
@@ -537,14 +633,113 @@ function Match.init(map, random)
 	rng = random
 	S.fx = {}
 	spawnFort()
-	for _ = 1, 6 do
+	-- Масштабируем число лагерей, жил и крепостей под размер карты
+	-- На Tarveld30: 18 лагерей / 80 жил (40 равных стартовых + 30 богатых срединных + 10 редких в кратере) / 8 крепостей / 30 проходов
+	local isLarge = #map.cities >= 20
+	local isTarveld = (map.profile == "tarveld30")
+	local campCount = isLarge and 18 or 6
+	local postCount = isLarge and 8 or 4
+	if isTarveld then
+		Gates.init(map)
+	else
+		Gates.list = {}
+		Gates.byId = {}
+	end
+	for _ = 1, campCount do
 		spawnCamp()
 	end
-	for _, kind in ipairs(NODE_KINDS) do
-		spawnNode(kind)
+	if isTarveld then
+		-- Вспомогательный спавнер узла внутри конкретной провинции Tarveld30
+		local function spawnNodeInProvince(kind, pid, forcedTier)
+			local tiers = Config.NodeTiers or {}
+			local tierKey = forcedTier or "common"
+			local d = tiers[tierKey] or { mul = 1.0, rateMul = 1.0, respawn = 150 }
+			local prov = map.provincesById and map.provincesById[pid]
+			if not prov then return end
+			local cityClear = Config.NodeCityClear or 48
+			local minSpace = Config.NodeMinSpacing or 44
+			local rmin, rmax, a0, aSpan
+			if prov.ring == 1 then
+				rmin, rmax = map.layout.R2 + 28, map.layout.R_EDGE - 60
+				a0, aSpan = math.rad(prov.angle - 14), math.rad(28)
+			elseif prov.ring == 2 then
+				rmin, rmax = map.layout.R1 + 28, map.layout.R2 - 28
+				a0, aSpan = math.rad(prov.angle - 28), math.rad(56)
+			else
+				rmin, rmax = 42, map.layout.R1 - 28
+				a0, aSpan = 0, math.pi * 2
+			end
+			local x, z = nil, nil
+			for attempt = 1, 140 do
+				local a = a0 + rng:NextNumber() * aSpan
+				local r = rmin + rng:NextNumber() * (rmax - rmin)
+				local tx, tz = math.cos(a) * r, math.sin(a) * r
+				local i, j = MapData.worldToCell(map, tx, tz)
+				local k = (j - 1) * map.n + i
+				local spacing = (attempt > 90) and (minSpace * 0.65) or minSpace
+				if MapData.passable(map, i, j, { ignoreGates = true })
+					and MapData.tileAt(map, i, j) ~= MapData.ROAD
+					and not (map.gateByCell and map.gateByCell[k])
+					and (not map.provCells or map.provCells[k] == pid) then
+					local wx, wz = MapData.cellToWorld(map, i, j)
+					if not nearCity(wx, wz, cityClear) and not nodeTooClose(wx, wz, spacing) then
+						x, z = wx, wz
+						break
+					end
+				end
+			end
+			if not x then return end
+			local amount = math.floor(Config.nodeAmount(kind, S.wl) * (d.mul or 1.0))
+			S.nodes[#S.nodes + 1] = {
+				id = newId(),
+				t = kind,
+				tier = tierKey,
+				rateMul = d.rateMul or 1.0,
+				respawn = d.respawn or 150,
+				provinceId = pid,
+				x = x,
+				z = z,
+				a = amount,
+				m = amount,
+				cool = 0,
+			}
+		end
+		-- 10 стартовых провинций: ровно по 1 еде, 1 дереву, 1 камню, 1 золоту (40 честных узлов!)
+		for pid = 0, 9 do
+			for _, kind in ipairs(RES) do
+				spawnNodeInProvince(kind, pid, "common")
+			end
+		end
+		-- 5 срединных провинций: по 6 более ценных узлов с биомным уклоном (30 узлов rich/rare!)
+		local midBonus = { [10] = "stone", [11] = "gold", [12] = "food", [13] = "wood", [14] = "wood" }
+		for pid = 10, 14 do
+			local seq = { "food", "wood", "stone", "gold", midBonus[pid] or "gold", "gold" }
+			for idx, kind in ipairs(seq) do
+				spawnNodeInProvince(kind, pid, idx >= 5 and "rare" or "rich")
+			end
+		end
+		-- Центральный кратер: 10 редких/богатых призовых узлов!
+		for idx = 1, 10 do
+			local kind = RES[((idx - 1) % #RES) + 1]
+			spawnNodeInProvince(kind, 15, idx <= 6 and "rare" or "rich")
+		end
+	elseif isLarge then
+		local perType = Config.NodeCountPerTypeLarge or 18
+		for round = 1, perType do
+			for _, kind in ipairs(RES) do
+				local sector = ((round - 1) % 16) + 1
+				spawnNode(kind, sector, 16)
+			end
+		end
+	else
+		for _, kind in ipairs(NODE_KINDS) do
+			spawnNode(kind)
+		end
 	end
 	Territory.init(map, rng)
-	for _ = 1, 4 do
+	Altars.init(map)
+	AllianceTerritory.init(map, rng, Session.plots, Altars)
+	for _ = 1, postCount do
 		spawnPostCamp(S.wl + 2)
 	end
 	Session.territory = {
@@ -666,14 +861,17 @@ local function economy(dt)
 				Session.notify(p.uid, m.text, m.kind)
 			end
 		end
-		-- бонус за захваченные регионы
-		local tb = Territory.bonusFor(p.uid, Social.allyOf(p.uid))
-		if tb.mult > 1 then
+		-- бонус за захваченные регионы и алтарь процветания
+		local allyId = Social.allyOf(p.uid)
+		local tb = Territory.bonusFor(p.uid, allyId)
+		local ab = Altars.bonusFor(allyId)
+		local extraMul = (tb.mult - 1) + (ab.prod or 0)
+		if extraMul > 0 then
 			local cap = City.cap(p)
 			local rates = City.rates(p)
-			for _, r in ipairs(RES) do
-				if rates[r] > 0 and p.res[r] < cap then
-					p.res[r] = math.min(cap, p.res[r] + rates[r] * (tb.mult - 1) * dt)
+			for _, k in ipairs(RES) do
+				if rates[k] > 0 and p.res[k] < cap then
+					p.res[k] = math.min(cap, p.res[k] + rates[k] * extraMul * dt)
 				end
 			end
 		end
@@ -727,8 +925,24 @@ end
 retreat = function(m)
 	m.st = "back"
 	m.battle = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.siegeFlagId = nil
+	m.siegeHqId = nil
+	m.altarId = nil
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	local pl = homeOf(m.uid)
-	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(m.uid), alliesByAid) or nil
+	local path = pl and MapData.path(S.map, m.x, m.z, pl.x, pl.z, gateCtx)
+	if not path and pl and S.map and S.map.profile == "tarveld30" then
+		-- Аварийный возврат домой, если ворота закрылись за спиной отступающего отряда
+		path = MapData.path(S.map, m.x, m.z, pl.x, pl.z, { ignoreGates = true })
+	end
 	if not path then
 		homeMarch(m)
 		return
@@ -746,23 +960,23 @@ end
 
 ---------------------------------------------------------------- бои: общие правила
 
--- Цель боя: лагерь/цитадель — сама сущность; город/налёт — профиль защитника
+-- Цель боя: лагерь/цитадель/алтарь/проход/гарнизон ворот — сама сущность; город/налёт — профиль защитника
 local function defenderOf(b)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return b.ent
 	end
 	return Session.get(b.defUid)
 end
 
 local function wallOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.wall or 0
 	end
 	return def.wallHp or 0
 end
 
 local function setWall(b, def, v)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		def.wall = v
 	else
 		def.wallHp = v
@@ -770,7 +984,7 @@ local function setWall(b, def, v)
 end
 
 local function towerOf(b, def)
-	if b.kind == "camp" or b.kind == "fort" then
+	if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" or b.kind == "gate_garrison" then
 		return def.tower or 0
 	end
 	return Config.towerDps(City.towerLv(def))
@@ -806,7 +1020,7 @@ local function joinOrStart(kind, key, ent, m, pos)
 			z = pos.z,
 			t = 0,
 			fxClock = 0,
-			limit = Config.Limit[kind],
+			limit = Config.Limit[kind] or Config.Limit.gate or 150,
 			spoil = emptyRes(),
 			done = false,
 		}
@@ -820,13 +1034,13 @@ local function evaluate(b, def)
 	local defN = count(defTroops(def))
 	local wall = wallOf(b, def)
 	if defN <= 0.5 and wall <= 0.5 then
-		if b.kind == "camp" or b.kind == "fort" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "destroyed"
 		end
 		return "breached"
 	end
 	if #b.A == 0 then
-		if b.kind == "camp" or b.kind == "fort" then
+		if b.kind == "camp" or b.kind == "fort" or b.kind == "altar" or b.kind == "gate" then
 			return "failed"
 		end
 		return "repelled"
@@ -853,24 +1067,31 @@ local function removeDead(b)
 	end
 end
 
-local function rewardKills(A, r, killedB, dt, kind)
+-- Единая функция начисления вклада, убийств, очков, опыта (xpMul) и ярости навыков командира.
+-- Используется и обычными сражениями (xpMul = 1), и открытыми полевыми боями (xpMul = Config.FieldXpPerKill).
+local function alliesByAid(a, b)
+	return a ~= 0 and b ~= 0 and Social.relation(a, b) == "allied"
+end
+
+local function rewardSide(A, dealtArr, killedB, dt, kind, xpMul)
 	local dealtSum = 0
-	for _, v in ipairs(r.dealtA) do
+	for _, v in ipairs(dealtArr or {}) do
 		dealtSum = dealtSum + v
 	end
+	local xm = xpMul or 1
 	for i, a in ipairs(A) do
 		local e = a.ref
-		local dealt = r.dealtA[i] or 0
+		local dealt = (dealtArr and dealtArr[i]) or 0
 		local share = dealtSum > 0 and dealt / dealtSum or 0
 		e.dealt = (e.dealt or 0) + dealt
-		if e.role == "march" then
+		if e.role == "march" or e.cmd then
 			local owner = Session.get(e.uid)
 			local kills = killedB * share
 			e.kills = (e.kills or 0) + kills
 			if owner then
-				owner.stats.kills = owner.stats.kills + kills
+				owner.stats.kills = (owner.stats.kills or 0) + kills
 				owner.score = owner.score + kills * weight(kind)
-				Progress.addCmdXp(owner, e.cmd, kills)
+				Progress.addCmdXp(owner, e.cmd, kills * xm)
 			end
 			if not e.skillId then
 				e.rage = (e.rage or 0) + dt * (4 + 20 * share)
@@ -880,6 +1101,10 @@ local function rewardKills(A, r, killedB, dt, kind)
 			end
 		end
 	end
+end
+
+local function rewardKills(A, r, killedB, dt, kind)
+	rewardSide(A, r.dealtA, killedB, dt, kind, 1)
 end
 
 -- Шаг боя с укреплениями: лагерь, цитадель, город игрока, налёт
@@ -950,6 +1175,11 @@ local function stepSiege(b, dt)
 			preB[i] = copyCounts(d.troops)
 		end
 		local r = Battle.step(A, B, dt, { wall = wall0, tower = tower })
+		if b.kind == "altar" then
+			Altars.syncGuard(def)
+		elseif b.kind == "gate" then
+			Gates.syncGuard(def)
+		end
 		setWall(b, def, r.wall)
 		if wall0 > 0.5 and r.wall <= 0.5 then
 			fxPush({ k = "boom", x = b.x, z = b.z, s = 2 })
@@ -1033,6 +1263,97 @@ local function stepPvp(b, dt)
 		endBattle(b, "a_wins")
 	elseif b.t >= b.limit then
 		endBattle(b, "draw")
+	end
+end
+
+-- Бой за стратегические ворота против РЕАЛЬНОГО защитного гарнизона владельца (Tarveld30).
+-- Учитывает дипломатию, выход из альянса, башни ворот и НЕ меняет владельца мгновенно.
+local function stepGateGarrison(b, dt)
+	local g = b.ent
+	if not g then
+		endBattle(b, "cancelled")
+		return
+	end
+	b.t = b.t + dt
+	b.fxClock = b.fxClock + dt
+
+	-- Актуализируем гарнизон (выход из альянса / разрыв союза / гибель)
+	local evictedDef = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, em in ipairs(evictedDef) do
+		em.battle = nil
+		Session.notify(em.uid, "Ваша армия покинула гарнизон прохода #" .. tostring(g.id), "info")
+		retreat(em)
+	end
+
+	-- Актуализируем атакующих (если вступили в союз / вышли из альянса / стали владельцами)
+	for i = #b.A, 1, -1 do
+		local a = b.A[i]
+		local aid = Social.allyOf(a.uid)
+		local stillHostile = (aid ~= 0) and (g.ownerAlly == 0 or (aid ~= g.ownerAlly and not alliesByAid(aid, g.ownerAlly)))
+		if not stillHostile or count(a.troops) <= 0.5 then
+			table.remove(b.A, i)
+			a.battle = nil
+			if count(a.troops) <= 0.5 then
+				killMarch(a)
+			else
+				Session.notify(a.uid, "Штурм прохода #" .. tostring(g.id) .. " прекращён: статус альянса изменился", "info")
+				retreat(a)
+			end
+		end
+	end
+
+	if #b.A == 0 then
+		endBattle(b, "defended")
+		return
+	end
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+		return
+	end
+
+	local A = sideOf(b.A)
+	local B = sideOf(g.garrison)
+	local preA, preB = {}, {}
+	for i, a in ipairs(A) do preA[i] = copyCounts(a.troops) end
+	for i, d in ipairs(B) do preB[i] = copyCounts(d.troops) end
+
+	local tower = (g.ownerAlly ~= 0 and (g.tower or 0)) or 0
+	local r = Battle.step(A, B, dt, { wall = 0, tower = tower })
+	for i, a in ipairs(A) do addLost(a.ref, diffCounts(preA[i], a.troops)) end
+	for i, d in ipairs(B) do addLost(d.ref, diffCounts(preB[i], d.troops)) end
+
+	local killedB, killedA = 0, 0
+	for _, k in ipairs(r.killsB) do killedB = killedB + k end
+	for _, k in ipairs(r.killsA) do killedA = killedA + k end
+	rewardSide(A, r.dealtA, killedB, dt, "gate", 1)
+	rewardSide(B, r.dealtB, killedA, dt, "gate", 1)
+
+	if b.fxClock >= Config.FxRate then
+		b.fxClock = 0
+		fxPush({ k = "hit", x = g.x, z = g.z, n = math.floor(killedB + killedA + 0.5) })
+		if tower > 0 and b.A[1] then
+			fxPush({ k = "bolt", ax = g.x, az = g.z, bx = b.A[1].x, bz = b.A[1].z })
+		end
+	end
+
+	-- Удаляем полностью разбитые армии с обеих сторон
+	removeDead(b)
+	for i = #g.garrison, 1, -1 do
+		local d = g.garrison[i]
+		if count(d.troops) <= 0.5 then
+			table.remove(g.garrison, i)
+			d.garrisonGateId = nil
+			d.battle = nil
+			killMarch(d)
+		end
+	end
+
+	if #g.garrison == 0 then
+		endBattle(b, "garrison_broken")
+	elseif #b.A == 0 then
+		endBattle(b, "defended")
+	elseif b.t >= b.limit then
+		endBattle(b, "timeout")
 	end
 end
 
@@ -1299,6 +1620,74 @@ endBattle = function(b, reason)
 		if reason == "destroyed" and def then
 			destroyFort(def, b)
 		end
+	elseif b.kind == "altar" then
+		if def then
+			Altars.syncGuard(def)
+			if reason == "destroyed" then
+				def.guard = 0
+				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
+				Session.announce("Охрана алтаря повержена: " .. tostring(def.name) .. "! Можно начинать захват.", "good")
+				-- Победившие армии остаются дежурить на алтаре для начала захвата!
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.altarId = def.id
+				end
+				return
+			end
+		end
+	elseif b.kind == "gate" then
+		if def then
+			Gates.syncGuard(def)
+			if reason == "destroyed" then
+				def.guard = 0
+				for _, k in ipairs(TYPES) do def.troops[k] = 0 end
+				-- БЕЗ мгновенного захвата! Победители остаются у ворот и начинают таймер захвата.
+				def.state = (def.ownerAlly ~= 0) and "owned" or "free"
+				Session.announce(string.format("Охрана прохода #%d (ур. %d) разбита! Удержите проход %d с для захвата.", def.id, def.tier or 1, Config.GateCaptureTime or 45), "good")
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
+				end
+				return
+			end
+		end
+	elseif b.kind == "gate_garrison" then
+		if def then
+			-- Освобождаем выживших защитников от ссылки на завершённый бой; они ОСТАЮТСЯ в гарнизоне!
+			for _, d in ipairs(def.garrison or {}) do
+				if d.battle == b then
+					d.battle = nil
+					d.st = "garrison"
+				end
+			end
+			if reason == "garrison_broken" then
+				-- БЕЗ мгновенного захвата! Владение пока СОХРАНЯЕТСЯ; атакующие начинают таймер захвата.
+				Session.announce(string.format("Гарнизон прохода #%d прорван! Удержите ворота %d с для перехвата.", def.id, Config.GateCaptureTime or 45), "warn")
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					m.st = "wait"
+					m.captureGateId = def.id
+					m.x, m.z = def.x, def.z
+				end
+				return
+			else
+				-- Победа защитников / таймаут / отмена штурма: владение проходом ПОЛНОСТЬЮ СОХРАНЯЕТСЯ!
+				def.progress = 0
+				def.captureAlly = 0
+				def.contested = false
+				if def.ownerAlly ~= 0 then
+					def.state = "owned"
+				end
+				for _, m in ipairs(b.A) do
+					m.battle = nil
+					retreat(m)
+				end
+				return
+			end
+		end
 	elseif b.kind == "city" then
 		if def then
 			flushPending(def)
@@ -1366,6 +1755,68 @@ arrive = function(m)
 	if m.st ~= "out" then
 		return
 	end
+	if m.interceptId then
+		local target = nil
+		for _, o in ipairs(S.marches) do
+			if o.id == m.interceptId then target = o break end
+		end
+		if not target or target.st == "back" or target.fieldBattleId or not Match.canAttack(m.uid, target.uid, false) then
+			m.interceptId = nil
+			Session.notify(m.uid, "Перехват отменён: цель ушла или стала недоступной", "info")
+			retreat(m)
+			return
+		end
+		local rng = Config.FieldInterceptRange or 22
+		if dist(m.x, m.z, target.x, target.z) <= rng then
+			m.interceptId = nil
+			FieldBattles.start(m, target, Social.allyOf(m.uid), Social.allyOf(target.uid))
+		else
+			local np = MapData.path(S.map, m.x, m.z, target.x, target.z)
+			if np then m.path, m.pi = np, 2 else m.interceptId = nil; retreat(m) end
+		end
+		return
+	end
+	if m.reinforceBattleId then
+		local okR, resR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), alliesByAid)
+		if okR then
+			Session.notify(m.uid, "Подкрепление вступило в полевой бой", "good")
+			return
+		elseif resR == "too_far" then
+			local fb = FieldBattles.list[m.reinforceBattleId]
+			if fb and not fb.done then
+				local np = MapData.path(S.map, m.x, m.z, fb.x, fb.z)
+				if np then m.path, m.pi = np, 2 return end
+			end
+		end
+		m.reinforceBattleId = nil
+		Session.notify(m.uid, "Подкрепление отменено: " .. tostring(resR), "info")
+		retreat(m)
+		return
+	end
+	if m.siegeFlagId then
+		local fl = AllianceTerritory.flags[m.siegeFlagId]
+		local aid = Social.allyOf(m.uid)
+		if fl and not fl.destroyed and aid ~= 0 and fl.ally ~= aid and Social.relation(aid, fl.ally) == "war" then
+			m.st = "wait"
+			m.flagHitAt = S.t - (Config.FlagAttackCooldown or 3.0)
+			return
+		end
+		m.siegeFlagId = nil
+		retreat(m)
+		return
+	end
+	if m.siegeHqId then
+		local hq = AllianceTerritory.hqs[m.siegeHqId]
+		local aid = Social.allyOf(m.uid)
+		if hq and not hq.destroyed and aid ~= 0 and hq.ally ~= aid and Social.relation(aid, hq.ally) == "war" then
+			m.st = "wait"
+			m.hqHitAt = S.t - (Config.FlagAttackCooldown or 3.0)
+			return
+		end
+		m.siegeHqId = nil
+		retreat(m)
+		return
+	end
 	if m.kind == "camp" then
 		local c = findById(S.camps, m.tid)
 		local okPost, why = Match.canAttackPost(m.uid, c, true)
@@ -1382,6 +1833,58 @@ arrive = function(m)
 			joinOrStart("fort", S.fort.id, S.fort, m, S.fort)
 		else
 			retreat(m)
+		end
+	elseif m.kind == "altar" then
+		local al = Altars.find(m.tid)
+		if not al then
+			retreat(m)
+			return
+		end
+		local aid = Social.allyOf(m.uid)
+		if aid == 0 then
+			Session.notify(m.uid, "Захват алтаря доступен только альянсам", "warn")
+			retreat(m)
+			return
+		end
+		Altars.syncGuard(al)
+		if al.guard > 0 then
+			joinOrStart("altar", al.id, al, m, al)
+		else
+			m.st = "wait"
+			m.altarId = al.id
+		end
+	elseif m.kind == "gate" then
+		local g = Gates.find(m.tid)
+		if not g then
+			retreat(m)
+			return
+		end
+		local aid = Social.allyOf(m.uid)
+		if aid == 0 then
+			Session.notify(m.uid, "Захват и защита прохода доступны только альянсам", "warn")
+			retreat(m)
+			return
+		end
+		Gates.syncGuard(g)
+		if g.guard > 0 then
+			joinOrStart("gate", g.id, g, m, g)
+		elseif g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			local okG, errG = Gates.addGarrison(g, m, aid, alliesByAid)
+			if okG then
+				Session.notify(m.uid, "Армия размещена в гарнизоне прохода #" .. tostring(g.id), "good")
+			else
+				Session.notify(m.uid, errG or "Гарнизон прохода заполнен", "warn")
+				retreat(m)
+			end
+		elseif Gates.garrisonCount(g) > 0 then
+			-- В проходе стоит реальный гарнизон владельца — начинаем настоящий бой!
+			joinOrStart("gate_garrison", g.id, g, m, g)
+		else
+			-- Пустые ворота (после охраны или прорыва гарнизона): БЕЗ мгновенного захвата, ждём таймер!
+			m.st = "wait"
+			m.captureGateId = g.id
+			m.x, m.z = g.x, g.z
+			Session.notify(m.uid, string.format("Начат захват прохода #%d (%d с)", g.id, Config.GateCaptureTime or 45), "info")
 		end
 	elseif m.kind == "city" then
 		local pl = homeOf(m.tid)
@@ -1431,7 +1934,9 @@ local function gatherTick(m, dt)
 	local capLeft = n0 * 10 - sumRes(m.cargo)
 	local boost = (nd.t == "gold" and eventOn("gold")) and 2 or 1
 	local forge = eventOn("forge") and 1.5 or 1
-	local take = math.min(nd.a, capLeft, n0 * 0.1 * boost * forge * dt)
+	local tierRate = nd.rateMul or 1
+	local altarGather = 1 + Altars.bonusFor(Social.allyOf(m.uid)).gather
+	local take = math.min(nd.a, capLeft, n0 * 0.1 * boost * forge * tierRate * altarGather * dt)
 	if take <= 0 then
 		retreat(m)
 		return
@@ -1446,7 +1951,7 @@ local function gatherTick(m, dt)
 	end
 	if nd.a <= 0.5 then
 		nd.a = 0
-		nd.cool = S.t + Config.NodeRespawn
+		nd.cool = S.t + (nd.respawn or Config.NodeRespawn)
 		retreat(m)
 	elseif capLeft - take <= 0.5 then
 		retreat(m)
@@ -1626,6 +2131,21 @@ local function cleanup()
 	end
 end
 
+-- Единая производственная обработка отчёта полевого боя (используется и Match.tick, и тестами).
+-- Начисляет XP по Config.FieldXpPerKill пропорционально вкладу, очки, ярость и активирует навыки.
+function Match.applyFieldReport(sA, sB, rep, lossA, lossB, stepDt)
+	if not rep or rep._fieldRewarded then return false end
+	rep._fieldRewarded = true
+	local xpMul = Config.FieldXpPerKill or 0.5
+	if sA and #sA > 0 then
+		rewardSide(sA, rep.dealtA, math.max(0, lossB or 0), stepDt, "pvp", xpMul)
+	end
+	if sB and #sB > 0 then
+		rewardSide(sB, rep.dealtB, math.max(0, lossA or 0), stepDt, "pvp", xpMul)
+	end
+	return true
+end
+
 function Match.tick(dt)
 	S.t = S.t + dt
 	S.defending = {}
@@ -1666,6 +2186,231 @@ function Match.tick(dt)
 		end
 	end
 
+	-- 6.5.1: перехват, подкрепление в пути и временная осада флагов
+	for _, m in ipairs(copyList(S.marches)) do
+		if m.st == "out" and m.interceptId then
+			local target = nil
+			for _, o in ipairs(S.marches) do
+				if o.id == m.interceptId then target = o break end
+			end
+			if not target or target.st == "back" or target.fieldBattleId or not Match.canAttack(m.uid, target.uid, false) then
+				m.interceptId = nil
+				retreat(m)
+			elseif dist(m.x, m.z, target.x, target.z) <= (Config.FieldInterceptRange or 22) then
+				m.interceptId = nil
+				FieldBattles.start(m, target, Social.allyOf(m.uid), Social.allyOf(target.uid))
+			end
+		elseif m.st == "out" and m.reinforceBattleId then
+			local fb = FieldBattles.list[m.reinforceBattleId]
+			if not fb or fb.done then
+				m.reinforceBattleId = nil
+				retreat(m)
+			elseif dist(m.x, m.z, fb.x, fb.z) <= (Config.FieldReinforceRange or 28) then
+				local okR = FieldBattles.reinforce(m.reinforceBattleId, m, Social.allyOf(m.uid), alliesByAid)
+				if not okR then
+					m.reinforceBattleId = nil
+					retreat(m)
+				end
+			end
+		elseif m.siegeFlagId and (m.st == "wait" or m.st == "out") and not m.fieldBattleId and not m.battle then
+			local fl = AllianceTerritory.flags[m.siegeFlagId]
+			local aid = Social.allyOf(m.uid)
+			if not fl or fl.destroyed or aid == 0 or fl.ally == aid or Social.relation(aid, fl.ally) ~= "war" then
+				m.siegeFlagId = nil
+				if m.st == "wait" then retreat(m) end
+			elseif dist(m.x, m.z, fl.x, fl.z) <= (Config.FlagAttackRange or 42) then
+				local cd = Config.FlagAttackCooldown or 3.0
+				if S.t - (m.flagHitAt or -cd) >= cd then
+					m.flagHitAt = S.t
+					local total = count(m.troops)
+					local siege = m.troops and (m.troops.siege or 0) or 0
+					local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+					local okD, status = AllianceTerritory.damageFlag(fl.id, dmg, aid, true)
+					if okD and status == "destroyed" then
+						m.siegeFlagId = nil
+						Session.notify(m.uid, "Вражеский флаг разрушен!", "good")
+						retreat(m)
+					elseif okD and status == "burning" then
+						fxPush({ k = "boom", x = fl.x, z = fl.z, s = 1 })
+					end
+				end
+			end
+		elseif m.siegeHqId and (m.st == "wait" or m.st == "out") and not m.fieldBattleId and not m.battle then
+			local hq = AllianceTerritory.hqs[m.siegeHqId]
+			local aid = Social.allyOf(m.uid)
+			if not hq or hq.destroyed or aid == 0 or hq.ally == aid or Social.relation(aid, hq.ally) ~= "war" then
+				m.siegeHqId = nil
+				if m.st == "wait" then retreat(m) end
+			elseif dist(m.x, m.z, hq.x, hq.z) <= (Config.FlagAttackRange or 42) + 8 then
+				local cd = Config.FlagAttackCooldown or 3.0
+				if S.t - (m.hqHitAt or -cd) >= cd then
+					m.hqHitAt = S.t
+					local total = count(m.troops)
+					local siege = m.troops and (m.troops.siege or 0) or 0
+					local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+					local okD, status = AllianceTerritory.damageHq(hq.ally, dmg, aid, true)
+					if okD and status == "destroyed" then
+						m.siegeHqId = nil
+						Session.announce("Штаб вражеского альянса разрушен! Отключены флаги без связи.", "good")
+						fxPush({ k = "boom", x = hq.x, z = hq.z, s = 3 })
+						retreat(m)
+					elseif okD and status == "burning" then
+						fxPush({ k = "boom", x = hq.x, z = hq.z, s = 1.5 })
+					end
+				end
+			end
+		end
+	end
+
+	-- 6.5.2: локальная территория альянсов (флаги/штабы/особые точки) и алтари
+	AllianceTerritory.tick(dt)
+	local altarPresence, altarUids = {}, {}
+	for _, m in ipairs(S.marches) do
+		local aid = Social.allyOf(m.uid)
+		if aid ~= 0 and count(m.troops) > 0 and (m.st == "wait" or m.st == "out" or m.st == "fight") then
+			for _, al in ipairs(Altars.list) do
+				if dist(m.x, m.z, al.x, al.z) <= (Config.AltarTouchRadius or 68) then
+					altarPresence[al.id] = altarPresence[al.id] or {}
+					altarPresence[al.id][aid] = (altarPresence[al.id][aid] or 0) + count(m.troops)
+					altarUids[al.id] = altarUids[al.id] or {}
+					altarUids[al.id][aid] = altarUids[al.id][aid] or {}
+					altarUids[al.id][aid][m.uid] = true
+				end
+			end
+		end
+	end
+	local altarEvents = Altars.tick(dt, AllianceTerritory, altarPresence, Social, nil, altarUids, alliesByAid)
+	for _, ev in ipairs(altarEvents) do
+		if ev.kind == "captured" then
+			Session.announce("Алтарь захвачен: " .. ev.name .. "!", "good")
+		end
+	end
+
+	-- 6.6.0: стратегические ворота Tarveld30 — гарнизоны, дипломатия и таймер захвата
+	if #Gates.list > 0 then
+		for _, g in ipairs(Gates.list) do
+			local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+			for _, em in ipairs(evicted) do
+				if em.battle then
+					removeFrom(em.battle.A, em)
+					em.battle = nil
+				end
+				Session.notify(em.uid, "Армия выведена из гарнизона прохода #" .. tostring(g.id), "info")
+				retreat(em)
+			end
+		end
+		local gatePresence = {}
+		local touchR = Config.GateTouchRadius or 38
+		for _, m in ipairs(S.marches) do
+			local aid = Social.allyOf(m.uid)
+			local cnt = count(m.troops)
+			if m.captureGateId then
+				local g = Gates.find(m.captureGateId)
+				if not g or aid == 0 or cnt <= 0.5 then
+					m.captureGateId = nil
+					if m.st == "wait" and not m.battle then
+						retreat(m)
+					end
+				elseif g.guard == 0 and Gates.garrisonCount(g) > 0 and g.ownerAlly ~= aid and not (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly)) then
+					-- Если гарнизон владельца успел зайти на пустые ворота, враг обязан вступить с ним в бой!
+					if not m.battle then
+						m.captureGateId = nil
+						joinOrStart("gate_garrison", g.id, g, m, g)
+					end
+				elseif g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+					-- Альянс захватил ворота (или стал союзником владельца): переводим стоящую армию в гарнизон!
+					m.captureGateId = nil
+					if not m.battle then
+						local okG = Gates.addGarrison(g, m, aid, alliesByAid)
+						if not okG then
+							retreat(m)
+						end
+					end
+				elseif m.st == "wait"
+					and not m.battle
+					and not m.fieldBattleId
+					and not m.garrisonGateId
+					and not m.altarId
+					and not m.siegeFlagId
+					and not m.siegeHqId
+					and not m.interceptId
+					and not m.reinforceBattleId
+					and dist(m.x, m.z, g.x, g.z) <= touchR + 8 then
+					gatePresence[g.id] = gatePresence[g.id] or {}
+					gatePresence[g.id][aid] = (gatePresence[g.id][aid] or 0) + cnt
+				end
+			end
+		end
+		local gateEvents = Gates.tick(dt, gatePresence, Social, alliesByAid)
+		for _, ev in ipairs(gateEvents) do
+			if ev.kind == "captured" then
+				local verb = (ev.prevAlly and ev.prevAlly ~= 0) and "перехвачен" or "захвачен"
+				Session.announce(string.format("Проход #%d (ур. %d) %s альянсом #%d!", ev.id, ev.tier or 1, verb, ev.ally), "good")
+				-- Переводим победившие армии из ожидания захвата прямо в защитный гарнизон ворот (до лимита)!
+				local g = Gates.find(ev.id)
+				if g then
+					for _, m in ipairs(S.marches) do
+						if m.captureGateId == g.id and m.st == "wait" then
+							local mAid = Social.allyOf(m.uid)
+							if mAid == ev.ally or (Config.GateOpenToAllies ~= false and alliesByAid(mAid, ev.ally)) then
+								m.captureGateId = nil
+								local okG = Gates.addGarrison(g, m, mAid, alliesByAid)
+								if not okG then
+									retreat(m)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 6.5.2: сначала подключаем свободные марши к уже идущим рядом групповым полевым боям
+	for _, m in ipairs(S.marches) do
+		m.online = Session.get(m.uid) ~= nil
+		if m.online then
+			FieldBattles.tryJoinNearby(m, Social.allyOf(m.uid), alliesByAid, S.t, Session.plots)
+		end
+	end
+
+	-- Пространственный поиск пар вражеских маршей (в пути out и на позиции wait, включая охрану алтарей)
+	local detected = FieldBattles.detectPairs(S.marches, Session.plots, function(m1, m2)
+		if m1.uid == m2.uid then return false end
+		local a1, a2 = Social.allyOf(m1.uid), Social.allyOf(m2.uid)
+		if a1 ~= 0 and a1 == a2 then return false end
+		if a1 ~= 0 and a2 ~= 0 and alliesByAid(a1, a2) then return false end
+		return Match.canAttack(m1.uid, m2.uid, false)
+	end, S.t)
+	for _, pr in ipairs(detected) do
+		local m1, m2 = pr[1], pr[2]
+		FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
+	end
+	FieldBattles.tick(dt, {
+		maxDuration = Config.FieldMaxDuration or 120,
+		mulFor = function(list, m)
+			return mulFor(list, m), takenMulFor(m)
+		end,
+		onReport = Match.applyFieldReport,
+		onOutcome = function(fb, winner, reason)
+			local msg = (reason == "timeout")
+				and "Полевой бой завершён по лимиту времени"
+				or (winner == "draw" and "Полевой бой завершился ничьей" or "Полевой бой завершён")
+			Session.notify(fb.ownerA, msg, "info")
+			Session.notify(fb.ownerB, msg, "info")
+		end,
+	})
+	for _, m in ipairs(copyList(S.marches)) do
+		if m.fieldDead then
+			m.fieldDead = nil
+			m.fieldNeedHome = nil
+			killMarch(m)
+		elseif m.fieldNeedHome and not m.fieldBattleId then
+			m.fieldNeedHome = nil
+			retreat(m)
+		end
+	end
+
 	raidsTick(dt)
 	if S.fort and S.t >= S.nextRaid and Session.count() > 0 then
 		local online = Session.online()
@@ -1679,6 +2424,8 @@ function Match.tick(dt)
 		if not b.done then
 			if b.kind == "pvp" then
 				stepPvp(b, dt)
+			elseif b.kind == "gate_garrison" then
+				stepGateGarrison(b, dt)
 			else
 				stepSiege(b, dt)
 			end
@@ -1700,6 +2447,10 @@ local function targetFor(p, kind, tid)
 		return S.fort, Config.ArriveRange.fort
 	elseif kind == "node" then
 		return findById(S.nodes, tid), Config.ArriveRange.node
+	elseif kind == "altar" then
+		return Altars.find(tid), Config.ArriveRange.altar or 18
+	elseif kind == "gate" then
+		return Gates.find(tid), Config.ArriveRange.gate or 20
 	elseif kind == "city" then
 		local pl = homeOf(tid)
 		if pl and Session.get(tid) and tid ~= p.uid then
@@ -1765,6 +2516,30 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 		if targetPlayer and os.time() < (targetPlayer.protectUntil or 0) then
 			return "Этот город под защитой новичка"
 		end
+	elseif kind == "altar" then
+		if Social.allyOf(p.uid) == 0 then
+			return "Захват алтаря доступен только альянсам"
+		end
+		local al = Altars.find(tid)
+		if not al then
+			return "Алтарь не найден"
+		end
+	elseif kind == "gate" then
+		local aid = Social.allyOf(p.uid)
+		if aid == 0 then
+			return "Захват и защита прохода доступны только альянсам"
+		end
+		local g = Gates.find(tid)
+		if not g then
+			return "Проход не найден"
+		end
+		Gates.syncGuard(g)
+		if g.guard == 0 and g.ownerAlly ~= 0 and (g.ownerAlly == aid or (Config.GateOpenToAllies ~= false and alliesByAid(aid, g.ownerAlly))) then
+			Gates.garrisonCount(g)
+			if #(g.garrison or {}) >= Gates.garrisonMaxArmies() then
+				return "Гарнизон прохода заполнен (максимум армий)"
+			end
+		end
 	elseif kind ~= "camp" and kind ~= "fort" and kind ~= "node" then
 		return "Неизвестная цель"
 	end
@@ -1788,8 +2563,12 @@ function Match.dispatch(p, cmdId, req, kind, tid)
 	local dx, dz = pl.x - target.x, pl.z - target.z
 	local d = math.max(1, math.sqrt(dx * dx + dz * dz))
 	local sx, sz = target.x + dx / d * range, target.z + dz / d * range
-	local path = MapData.path(S.map, pl.x, pl.z, sx, sz)
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid, kind == "gate" and tid or nil) or nil
+	local path = MapData.path(S.map, pl.x, pl.z, sx, sz, gateCtx)
 	if not path then
+		if S.map and S.map.profile == "tarveld30" then
+			return "Нет пути к цели: проход закрыт или принадлежит другому альянсу"
+		end
 		return "Нет пути к цели"
 	end
 
@@ -1857,20 +2636,87 @@ function Match.recall(p, mid)
 		removeFrom(m.battle.A, m)
 		removeFrom(m.battle.B, m)
 	end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
 	m.battle = nil
 	retreat(m)
 	return nil
 end
 
--- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются
-function Match.onLeave(uid)
-	for _, m in ipairs(marchesOf(uid)) do
+-- Игрок вышел или исключён из альянса: выводим его армии из гарнизонов ворот и сбрасываем его захваты.
+function Match.onAllyChange(uid)
+	local evicted = Gates.evictUser(uid, function(u) return Social.allyOf(u) end, alliesByAid)
+	for _, m in ipairs(evicted) do
 		if m.battle then
 			removeFrom(m.battle.A, m)
-			removeFrom(m.battle.B, m)
 			m.battle = nil
 		end
-		homeMarch(m)
+		Session.notify(uid, "Армия выведена из гарнизона ворот: изменилось членство в альянсе", "info")
+		retreat(m)
+	end
+	for _, m in ipairs(marchesOf(uid)) do
+		if m.captureGateId then
+			local g = Gates.find(m.captureGateId)
+			local aid = Social.allyOf(uid)
+			if not g or aid == 0 or (g.ownerAlly ~= 0 and (g.ownerAlly == aid or alliesByAid(aid, g.ownerAlly))) then
+				m.captureGateId = nil
+				if m.st == "wait" and not m.battle then
+					retreat(m)
+				end
+			end
+		end
+	end
+end
+
+-- Пересчёт гарнизонов после изменения дипломатии между альянсами.
+function Match.onDiplomacyChange()
+	for _, g in ipairs(Gates.list) do
+		local evicted = Gates.pruneGarrison(g, function(u) return Social.allyOf(u) end, alliesByAid)
+		for _, em in ipairs(evicted) do
+			if em.battle then
+				removeFrom(em.battle.A, em)
+				em.battle = nil
+			end
+			Session.notify(em.uid, "Армия покинула гарнизон прохода #" .. tostring(g.id) .. ": союз расторгнут", "info")
+			retreat(em)
+		end
+	end
+end
+
+-- Игрок выходит: его походы возвращаются домой, а налёты против него заканчиваются.
+-- Повторный вызов безопасен; сбой на одном марше не прерывает очистку остальных.
+function Match.onLeave(uid)
+	for _, m in ipairs(marchesOf(uid)) do
+		local okM, errM = pcall(function()
+			if m.battle then
+				removeFrom(m.battle.A, m)
+				removeFrom(m.battle.B, m)
+				m.battle = nil
+			end
+			-- Безопасно удаляем армию из полевого боя (даже если fieldBattleId уже снят)
+			FieldBattles.leave(m)
+			m.siegeFlagId = nil
+			m.siegeHqId = nil
+			m.interceptId = nil
+			m.reinforceBattleId = nil
+			m.altarId = nil
+			if m.garrisonGateId then
+				local gg = Gates.find(m.garrisonGateId)
+				if gg then Gates.removeGarrison(gg, m) end
+				m.garrisonGateId = nil
+			end
+			m.captureGateId = nil
+			m.kind = nil
+			m.tid = nil
+			homeMarch(m)
+		end)
+		if not okM then
+			warn("[Blockdoms] Match.onLeave ошибка очистки марша " .. tostring(m and m.id) .. ": " .. tostring(errM))
+		end
 	end
 	for _, r in ipairs(S.raids) do
 		if r.uid == uid then
@@ -1879,7 +2725,7 @@ function Match.onLeave(uid)
 	end
 	local p = Session.get(uid)
 	if p then
-		flushPending(p)
+		pcall(flushPending, p)
 	end
 	-- регионы одиночки без альянса освобождаются: воевать с владельцем, которого нет на сервере, нельзя
 	for _, reg in pairs(Territory.regions) do
@@ -1918,6 +2764,280 @@ end
 
 function Match.raidEta()
 	return math.max(0, math.floor(S.nextRaid - S.t))
+end
+
+---------------------------------------------------------------- 6.5.1: ПЕРЕХВАТ, ПОДКРЕПЛЕНИЕ, ОСАДА ФЛАГОВ
+
+-- Ручной перехват вражеского марша (без телепорта — строит маршрут MapData.path и бьёт при сближении)
+function Match.interceptMarch(p, myMarchId, targetMarchId, redirect)
+	local m1, m2 = nil, nil
+	for _, m in ipairs(S.marches) do
+		if m.id == myMarchId and m.uid == p.uid then m1 = m end
+		if m.id == targetMarchId then m2 = m end
+	end
+	if not m1 or not m2 then
+		return "Цель не найдена или уже вернулась"
+	end
+	if not Match.isMarchAvailable(m1) and not (redirect == true and Match.canRedirectMarch(m1)) then
+		return "Ваша армия занята или возвращается"
+	end
+	if m2.fieldBattleId or m2.st == "back" then
+		return "Цель уже в бою или возвращается"
+	end
+	if m1.uid == m2.uid or (Social.allyOf(m1.uid) ~= 0 and Social.allyOf(m1.uid) == Social.allyOf(m2.uid)) then
+		return "Нельзя атаковать союзников"
+	end
+	if not Match.canAttack(m1.uid, m2.uid, false) then
+		return "Нужно состояние войны для атаки"
+	end
+	local rng = Config.FieldInterceptRange or 22
+	if dist(m1.x, m1.z, m2.x, m2.z) <= rng then
+		m1.siegeFlagId, m1.siegeHqId, m1.interceptId, m1.reinforceBattleId, m1.altarId, m1.kind, m1.tid = nil, nil, nil, nil, nil, nil, nil
+		local fb, err = FieldBattles.start(m1, m2, Social.allyOf(m1.uid), Social.allyOf(m2.uid))
+		if not fb then return err end
+		return nil, "Полевой бой начат!"
+	end
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m1.x, m1.z, m2.x, m2.z, gateCtx)
+	if not path then
+		return "Нет маршрута к вражеской армии"
+	end
+	m1.siegeFlagId, m1.siegeHqId, m1.reinforceBattleId, m1.altarId, m1.kind, m1.tid = nil, nil, nil, nil, nil, nil
+	m1.interceptId = m2.id
+	m1.st = "out"
+	m1.path = path
+	m1.pi = 2
+	return nil, "Армия идёт на перехват цели"
+end
+
+-- Подкрепление существующего полевого боя: рядом вступает сразу, далеко — идёт маршрутом MapData.path
+function Match.reinforceFieldBattle(p, battleId, marchId, redirect)
+	local fb = FieldBattles.list[battleId]
+	if not fb or fb.done then
+		return "Сражение уже завершено"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not m then
+		return "Армия не найдена"
+	end
+	if not Match.isMarchAvailable(m) and not (redirect == true and Match.canRedirectMarch(m)) then
+		return "Армия занята или возвращается"
+	end
+	local ok, res = FieldBattles.reinforce(battleId, m, Social.allyOf(p.uid), alliesByAid)
+	if ok then
+		m.siegeFlagId, m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil, nil
+		return nil, "Подкрепление вступило в бой"
+	end
+	if res == "too_far" then
+		local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+		local path = MapData.path(S.map, m.x, m.z, fb.x, fb.z, gateCtx)
+		if not path then
+			return "Нет маршрута к месту боя"
+		end
+		m.siegeFlagId, m.siegeHqId, m.interceptId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
+		m.reinforceBattleId = battleId
+		m.st = "out"
+		m.path = path
+		m.pi = 2
+		return nil, "Подкрепление движется к полю боя"
+	end
+	return res
+end
+
+-- Временная осада вражеского флага: армия подходит, встаёт рядом и бьёт по таймеру Config.FlagAttackCooldown
+function Match.siegeFlag(p, marchId, flagId, redirect)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс для атаки на флаг"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not Match.isMarchAvailable(m) and not (redirect == true and Match.canRedirectMarch(m)) then
+		return "Свободная армия не найдена или занята"
+	end
+	local fl = AllianceTerritory.flags[flagId]
+	if not fl or fl.destroyed then
+		return "Флаг не найден"
+	end
+	if fl.ally == aid then
+		return "Нельзя атаковать флаг своего альянса"
+	end
+	if Social.relation(aid, fl.ally) ~= "war" then
+		return "Между альянсами нет войны"
+	end
+	-- Проверяем наличие живых войск по правильному списку Config.TroopOrder
+	local total = 0
+	if m.troops then
+		for _, k in ipairs(Config.TroopOrder) do
+			total = total + (m.troops[k] or 0)
+		end
+	end
+	if total <= 0 then
+		return "Армия пуста"
+	end
+	local cd = Config.FlagAttackCooldown or 3.0
+	local reach = Config.FlagAttackRange or 42
+	if dist(m.x, m.z, fl.x, fl.z) <= reach then
+		if m.siegeFlagId == flagId and S.t - (m.flagHitAt or -cd) < cd then
+			return "Орудия перезаряжаются, следующая атака через несколько секунд"
+		end
+		m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
+		m.siegeFlagId = flagId
+		m.st = "wait"
+		m.flagHitAt = S.t
+		local siege = m.troops.siege or 0
+		local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+		local okD, status = AllianceTerritory.damageFlag(flagId, dmg, aid, true)
+		if not okD then return status end
+		if status == "destroyed" then
+			m.siegeFlagId = nil
+			retreat(m)
+			return nil, "Вражеский флаг разрушен!"
+		end
+		return nil, status == "burning" and "Вражеский флаг горит! Осада продолжается" or "Осада флага начата!"
+	end
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, fl.x, fl.z, gateCtx)
+	if not path then
+		return "Нет маршрута к вражескому флагу"
+	end
+	m.siegeHqId, m.interceptId, m.reinforceBattleId, m.altarId, m.kind, m.tid = nil, nil, nil, nil, nil, nil
+	m.siegeFlagId = flagId
+	m.st = "out"
+	m.path = path
+	m.pi = 2
+	return nil, "Армия движется на осаду флага"
+end
+
+-- Единая строгая серверная проверка: армия считается СВОБОДНОЙ только в ожидании без активных заданий.
+-- Походы на ресурс (out/gather), лагерь, крепость, алтарь, осады, перехваты, подкрепления и бои — заняты!
+function Match.isMarchAvailable(m)
+	if not m then return false end
+	if m.st ~= "wait" then return false end
+	if m.fieldBattleId or m.battle or m.interceptId or m.reinforceBattleId or m.siegeFlagId or m.siegeHqId or m.altarId or m.garrisonGateId or m.captureGateId then
+		return false
+	end
+	if m.kind ~= nil or m.tid ~= nil then
+		return false
+	end
+	return count(m.troops) > 0
+end
+
+-- Можно ли ЯВНО (осознанно) перенаправить занятую армию на новую боевую цель:
+-- нельзя дёргать возвращающуюся домой армию или армию, запертую в активном бою.
+function Match.canRedirectMarch(m)
+	if not m then return false end
+	if m.st == "back" or m.st == "fight" then return false end
+	if m.fieldBattleId or m.battle then return false end
+	return count(m.troops) > 0
+end
+
+-- Очистка предыдущего задания при явном перенаправлении.
+-- Собранные ресурсы (m.cargo) СОХРАНЯЮТСЯ на армии и будут зачислены по возвращении домой!
+local function clearTaskForRedirect(m)
+	if not m then return end
+	if m.garrisonGateId then
+		local gg = Gates.find(m.garrisonGateId)
+		if gg then Gates.removeGarrison(gg, m) end
+		m.garrisonGateId = nil
+	end
+	m.captureGateId = nil
+	m.siegeFlagId = nil
+	m.siegeHqId = nil
+	m.interceptId = nil
+	m.reinforceBattleId = nil
+	m.altarId = nil
+	m.kind = nil
+	m.tid = nil
+end
+
+local function canUseMarch(m, redirect)
+	if Match.isMarchAvailable(m) then
+		return true
+	end
+	if redirect == true and Match.canRedirectMarch(m) then
+		return true
+	end
+	return false
+end
+
+-- Временная осада вражеского штаба альянса (война, маршрут MapData.path, cooldown, Config.TroopOrder)
+function Match.siegeHq(p, marchId, targetAllyId, redirect)
+	local aid = Social.allyOf(p.uid)
+	if aid == 0 then
+		return "Нужен альянс для атаки на штаб"
+	end
+	local m = nil
+	for _, x in ipairs(S.marches) do
+		if x.id == marchId and x.uid == p.uid then
+			m = x
+			break
+		end
+	end
+	if not canUseMarch(m, redirect) then
+		return "Свободная армия не найдена или занята"
+	end
+	local hq = AllianceTerritory.hqs[targetAllyId]
+	if not hq or hq.destroyed then
+		return "Штаб не найден"
+	end
+	if hq.ally == aid then
+		return "Нельзя атаковать собственный штаб"
+	end
+	if Social.relation(aid, hq.ally) ~= "war" then
+		return "Между альянсами нет войны"
+	end
+	local total = 0
+	for _, k in ipairs(Config.TroopOrder) do
+		total = total + (m.troops[k] or 0)
+	end
+	if total <= 0 then
+		return "Армия пуста"
+	end
+	local cd = Config.FlagAttackCooldown or 3.0
+	local reach = (Config.FlagAttackRange or 42) + 8
+	if dist(m.x, m.z, hq.x, hq.z) <= reach then
+		if m.siegeHqId == targetAllyId and S.t - (m.hqHitAt or -cd) < cd then
+			return "Орудия перезаряжаются, следующая атака через несколько секунд"
+		end
+		clearTaskForRedirect(m)
+		m.siegeHqId = targetAllyId
+		m.st = "wait"
+		m.hqHitAt = S.t
+		local siege = m.troops.siege or 0
+		local dmg = math.max(5, total * (Config.FlagSiegeDmgPerTroop or 0.35) + siege * (Config.FlagSiegeBonus or 2.4))
+		local okD, status = AllianceTerritory.damageHq(targetAllyId, dmg, aid, true)
+		if not okD then return status end
+		if status == "destroyed" then
+			m.siegeHqId = nil
+			Session.announce("Штаб вражеского альянса разрушен! Отключены флаги без связи.", "good")
+			retreat(m)
+			return nil, "Вражеский штаб разрушен!"
+		end
+		return nil, status == "burning" and "Вражеский штаб горит! Осада продолжается" or "Осада вражеского штаба начата!"
+	end
+	local gateCtx = (S.map and S.map.profile == "tarveld30") and Gates.pathCtx(Social.allyOf(p.uid), alliesByAid) or nil
+	local path = MapData.path(S.map, m.x, m.z, hq.x, hq.z, gateCtx)
+	if not path then
+		return "Нет маршрута к вражескому штабу"
+	end
+	clearTaskForRedirect(m)
+	m.siegeHqId = targetAllyId
+	m.st = "out"
+	m.path = path
+	m.pi = 2
+	return nil, "Армия движется на осаду штаба"
 end
 
 function Match.drainFx()

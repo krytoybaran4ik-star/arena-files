@@ -113,15 +113,21 @@ function City.addRes(p, r)
 	end
 end
 
+-- Бонус академии к экономическому производству (1.00 — без академии, +2.5% за уровень)
+function City.economyMul(p)
+	return 1 + 0.025 * City.lv(p, "academy")
+end
+
 function City.rates(p)
 	local out = {}
 	for _, r in ipairs(RES) do
 		out[r] = 0
 	end
+	local mul = City.mul(p) * City.economyMul(p)
 	for _, b in ipairs(p.blds) do
 		local d = Config.Buildings[b.t]
 		if d.res and b.lv > 0 then
-			out[d.res] = out[d.res] + Config.rate(b.t, b.lv) * City.mul(p)
+			out[d.res] = out[d.res] + Config.rate(b.t, b.lv) * mul
 		end
 	end
 	return out
